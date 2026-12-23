@@ -16,7 +16,6 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createAuditLog, parseEntry, type AuditEntry } from '../../src/audit';
 import { parseCommand } from '../../src/commands';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   type Message,
@@ -36,6 +35,7 @@ import {
   generateSigningKey,
   signManifest,
 } from '../../src/security/signature';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const POST = `capability Post {
   input { target: Url }
@@ -58,8 +58,8 @@ const AUTONOMOUS_HIGH = persona(
 );
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -599,12 +599,18 @@ describe('what a level requires, for a program that skipped the analyzer', () =>
     expect(events.some((e) => e.type === 'persona:autonomous')).toBe(false);
   });
 
-  it('high without approval is refused, naming the capability (E_SEMANTIC_091)', () => {
-    const { runtime } = setUp();
-    expect(() =>
-      runtime.load(program(persona('  risk: high because "x"')))
-    ).toThrow(/is risk high and lacks: approval of Post \(E_SEMANTIC_091\)/);
-  });
+  itByHost(
+    'high without approval is refused, naming the capability (E_SEMANTIC_091)',
+    () => {
+      const { runtime } = setUp();
+      expect(() =>
+        runtime.load(
+          program(persona('  risk: high because "x"')),
+          hostVouched()
+        )
+      ).toThrow(/is risk high and lacks: approval of Post \(E_SEMANTIC_091\)/);
+    }
+  );
 
   it('critical requires a signature even where the host does not', () => {
     const { runtime } = setUp();
@@ -681,32 +687,41 @@ describe('what a level requires, for a program that skipped the analyzer', () =>
     ).toThrow(/"Payer" failed signature verification/);
   });
 
-  it('a prohibited practice, a malformed level, a team below its member', () => {
-    expect(() =>
-      setUp().runtime.load(
-        program('persona P { intent: "p" risk: unacceptable }')
-      )
-    ).toThrow(/E_SEMANTIC_093/);
-    expect(() =>
-      setUp().runtime.load(program('persona P { intent: "p" risk: severe }'))
-    ).toThrow(/E_SEMANTIC_090/);
-    expect(() =>
-      setUp().runtime.load(
-        program(
-          `${persona('  risk: high because "x"\n  approval { default within 15m role("ops") capability Post }')}team T { members: [Deployer] risk: low }`
+  itByHost(
+    'a prohibited practice, a malformed level, a team below its member',
+    () => {
+      expect(() =>
+        setUp().runtime.load(
+          program('persona P { intent: "p" risk: unacceptable }'),
+          hostVouched()
         )
-      )
-    ).toThrow(
-      /Team "T" declares risk low, below "Deployer" \(high\) \(E_SEMANTIC_092\)/
-    );
-  });
+      ).toThrow(/E_SEMANTIC_093/);
+      expect(() =>
+        setUp().runtime.load(
+          program('persona P { intent: "p" risk: severe }'),
+          hostVouched()
+        )
+      ).toThrow(/E_SEMANTIC_090/);
+      expect(() =>
+        setUp().runtime.load(
+          program(
+            `${persona('  risk: high because "x"\n  approval { default within 15m role("ops") capability Post }')}team T { members: [Deployer] risk: low }`
+          ),
+          hostVouched()
+        )
+      ).toThrow(
+        /Team "T" declares risk low, below "Deployer" \(high\) \(E_SEMANTIC_092\)/
+      );
+    }
+  );
 
-  it('a child below its parent', () => {
+  itByHost('a child below its parent', () => {
     expect(() =>
       setUp().runtime.load(
         program(
           'persona Base { intent: "b" risk: medium }\npersona Child extends Base { intent: "c" risk: minimal }'
-        )
+        ),
+        hostVouched()
       )
     ).toThrow(
       /declares risk low under "Base", which is medium\. A child is at least as risky as its parent \(E_SEMANTIC_092\)/

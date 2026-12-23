@@ -19,7 +19,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import { createRuntime, type Message } from '../../src/runtime';
 import type {
   AIProvider,
@@ -30,6 +29,7 @@ import type {
 import { MockProvider } from '../../src/runtime/providers/mock';
 import { TokenBudget, TokenBudgetError } from '../../src/runtime/token-budget';
 import { WorkflowCancelledError } from '../../src/runtime/workflow/errors';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = 'persona A { intent: "x" max_tokens: 100 }';
 
@@ -82,8 +82,8 @@ function runtimeWith(
   provider: AIProvider,
   config: Parameters<typeof createRuntime>[0] = {}
 ) {
-  const parsed = parse(SOURCE);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(SOURCE);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   const runtime = createRuntime(config);
   runtime.setDefaultProvider(provider);
   runtime.load(parsed.value.program);

@@ -1,0 +1,85 @@
+{
+  "format": "pcl.engine.v1.conformance",
+  "name": "initialize, happy path",
+  "description": "engine/initialize negotiates pcl.engine.v1 and receives the engine’s self-declared version, Node version and digest (P8: a self-declaration, never a proof).",
+  "conditions": ["D3", "P8", "P12"],
+  "exchange": [
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "engine/initialize",
+        "params": {
+          "protocol": "pcl.engine.v1",
+          "extensions": {
+            "providers": [
+              {
+                "kind": "host",
+                "key": "py",
+                "name": "python-host",
+                "capabilities": {
+                  "streaming": false,
+                  "toolCalling": true,
+                  "vision": false,
+                  "maxTokens": 1024,
+                  "maxContextWindow": 8192,
+                  "models": ["m1"],
+                  "modelNamespace": {
+                    "kind": "unconstrained",
+                    "why": "conformance test double"
+                  },
+                  "tokenEstimate": {
+                    "charsPerToken": 4
+                  }
+                }
+              }
+            ],
+            "capabilities": [],
+            "verifiers": [],
+            "resolvers": [],
+            "approvals": false,
+            "knowledgeStore": false,
+            "sharedBudget": false
+          },
+          "options": {},
+          "registries": {},
+          "bridge": {
+            "callbackTimeoutMs": {
+              "provider": 30000,
+              "capability": 30000,
+              "verifier": 120000,
+              "approval": 900000,
+              "knowledge": 5000,
+              "resolver": 5000,
+              "budget": 5000
+            },
+            "maxCallbacksInFlight": 8,
+            "maxRequestsInFlight": 8,
+            "maxReentrancyDepth": 2
+          },
+          "subscriptions": {
+            "events": "none",
+            "observations": false
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocol": "pcl.engine.v1",
+          "engine": {
+            "version": "26.2.2",
+            "node": "v26.8.1",
+            "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      },
+      "ignore": ["/result/engine"]
+    }
+  ]
+}

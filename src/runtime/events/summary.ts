@@ -446,18 +446,50 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
       return summary(
         // A layer changed what the model sees: worth a reader's attention, and
         // never an error — it was declared.
-        event.layer === 'shared' ? 'info' : 'warn',
+        event.layer === 'shared' || event.layer === 'lineage' ? 'info' : 'warn',
         event.layer === 'shared'
           ? `Persona "${event.persona}" received ${event.added} shared entr${event.added === 1 ? 'y' : 'ies'}`
-          : `Persona "${event.persona}" memory ${event.layer}: ${event.dropped} message(s) left out` +
-              (event.added > 0
-                ? `, ${event.added} fabricated summary added`
-                : ''),
+          : event.layer === 'lineage'
+            ? `Persona "${event.persona}" sees ${event.added} entr${event.added === 1 ? 'y' : 'ies'} of its handover lineage`
+            : event.origin === 'managed'
+              ? `Persona "${event.persona}" memory ${event.layer}, managed by the persona: ${event.dropped} message(s) left out, ${event.added} added`
+              : `Persona "${event.persona}" memory ${event.layer}: ${event.dropped} message(s) left out` +
+                (event.added > 0
+                  ? `, ${event.added} fabricated summary added`
+                  : ''),
         {
           persona: event.persona,
           layer: event.layer,
           dropped: event.dropped,
           added: event.added,
+          ...(event.origin !== undefined && { origin: event.origin }),
+        }
+      );
+
+    case 'persona:memory-managed':
+      return summary(
+        // A refusal or a cap is what an operator watches (ADR-020 A1.8); an
+        // operation that reaches the floor too.
+        event.outcome === 'refused' ||
+          event.outcome === 'cap-reached' ||
+          event.touchesFloor
+          ? 'warn'
+          : 'info',
+        `Persona "${event.persona}" memory ${event.operation} ${event.outcome}` +
+          (event.reason !== null ? ` (${event.reason})` : '') +
+          ` — ${event.threadOps} thread operation(s), ${event.rules} rule(s)` +
+          (event.touchesFloor ? ', reaching kept entries' : ''),
+        {
+          persona: event.persona,
+          operation: event.operation,
+          outcome: event.outcome,
+          reason: event.reason,
+          threadOps: event.threadOps,
+          rules: event.rules,
+          touchesFloor: event.touchesFloor,
+          ...(event.refusalsThisSend !== undefined && {
+            refusalsThisSend: event.refusalsThisSend,
+          }),
         }
       );
 
@@ -520,6 +552,24 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
           topic: event.topic,
           source: event.source,
           id: event.id,
+        }
+      );
+
+    case 'persona:memory-written':
+      return summary(
+        'info',
+        event.operation === 'restore'
+          ? `Persona "${event.persona}" memory restored from a snapshot: ${event.entries} judgement(s), ${event.conversation} message(s)`
+          : event.operation === 'expire'
+            ? `Persona "${event.persona}" ${event.slot === 'shared' ? 'shared knowledge' : 'kept judgements'}: ${event.entries} expired entr${event.entries === 1 ? 'y' : 'ies'} removed`
+            : `Persona "${event.persona}" ${event.operation === 'set' ? 'wrote' : 'replaced'} a ${event.slot === 'facts' ? 'fact' : 'context value'}${event.durable ? ', kept on disk' : ''}`,
+        {
+          persona: event.persona,
+          operation: event.operation,
+          slot: event.slot,
+          entries: event.entries,
+          conversation: event.conversation,
+          durable: event.durable,
         }
       );
 
@@ -802,6 +852,16 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
           // Member names of the bound arguments (ADR-043 D9): a closed
           // vocabulary the file declares, never content.
           ...(event.bound !== undefined && { bound: event.bound }),
+          // A served skill load (ADR-053 A3 D9): the skill and the path are
+          // values of the closed list read at load, the digest the loader
+          // took — never the text. Absent on a refusal, which says only its
+          // outcome and the arguments' digest.
+          ...(event.skill !== undefined && {
+            skill: event.skill.name,
+            ...(event.skill.path !== null && { skillPath: event.skill.path }),
+            skillSha256: event.skill.sha256,
+            skillBytes: event.skill.bytes,
+          }),
         }
       );
 
@@ -852,6 +912,36 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
           // An agent's rationale as a digest, never its text (ADR-038 G7).
           rationaleDigest: event.rationaleDigest ?? undefined,
           durationMs: event.durationMs,
+        })
+      );
+
+    case 'runtime:load-unanalysed':
+      return summary(
+        // A warning: the host, not analyze(), vouched for this program
+        // (ADR-080 D3). The operator checks that the host meant to — a
+        // generated module (origin generated) or a build that analyses it.
+        'warn',
+        `A program of ${event.declarations} declaration${event.declarations === 1 ? '' : 's'} was loaded without analyze(): the host vouched for it (${event.origin})`,
+        compact({
+          origin: event.origin,
+          digest: event.digest,
+          declarations: event.declarations,
+        })
+      );
+
+    case 'workflow:inline':
+      return summary(
+        // A save that replaces an inline workflow is a warning: a command —
+        // perhaps a model's — changed what a later `workflow run` executes
+        // (ADR-080 B4). A refusal is a warning too; an acceptance is info.
+        event.outcome === 'refused' || event.replaced ? 'warn' : 'info',
+        `Inline workflow${event.workflow === null ? '' : ` "${event.workflow}"`} ${event.action === 'saved' ? (event.replaced ? 'saved, replacing the previous one' : 'saved') : 'analysed in context'}: ${event.outcome}`,
+        compact({
+          action: event.action,
+          workflow: event.workflow ?? undefined,
+          digest: event.digest ?? undefined,
+          replaced: event.replaced,
+          outcome: event.outcome,
         })
       );
 

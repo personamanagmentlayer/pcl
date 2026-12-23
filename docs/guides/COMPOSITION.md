@@ -10,6 +10,9 @@ PCL has two ways to share, and they do different jobs:
 
 Start with `requires(...)`: a fragment can only add, so composition can never
 weaken a persona. Reach for `extends` when you want "the same persona, but …".
+A `skills: [ … ]` reference is `requires(...)` written for you: the loader
+turns `skills: [python-expert]` into a fragment read from that SKILL.md, composed
+under every rule on this page.
 
 A persona shares what it has in common with another by **composing a fragment**:
 
@@ -27,7 +30,7 @@ skill Careful {
 
 persona Auditor requires(Careful) {
   intent: "Audit a change"
-  skills: ["threat modelling"]
+  skills { "threat modelling" }
 }
 ```
 
@@ -124,9 +127,6 @@ implementor would be inheritance under another name.
 
 Several interfaces are allowed: the union of two requirement sets is a
 requirement set, which is not true of two parents.
-
-See `.roadmap/decisions/ADR-009-composition.md` for composition and
-`ADR-010-persona-inheritance-without-contract.md` for inheritance.
 
 ## What a fragment carries
 
@@ -226,12 +226,17 @@ persona Reviewer requires(CodeReview) {
 
 The **loader** resolves it (`pcl check`, `gen`, `build`, `run`, `serve`, the
 session, hot reload, `pcl eval`, the editor) — never the runtime, and never
-from a registry or a URL: only an installed name under
-`.claude/skills/<name>/SKILL.md`, or a relative path ending in `.md`. A
-program with no project around it (an HTTP body, a registry artifact, a file
-being signed) cannot read one, and the reference is refused. See
-[Skills from a SKILL.md](../reference/LANGUAGE.md#skills-from-a-skillmd) for
-the full resolution rules and what each SKILL.md field becomes.
+from a URL. A name is looked up in the project's
+`.claude/skills/<name>/SKILL.md`, then the standard library, then — only when
+`pcl.json` configures a registry — a registry skill pinned in
+`pcl-lock.json`; a relative path ending in `.md` is read beside the file. The
+same fragment, unnamed, is what `skills: [code-review]` composes. A program
+with no project around it (an HTTP body, a registry artifact) cannot read one,
+and the reference is refused. The
+[Skills Integration Guide](../skills/SKILLS_INTEGRATION_GUIDE.md) walks
+through the spellings and the lookup;
+[Skills from a SKILL.md](../reference/LANGUAGE.md#skills-from-a-skillmd) has
+the full rules and what each SKILL.md field becomes.
 
 ## Teams: delegating a subject
 
@@ -259,6 +264,7 @@ and `Security` are one subject.
 ## See also
 
 - [Language reference — Persona and Skill declarations](../reference/LANGUAGE.md)
+- [Skills Integration Guide](../skills/SKILLS_INTEGRATION_GUIDE.md) — composing SKILL.md skills by name
 - [Error codes](../reference/ERROR-CODES.md)
 - [Governed execution](GOVERNED-EXECUTION.md) — what a `verify` binding does
 - [Hot reload](HOT-RELOAD.md) — a composed persona swapped in place

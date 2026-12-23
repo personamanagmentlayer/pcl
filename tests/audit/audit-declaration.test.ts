@@ -11,8 +11,6 @@
 
 import { createAuditLog, type AuditPolicy } from '../../src/audit';
 import { generate } from '../../src/codegen';
-import { parseSource } from '../../src/loader';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { analyze } from '../../src/semantic';
 import {
@@ -21,13 +19,19 @@ import {
 } from '../../src/semantic/aral-persona';
 import type * as AST from '../../src/ast';
 import { MemorySink } from './helpers';
+import {
+  parseAnalysed,
+  parseSourceAnalysed,
+  itByHost,
+  hostVouched,
+} from '../helpers/analysed';
 
 const persona = (name: string, auditability: string, extra = '') =>
   `persona ${name}${extra} {\n  intent: "x"\n  audit: { auditability: ${auditability} }\n}`;
 
 function diagnostics(source: string) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   const analysis = analyze(parsed.value.program);
   if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
@@ -42,7 +46,7 @@ function diagnostics(source: string) {
 }
 
 function personaOf(source: string, name = 'A'): AST.PersonaDeclaration {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse');
   return parsed.value.program.statements.find(
     (statement) =>
@@ -162,25 +166,28 @@ describe('an audit only tightens down the inheritance chain (E_SEMANTIC_089)', (
 
 describe('the runtime refuses what the analyzer refuses, for an AST that skipped it', () => {
   const load = (source: string, audit = true) => {
-    const parsed = parse(source);
+    const parsed = parseAnalysed(source);
     if (!parsed.ok) throw new Error('parse');
     const runtime = createRuntime(
       audit ? { audit: createAuditLog({ sink: new MemorySink() }) } : {}
     );
-    runtime.load(parsed.value.program);
+    runtime.load(parsed.value.program, hostVouched());
     return runtime;
   };
 
-  it('refuses a malformed level (087) and a contradiction (088) at load', () => {
-    expect(() => load(persona('A', '{ audit_level: "verbose" }'))).toThrow(
-      /E_SEMANTIC_087/
-    );
-    expect(() =>
-      load(persona('A', '{ audit_level: "none", record_tool_calls: true }'))
-    ).toThrow(/E_SEMANTIC_088/);
-  });
+  itByHost(
+    'refuses a malformed level (087) and a contradiction (088) at load',
+    () => {
+      expect(() => load(persona('A', '{ audit_level: "verbose" }'))).toThrow(
+        /E_SEMANTIC_087/
+      );
+      expect(() =>
+        load(persona('A', '{ audit_level: "none", record_tool_calls: true }'))
+      ).toThrow(/E_SEMANTIC_088/);
+    }
+  );
 
-  it('refuses a child weakening its ancestor (089) at load', () => {
+  itByHost('refuses a child weakening its ancestor (089) at load', () => {
     expect(() =>
       load(
         `${persona('Base', '{ audit_level: "full" }')}\n${persona('Child', '{ audit_level: "none" }', ' extends Base')}`
@@ -190,7 +197,7 @@ describe('the runtime refuses what the analyzer refuses, for an AST that skipped
 
   it('applies the ancestor policy to a silent child', () => {
     const sink = new MemorySink();
-    const parsed = parse(
+    const parsed = parseAnalysed(
       `${persona('Base', '{ audit_level: "full" }')}\npersona Child extends Base { intent: "y" }`
     );
     if (!parsed.ok) throw new Error('parse');
@@ -227,12 +234,12 @@ describe('every document spelling reads back to the same policy', () => {
   it.each(['yaml', 'json'] as const)(
     '%s: write, read, same audit policy (fixed point)',
     (format) => {
-      const parsed = parse(SOURCE);
+      const parsed = parseAnalysed(SOURCE);
       if (!parsed.ok) throw new Error('parse');
       const written = generate(parsed.value.program, {
         target: format,
       } as never);
-      const read = parseSource(written, { format });
+      const read = parseSourceAnalysed(written, { format });
       if (!read.ok) throw new Error('read');
       expect(read.value.errors).toEqual([]);
       const back = read.value.program.statements[0] as AST.PersonaDeclaration;
@@ -241,7 +248,7 @@ describe('every document spelling reads back to the same policy', () => {
         recordToolCalls: false,
       });
 
-      const again = parseSource(
+      const again = parseSourceAnalysed(
         generate(read.value.program, { target: format } as never),
         { format }
       );

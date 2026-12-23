@@ -102,6 +102,20 @@ export class HookRunner {
     else this.bindings.set(key(kind, entity), new Map(hooks));
   }
 
+  /**
+   * Every entity's hooks as bound now, and the function that binds them
+   * back: what a refused `Runtime.load` puts back. Each entity's map is
+   * replaced whole by {@link bindAll}, never edited, so a copy of the outer
+   * map is the whole state.
+   */
+  snapshotBindings(): () => void {
+    const kept = [...this.bindings];
+    return () => {
+      this.bindings.clear();
+      for (const [entity, hooks] of kept) this.bindings.set(entity, hooks);
+    };
+  }
+
   /** The hooks bound to one entity, for inspection and tests. */
   boundTo(kind: HookEntityKind, entity: string): readonly HookType[] {
     return [...(this.bindings.get(key(kind, entity))?.keys() ?? [])];

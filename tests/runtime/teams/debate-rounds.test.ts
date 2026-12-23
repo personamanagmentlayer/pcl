@@ -20,8 +20,6 @@ import {
   generateYAML,
 } from '../../../src/codegen';
 import { runEvalCase } from '../../../src/eval/harness';
-import { parseSource } from '../../../src/loader';
-import { parse } from '../../../src/parser';
 import { MockProvider } from '../../../src/runtime/providers/mock';
 import * as runtimeModule from '../../../src/runtime';
 import {
@@ -44,6 +42,12 @@ import {
 } from '../../../src/runtime/workflow/errors';
 import { analyze } from '../../../src/semantic';
 import { ErrorCode, type PCLError } from '../../../src/types';
+import {
+  parseAnalysed,
+  parseSourceAnalysed,
+  itByHost,
+  hostVouched,
+} from '../../helpers/analysed';
 
 const MESSAGE: Message = {
   id: 'm',
@@ -398,7 +402,7 @@ const PERSONAS = `persona A { intent: "a" }\npersona B { intent: "b" }\npersona 
 const FILE = `${PERSONAS}team Panel {\n  members: [A, B, C]\n  merge: debate(rounds: 3, consensus: 0.66)\n  topic: "shipping"\n}\nworkflow Decide { steps: Panel }\n`;
 
 function programOf(source: string): AST.Program {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
@@ -441,18 +445,21 @@ describe('analysis', () => {
     expect(errors[0]!.message).toContain('cannot ask its branches again');
   });
 
-  it('loads into TeamConfig, and refuses at load what analysis refuses', () => {
-    const runtime = createRuntime();
-    runtime.load(programOf(FILE));
-    expect(runtime.getTeam('Panel')!.getState().config).toMatchObject({
-      mergeMode: 'debate',
-      debate: { rounds: 3, consensus: 0.66 },
-      topic: 'shipping',
-    });
-    expect(() => createRuntime().load(programOf(merge('rounds: 0')))).toThrow(
-      /E_SEMANTIC_081/
-    );
-  });
+  itByHost(
+    'loads into TeamConfig, and refuses at load what analysis refuses',
+    () => {
+      const runtime = createRuntime();
+      runtime.load(programOf(FILE), hostVouched());
+      expect(runtime.getTeam('Panel')!.getState().config).toMatchObject({
+        mergeMode: 'debate',
+        debate: { rounds: 3, consensus: 0.66 },
+        topic: 'shipping',
+      });
+      expect(() =>
+        createRuntime().load(programOf(merge('rounds: 0')), hostVouched())
+      ).toThrow(/E_SEMANTIC_081/);
+    }
+  );
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -544,7 +551,7 @@ describe('every target carries the debate', () => {
       [generateYAML, 'p.yaml'],
     ] as const) {
       const document = emit(program);
-      const reread = parseSource(document, { file });
+      const reread = parseSourceAnalysed(document, { file });
       if (!reread.ok) throw new Error('parseSource is expected to return Ok');
       expect(reread.value.errors).toEqual([]);
       expect(shape(teamOf(reread.value.program))).toBe(shape(teamOf(program)));
@@ -558,7 +565,7 @@ describe('every target carries the debate', () => {
     ['{"debate": {"rounds": 3, "judge": "X"}}', 'which a debate does not read'],
   ])('a document refuses merge: %s', (value, message) => {
     const document = `{"personas":{"A":{"intent":"a"}},"teams":{"T":{"members":["A"],"merge":${value}}}}`;
-    const result = parseSource(document, { file: 'p.json' });
+    const result = parseSourceAnalysed(document, { file: 'p.json' });
     if (!result.ok) throw new Error('parseSource is expected to return Ok');
     expect(result.value.errors.map((e) => e.message).join('\n')).toContain(
       message

@@ -56,6 +56,21 @@ skill Careful {
   dependencies: ["Sourced"]
   constraints { "never state a number you did not check" -> honest }
   verify { honest: "output.no-unsourced-numbers" }
+  frontmatter: {
+    version: "1.0.0"
+    complexity: "advanced"
+    conflicts: ["Hasty"]
+    "user-invocable": false
+    context: "fork"
+    metadata: { team: "core", "x-owner": "qa" }
+  }
+}
+// Carried for export, composed by nobody: hooks refuse composition.
+skill Guarded {
+  instructions: "Run the guard first."
+  frontmatter: {
+    hooks: { PreToolUse: [{ matcher: "Bash", retries: 3, ratio: -0.5, note: null }] }
+  }
 }
 skill Sourced {
   instructions: "Cite the source of every claim."
@@ -294,6 +309,7 @@ describe('a required fragment survives the round trip', () => {
 
     expect(skills.map((skill) => skill.id.name)).toEqual([
       'Careful',
+      'Guarded',
       'Sourced',
     ]);
   });
@@ -335,7 +351,7 @@ describe('a required fragment survives the round trip', () => {
     ]);
   });
 
-  it('carries every one of the six fragment members', () => {
+  it('carries every fragment member, and frontmatter', () => {
     const reread = rereadProgram(
       generateJSON(programOf(COMPOSED)),
       'program.json'
@@ -350,7 +366,8 @@ describe('a required fragment survives the round trip', () => {
       [
         'ConstraintBlock',
         'PersonaVerifyDeclaration',
-        'PropertyDeclaration',
+        'PropertyDeclaration', // description
+        'PropertyDeclaration', // frontmatter
         'SkillCategoryDeclaration',
         'SkillDependenciesDeclaration',
         'SkillInstructionsDeclaration',

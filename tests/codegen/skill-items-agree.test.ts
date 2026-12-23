@@ -17,24 +17,23 @@ import {
   collectGenerationContext,
 } from '../../src/codegen';
 import type * as AST from '../../src/ast';
-import { skillItemName } from '../../src/ast';
-import { parseSource } from '../../src/loader';
+import { skillProseNames } from '../../src/ast';
 import { personaToNative } from '../../src/loader/writer';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
+import { parseAnalysed, parseSourceAnalysed } from '../helpers/analysed';
 
 const SOURCE = `persona Worker {
   intent: "Review pull requests"
   skills { "code review" testing }
-  skills: ["security"]
+  skills { "security" }
   tags { backend }
   tags: ["api"]
 }`;
 
 function program(): AST.Program {
-  const parsed = parse(SOURCE);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(SOURCE);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   return parsed.value.program;
 }
@@ -45,7 +44,7 @@ describe('skills { } items agree across consumers', () => {
   it('skillItemName reads both spellings and no @ref', () => {
     const items = worker(program())
       .body.members.filter((m): m is AST.SkillBlock => m.kind === 'SkillBlock')
-      .flatMap((block) => block.items.map(skillItemName));
+      .flatMap((block) => skillProseNames(block));
     expect(items).toEqual(['code review', 'testing', 'security']);
   });
 
@@ -83,7 +82,7 @@ describe('skills { } items agree across consumers', () => {
 
   it('a JSON export re-reads with every skill and tag', () => {
     const json = generate(program(), { target: 'json' } as never);
-    const reread = parseSource(json, { format: 'json' });
+    const reread = parseSourceAnalysed(json, { format: 'json' });
     if (!reread.ok) throw new Error('the JSON export is expected to re-read');
     expect(reread.value.errors).toEqual([]);
     const again = generate(reread.value.program, { target: 'json' } as never);

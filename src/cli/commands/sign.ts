@@ -23,19 +23,18 @@
  */
 
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
 import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
 
 import type * as AST from '../../ast';
-import { parse } from '../../parser';
-import { analyze } from '../../semantic';
+import { loadProgramFile } from '../../loader/program-loader';
+import type { SkillFragment } from '../../runtime';
+import { skillFragmentsOf } from '../../runtime/skill-fragments';
 import {
-  implementationsFrom,
-  projectAnalysisOptions,
-} from '../../capabilities/analysis-resolver';
-import { resolveEffectivePersona } from '../../compose/persona-inheritance';
+  requireName,
+  resolveEffectivePersona,
+  type EffectiveRequire,
+} from '../../compose/persona-inheritance';
 import { parameterManifest } from '../../compose/persona-params';
-import { programAsLoaded } from '../../compose/loaded-program';
 import { lookupsFromProgram } from '../../compose/capability-desugar';
 import type { CapabilityLookups } from '../../compose/capability-identity';
 import {
@@ -49,16 +48,14 @@ import {
   migrationCommand,
   signManifest,
   verifySignature,
+  isDetachedSignature,
   SIGNATURE_ALGORITHMS,
   type DetachedSignature,
   type SignedEntity,
   type SignatureAlgorithm,
   type TrustedSigner,
 } from '../../security/signature';
-import {
-  isDetachedSignature,
-  readSignatureFile,
-} from '../utils/signature-trust';
+import { readSignatureFile } from '../utils/signature-trust';
 import { readSourceText } from '../../loader/project-file';
 
 /** Exit codes, so a script can tell a bad signature from a bad invocation. */
@@ -157,7 +154,7 @@ export function signCommand(file: string, options: SignOptions): number {
   const signatures: Record<string, DetachedSignature> = {};
   for (const persona of personas.value) {
     signatures[persona.name] = signManifest(
-      manifestFor(persona, personas.value),
+      manifestFor(persona),
       options.signer,
       keys
     );
@@ -216,11 +213,7 @@ export function verifyCommand(file: string, options: VerifyOptions): number {
       continue;
     }
 
-    const outcome = verifySignature(
-      signature,
-      manifestFor(persona, personas.value),
-      trusted
-    );
+    const outcome = verifySignature(signature, manifestFor(persona), trusted);
     const hybridShortfall = options.requireHybrid === true && !outcome.hybrid;
     if (!outcome.ok || hybridShortfall) failed = true;
 
@@ -302,7 +295,7 @@ function migrateCommand(file: string, options: SignOptions): number {
 
     const outcome = migrateSignature(
       old,
-      manifestFor(persona, personas.value),
+      manifestFor(persona),
       options.signer,
       loaded.value
     );
@@ -444,6 +437,12 @@ type LoadedPersona =
       readonly declaration: AST.PersonaDeclaration;
       /** The file's parents, interfaces and capabilities (ADR-040). */
       readonly lookups: CapabilityLookups;
+      /**
+       * The fragment a `requires(...)` entry composes, resolved where the
+       * clause is written (ADR-041 D3), as the runtime composes it; null when
+       * the loaded program declares none.
+       */
+      readonly fragmentOf: (entry: EffectiveRequire) => SkillFragment | null;
     }
   | {
       readonly entity: SignedEntity;
@@ -472,71 +471,61 @@ function personasOf(
     return { ok: false, code: SIGN_EXIT.USAGE };
   }
 
-  const parsed = parse(source, { source: file });
-  if (!parsed.ok || parsed.value.errors.length > 0) {
-    const first = parsed.ok
-      ? parsed.value.errors[0]?.message
-      : String(parsed.error);
-    console.error(`Error: ${file} does not parse: ${first ?? 'unknown error'}`);
-    return { ok: false, code: SIGN_EXIT.FAILED };
-  }
-
-  const implementations = implementationsFrom(dirname(resolve(file)));
-  if (!implementations.ok) {
-    console.error(`Error: ${file}: ${implementations.error}`);
-    return { ok: false, code: SIGN_EXIT.FAILED };
-  }
-  const analysis = analyze(parsed.value.program, {
-    source: file,
-    ...projectAnalysisOptions(implementations),
-  });
-  const errors = analysis.ok ? analysis.value.errors : analysis.error;
-  if (errors.length > 0) {
+  // `pcl run`'s own loader: imports resolved, each `skill X from "…"` given
+  // the SKILL.md it reads, `fn` read as a capability grant (ADR-026 D3),
+  // every file analysed against its project. The manifest is then built
+  // over what the runtime loads, never over the raw parse: a signature over
+  // anything else would authenticate a persona that is not the one that runs.
+  const loaded = loadProgramFile(file, source, { display: file });
+  const errors = loaded.files.flatMap((loadedFile) => loadedFile.errors);
+  if (!loaded.ok || errors.length > 0) {
     console.error(
-      `Error: ${file} does not pass pcl check: ${errors[0]?.message ?? ''}`
+      `Error: ${file} does not pass pcl check: ${errors[0]?.message ?? 'it does not load'}`
     );
     return { ok: false, code: SIGN_EXIT.FAILED };
   }
 
-  // Signed as the runtime loads them: a persona's `fn` is a capability grant
-  // (ADR-026 D3), and a manifest over the raw parse would authenticate a
-  // persona whose grants are not the ones that run.
-  const loadedProgram = programAsLoaded(parsed.value.program);
+  const loadedProgram = loaded.program;
   const lookups = lookupsFromProgram(loadedProgram);
-  const personas: LoadedPersona[] = loadedProgram.statements.flatMap(
-    (statement): LoadedPersona[] => {
-      switch (statement.kind) {
-        case 'PersonaDeclaration': {
-          const declaration = statement as AST.PersonaDeclaration;
-          return [
-            {
-              entity: 'persona',
-              name: declaration.id.name,
-              declaration,
-              lookups,
-            },
-          ];
-        }
-        case 'TeamDeclaration':
-        case 'ExperimentDeclaration': {
-          const declaration = statement as
-            | AST.TeamDeclaration
-            | AST.ExperimentDeclaration;
-          return [
-            {
-              entity:
-                statement.kind === 'TeamDeclaration' ? 'team' : 'experiment',
-              name: declaration.id.name,
-              declaration,
-              lookups,
-            },
-          ];
-        }
-        default:
-          return [];
-      }
-    }
+  const fragments = skillFragmentsOf(loadedProgram.statements);
+  // The declarations of the file itself, modules included, by the key the
+  // runtime checks a signature under (`M::P`); an imported one is signed with
+  // its own file.
+  const own = new Set(
+    signableOf(loaded.entry.program?.statements ?? []).map(
+      ({ key, statement }) => `${statement.kind}\u0000${key}`
+    )
   );
+  // The key the effective resolution gave the entry, through `lookups`:
+  // resolved where its clause is written (ADR-041 D3).
+  const fragmentOf = (entry: EffectiveRequire): SkillFragment | null =>
+    entry.key === null ? null : (fragments.get(entry.key) ?? null);
+  const personas: LoadedPersona[] = signableOf(
+    loadedProgram.statements
+  ).flatMap(({ key, statement }): LoadedPersona[] => {
+    if (!own.has(`${statement.kind}\u0000${key}`)) return [];
+    if (statement.kind === 'PersonaDeclaration') {
+      return [
+        {
+          entity: 'persona',
+          name: key,
+          declaration: statement as AST.PersonaDeclaration,
+          lookups,
+          fragmentOf,
+        },
+      ];
+    }
+    return [
+      {
+        entity: statement.kind === 'TeamDeclaration' ? 'team' : 'experiment',
+        name: key,
+        declaration: statement as
+          | AST.TeamDeclaration
+          | AST.ExperimentDeclaration,
+        lookups,
+      },
+    ];
+  });
 
   if (personas.length === 0) {
     console.error(
@@ -548,11 +537,43 @@ function personasOf(
   return { ok: true, value: personas };
 }
 
-/** The manifest of one persona, ancestors resolved within the same file. */
-function manifestFor(
-  persona: LoadedPersona,
-  all: readonly LoadedPersona[]
-): ReturnType<typeof buildManifest> {
+/**
+ * Every persona, team and experiment of `statements`, module members
+ * included, with the key the runtime loads it under (`M::P`) — a
+ * declaration in a module is signable like a top-level one.
+ */
+function signableOf(
+  statements: readonly AST.Statement[],
+  namespace = ''
+): { key: string; statement: AST.Statement }[] {
+  return statements.flatMap((written) => {
+    // As written, `export persona X` wraps its declaration.
+    const statement =
+      written.kind === 'ExportDeclaration'
+        ? ((written as AST.ExportDeclaration).declaration ?? written)
+        : written;
+    if (!('id' in statement)) return [];
+    const name = (statement as { id: AST.Identifier }).id.name;
+    const key = namespace === '' ? name : `${namespace}::${name}`;
+    switch (statement.kind) {
+      case 'PersonaDeclaration':
+      case 'TeamDeclaration':
+      case 'ExperimentDeclaration':
+        return [{ key, statement }];
+      case 'ModuleDeclaration':
+        return signableOf((statement as AST.ModuleDeclaration).body, key);
+      default:
+        return [];
+    }
+  });
+}
+
+/**
+ * The manifest of one persona, as the runtime builds it for the same
+ * program (`signatureManifestOf`): its own declaration, its ancestors
+ * nearest-first, the fragments it composes, its capabilities, its parameters.
+ */
+function manifestFor(persona: LoadedPersona): ReturnType<typeof buildManifest> {
   // A team or an experiment signs its own declaration (ADR-067 U5).
   if (persona.entity !== 'persona') {
     return buildDeclarationManifest({
@@ -561,14 +582,6 @@ function manifestFor(
       own: persona.declaration,
     });
   }
-  const lookup = (name: string): AST.PersonaDeclaration | null => {
-    const found = all.find(
-      (entry) => entry.entity === 'persona' && entry.name === name
-    );
-    return found === undefined
-      ? null
-      : (found.declaration as AST.PersonaDeclaration);
-  };
 
   const effective = resolveEffectivePersona(
     persona.declaration,
@@ -578,15 +591,33 @@ function manifestFor(
   return buildManifest({
     persona: persona.name,
     own: persona.declaration,
-    ancestors: effective.ancestry.flatMap((name) => {
-      const declaration = lookup(name);
-      return declaration ? [{ name, declaration }] : [];
-    }),
-    // Fragments come from the host at run time (ADR-009 D7), so a file-level
-    // signature covers the ones the file itself declares. A fragment the host
-    // injects is outside what this file can attest to, and the runtime's
-    // verification — which sees them — is where that is caught.
-    fragments: [],
+    // The declarations the inheritance merged, nearest first, as the runtime
+    // digests them — never the names looked up again at the top level, which
+    // missed a parent declared in a module.
+    ancestors: effective.ancestors.map((declaration, index) => ({
+      name: effective.ancestry[index]!,
+      declaration,
+    })),
+    // Every fragment it composes, built by the reading the runtime composes
+    // and digests (`skillFragmentsOf`): its instructions, tools, constraints,
+    // contracts — and, for an on-demand skill, what it serves on request. A
+    // signature that left one out would pass while the fragment's text is
+    // not the one signed (ADR-012 D1, ADR-053).
+    fragments: effective.requires.reduce<
+      { name: string; declaration: SkillFragment }[]
+    >((signed, entry) => {
+      const fragment = persona.fragmentOf(entry);
+      if (fragment === null) {
+        // Refused rather than signed short.
+        throw new Error(
+          `persona ${persona.name} composes skill ${requireName(entry)}, which the loaded program does not declare`
+        );
+      }
+      // `requires(A, A)` composes A once, so it is signed once.
+      return signed.some((item) => item.name === fragment.name)
+        ? signed
+        : [...signed, { name: fragment.name, declaration: fragment }];
+    }, []),
     // Every capability it may invoke, by key — an interface's `fn`s and an
     // override included — as the runtime builds the same manifest (ADR-040).
     capabilities: effective.capabilities.flatMap((capability) =>

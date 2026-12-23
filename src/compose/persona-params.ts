@@ -512,11 +512,15 @@ function boundArgumentProblem(
       suggestion: `bind only an enum-typed argument — ${field.name.name}: ${param.enumKey} = ${bound.name} — and let the model produce the ${carried.source}`,
     };
   }
-  const values = param.members.map((member) => member.value);
+  // The argument carries a member's name, as every enum-typed field does on
+  // the wire (ADR-043 D7, F-U4): the same enum is the same set of names.
+  const names = param.members.map((member) => member.name);
   const same =
     carried?.kind === 'literals' &&
-    carried.values.length === values.length &&
-    carried.values.every((value) => values.includes(value));
+    carried.values.length === names.length &&
+    carried.values.every(
+      (value) => typeof value === 'string' && names.includes(value)
+    );
   if (same) return null;
   return {
     kind: 'type',

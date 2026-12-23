@@ -83,6 +83,24 @@
       ]
     },
     {
+      "category": "security",
+      "name": "ai-agent-security-expert",
+      "path": "security/ai-agent-security-expert/SKILL.md",
+      "tags": [
+        "llm-security",
+        "ai-agents",
+        "prompt-injection",
+        "mcp",
+        "owasp-llm-top-10",
+        "owasp-agentic-top-10",
+        "sandboxing",
+        "agent-identity",
+        "rag-security",
+        "ai-red-teaming",
+        "mitre-atlas"
+      ]
+    },
+    {
       "category": "ai",
       "name": "ai-architect-expert",
       "path": "ai/ai-architect-expert/SKILL.md",
@@ -188,6 +206,33 @@
       ]
     },
     {
+      "category": "design",
+      "name": "architecture-diagram-expert",
+      "path": "design/architecture-diagram-expert/SKILL.md",
+      "tags": [
+        "architecture-diagrams",
+        "c4-model",
+        "drawio",
+        "excalidraw",
+        "tldraw",
+        "mermaid",
+        "d2",
+        "plantuml",
+        "structurizr",
+        "likec4",
+        "graphviz",
+        "network-diagrams",
+        "cloud-icons",
+        "aws",
+        "azure",
+        "gcp",
+        "kubernetes",
+        "threat-modeling",
+        "docs-as-code",
+        "accessibility"
+      ]
+    },
+    {
       "category": "devops",
       "name": "argocd-expert",
       "path": "devops/argocd-expert/SKILL.md",
@@ -206,12 +251,17 @@
       "path": "security/audit-expert/SKILL.md",
       "tags": [
         "audit",
-        "compliance",
-        "security-review",
-        "code-review",
-        "vulnerability-assessment",
-        "soc2",
-        "gdpr"
+        "secure-code-review",
+        "asvs",
+        "cvss",
+        "epss",
+        "kev",
+        "findings",
+        "evidence",
+        "sampling",
+        "remediation",
+        "sarif",
+        "reporting"
       ]
     },
     {
@@ -243,7 +293,24 @@
       "category": "professional",
       "name": "banking-expert",
       "path": "professional/banking-expert/SKILL.md",
-      "tags": ["banking", "finance", "core-banking", "regulations", "payments"]
+      "tags": [
+        "banking",
+        "core-banking",
+        "deposits",
+        "lending",
+        "alm",
+        "irrbb",
+        "liquidity",
+        "basel",
+        "capital",
+        "regulatory-reporting",
+        "aml",
+        "resilience",
+        "dora",
+        "iso20022",
+        "correspondent-banking",
+        "baas"
+      ]
     },
     {
       "category": "scientific",
@@ -376,6 +443,24 @@
       ]
     },
     {
+      "category": "security",
+      "name": "cloud-native-security-expert",
+      "path": "security/cloud-native-security-expert/SKILL.md",
+      "tags": [
+        "cloud-security",
+        "kubernetes",
+        "containers",
+        "iam",
+        "cspm",
+        "cnapp",
+        "iac-scanning",
+        "pod-security",
+        "admission-control",
+        "runtime-security",
+        "cis-benchmark"
+      ]
+    },
+    {
       "category": "cloud",
       "name": "cloudflare-expert",
       "path": "cloud/cloudflare-expert/SKILL.md",
@@ -413,10 +498,14 @@
       "path": "security/codeql-expert/SKILL.md",
       "tags": [
         "codeql",
-        "static-analysis",
         "sast",
-        "vulnerability-detection",
-        "github-security"
+        "static-analysis",
+        "code-scanning",
+        "taint-tracking",
+        "data-flow",
+        "ql",
+        "variant-analysis",
+        "sarif"
       ]
     },
     {
@@ -452,13 +541,17 @@
       "path": "security/cryptography-expert/SKILL.md",
       "tags": [
         "cryptography",
-        "encryption",
-        "pki",
+        "aead",
         "tls",
-        "ssl",
-        "key-management",
-        "security",
-        "certificates"
+        "pki",
+        "certificates",
+        "acme",
+        "post-quantum",
+        "ml-kem",
+        "ml-dsa",
+        "crypto-agility",
+        "cbom",
+        "fips-140-3"
       ]
     },
     {
@@ -771,6 +864,23 @@
       ]
     },
     {
+      "category": "security",
+      "name": "eu-cyber-regulation-expert",
+      "path": "security/eu-cyber-regulation-expert/SKILL.md",
+      "tags": [
+        "nis2",
+        "cra",
+        "dora",
+        "ai-act",
+        "compliance",
+        "anssi",
+        "incident-reporting",
+        "sbom",
+        "cvd",
+        "iso27001"
+      ]
+    },
+    {
       "category": "domains",
       "name": "farming-expert",
       "path": "domains/farming-expert/SKILL.md",
@@ -783,9 +893,9 @@
       ]
     },
     {
-      "category": "api",
+      "category": "frameworks",
       "name": "fastapi-expert",
-      "path": "api/fastapi-expert/SKILL.md",
+      "path": "frameworks/fastapi-expert/SKILL.md",
       "tags": [
         "fastapi",
         "python",
@@ -793,7 +903,12 @@
         "async",
         "rest",
         "openapi",
-        "pydantic"
+        "pydantic",
+        "starlette",
+        "uvicorn",
+        "sqlalchemy",
+        "asgi",
+        "sse"
       ]
     },
     {
@@ -802,11 +917,22 @@
       "path": "domains/finance-expert/SKILL.md",
       "tags": [
         "finance",
-        "fintech",
-        "banking",
+        "ledger",
+        "double-entry",
+        "accounting",
         "payments",
-        "trading",
-        "accounting"
+        "banking",
+        "open-banking",
+        "reconciliation",
+        "fx",
+        "risk",
+        "fraud",
+        "aml",
+        "kyc",
+        "compliance",
+        "fpa",
+        "valuation",
+        "trading"
       ]
     },
     {
@@ -888,12 +1014,18 @@
       "path": "security/gdpr-expert/SKILL.md",
       "tags": [
         "gdpr",
+        "rgpd",
+        "cnil",
+        "edpb",
         "privacy",
         "data-protection",
-        "compliance",
         "consent",
-        "dpo",
-        "eu-regulation"
+        "cookies",
+        "dpia",
+        "dsar",
+        "international-transfers",
+        "privacy-by-design",
+        "ai-privacy"
       ]
     },
     {
@@ -1020,15 +1152,18 @@
       "name": "identity-access-expert",
       "path": "security/identity-access-expert/SKILL.md",
       "tags": [
+        "authentication",
+        "passkeys",
+        "webauthn",
         "oauth",
         "oidc",
-        "saml",
+        "dpop",
+        "token-exchange",
         "jwt",
-        "sso",
+        "sessions",
         "rbac",
         "abac",
         "authorisation",
-        "sessions",
         "multi-tenancy"
       ]
     },
@@ -1039,10 +1174,17 @@
       "tags": [
         "incident-response",
         "forensics",
-        "nist",
-        "containment",
-        "recovery",
-        "cybersecurity"
+        "dfir",
+        "nist-800-61r3",
+        "csf-2",
+        "ransomware",
+        "bec",
+        "cloud-forensics",
+        "chain-of-custody",
+        "breach-notification",
+        "nis2",
+        "dora",
+        "postmortem"
       ]
     },
     {
@@ -1507,13 +1649,15 @@
       "name": "penetration-testing-expert",
       "path": "security/penetration-testing-expert/SKILL.md",
       "tags": [
-        "pentesting",
-        "ethical-hacking",
-        "owasp",
-        "vulnerability-assessment",
-        "exploitation",
-        "security-testing",
-        "metasploit"
+        "pentest",
+        "penetration-testing",
+        "wstg",
+        "ptes",
+        "owasp-api",
+        "cvss",
+        "rules-of-engagement",
+        "reporting",
+        "security-assessment"
       ]
     },
     {
@@ -1547,6 +1691,27 @@
       "name": "php-expert",
       "path": "languages/php-expert/SKILL.md",
       "tags": ["php", "laravel", "composer", "symfony", "phpunit", "psr"]
+    },
+    {
+      "category": "design",
+      "name": "piccia-expert",
+      "path": "design/piccia-expert/SKILL.md",
+      "tags": [
+        "piccia",
+        "methodology",
+        "verification",
+        "acceptance-criteria",
+        "evidence",
+        "test-oracle",
+        "continuous-control",
+        "corrective-action",
+        "continuous-improvement",
+        "scope-control",
+        "definition-of-done",
+        "pdca",
+        "ai-agents",
+        "project-management"
+      ]
     },
     {
       "category": "qa",
@@ -1881,17 +2046,57 @@
       "tags": ["scala", "functional-programming", "akka", "cats", "zio"]
     },
     {
+      "category": "design",
+      "name": "sdd-expert",
+      "path": "design/sdd-expert/SKILL.md",
+      "tags": [
+        "spec-driven-development",
+        "sdd",
+        "requirements",
+        "ears",
+        "acceptance-criteria",
+        "traceability",
+        "spec-kit",
+        "kiro",
+        "agent-orchestration",
+        "governance"
+      ]
+    },
+    {
+      "category": "design",
+      "name": "sdlc-expert",
+      "path": "design/sdlc-expert/SKILL.md",
+      "tags": [
+        "sdlc",
+        "devops",
+        "ci-cd",
+        "release-engineering",
+        "supply-chain-security",
+        "slsa",
+        "sbom",
+        "compliance",
+        "cyber-resilience-act",
+        "sre",
+        "dora-metrics",
+        "governance",
+        "iso-12207",
+        "iso-25010"
+      ]
+    },
+    {
       "category": "security",
       "name": "secrets-management-expert",
       "path": "security/secrets-management-expert/SKILL.md",
       "tags": [
         "secrets",
         "vault",
+        "openbao",
         "kms",
         "credentials",
         "rotation",
-        "encryption",
-        "least-privilege",
+        "workload-identity",
+        "non-human-identity",
+        "leak-response",
         "key-management"
       ]
     },
@@ -1900,13 +2105,35 @@
       "name": "security-expert",
       "path": "security/security-expert/SKILL.md",
       "tags": [
-        "security",
-        "owasp",
-        "pentest",
         "appsec",
-        "vulnerability",
-        "encryption",
-        "authentication"
+        "owasp-top-10",
+        "asvs",
+        "secure-coding",
+        "xss",
+        "injection",
+        "ssrf",
+        "csp",
+        "security-headers",
+        "file-upload",
+        "error-handling",
+        "ssdlc"
+      ]
+    },
+    {
+      "category": "security",
+      "name": "security-monitoring-expert",
+      "path": "security/security-monitoring-expert/SKILL.md",
+      "tags": [
+        "detection-engineering",
+        "sigma",
+        "siem",
+        "logging",
+        "ocsf",
+        "mitre-attack",
+        "alerting",
+        "soc",
+        "honeytokens",
+        "owasp-a09"
       ]
     },
     {
@@ -2033,12 +2260,15 @@
       "path": "security/soc2-expert/SKILL.md",
       "tags": [
         "soc2",
-        "compliance",
-        "audit",
-        "trust-services",
         "aicpa",
+        "trust-services-criteria",
+        "attestation",
         "controls",
-        "security-framework"
+        "audit-evidence",
+        "compliance-automation",
+        "iso27001",
+        "grc",
+        "vendor-risk"
       ]
     },
     {
@@ -2212,6 +2442,26 @@
       ]
     },
     {
+      "category": "design",
+      "name": "tdd-expert",
+      "path": "design/tdd-expert/SKILL.md",
+      "tags": [
+        "tdd",
+        "testing",
+        "red-green-refactor",
+        "unit-tests",
+        "mocking",
+        "test-doubles",
+        "property-based-testing",
+        "mutation-testing",
+        "flaky-tests",
+        "legacy-code",
+        "pytest",
+        "vitest",
+        "junit"
+      ]
+    },
+    {
       "category": "workflows",
       "name": "tdd-workflow",
       "path": "workflows/tdd-workflow/SKILL.md",
@@ -2273,6 +2523,24 @@
         "unit-tests",
         "integration-tests",
         "e2e"
+      ]
+    },
+    {
+      "category": "security",
+      "name": "threat-modeling-expert",
+      "path": "security/threat-modeling-expert/SKILL.md",
+      "tags": [
+        "threat-modeling",
+        "stride",
+        "linddun",
+        "pasta",
+        "attack-trees",
+        "dfd",
+        "trust-boundaries",
+        "risk-rating",
+        "asvs",
+        "secure-design",
+        "threat-model-as-code"
       ]
     },
     {
@@ -2432,11 +2700,16 @@
       "path": "security/zero-trust-expert/SKILL.md",
       "tags": [
         "zero-trust",
-        "identity",
-        "authentication",
-        "micro-segmentation",
-        "least-privilege",
-        "security-architecture"
+        "nist-800-207",
+        "cisa-ztmm",
+        "ztna",
+        "microsegmentation",
+        "spiffe",
+        "policy-as-code",
+        "opa",
+        "cedar",
+        "caep",
+        "device-trust"
       ]
     },
     {
@@ -2454,6 +2727,6 @@
       ]
     }
   ],
-  "total_skills": 193,
+  "total_skills": 203,
   "version": "2.0.0"
 }

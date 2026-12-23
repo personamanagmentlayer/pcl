@@ -37,38 +37,40 @@ suite('ElasticsearchBackend on a live cluster', () => {
   afterAll(async () => {
     const { Client } = await import('@elastic/elasticsearch');
     const raw = new Client({ node: url! });
-    await raw.indices.delete({ index: indexName }, { ignore: [404] });
+    // The name is an alias: its concrete indices are deleted by name.
+    const aliases = await raw.indices
+      .getAlias({ name: indexName })
+      .catch(() => ({}));
+    const concrete = Object.keys(aliases);
+    if (concrete.length > 0) await raw.indices.delete({ index: concrete });
     await raw.close();
     await engine.close();
   });
 
-  it('creates the index on mapping v2, indexes, and filters what a principal may read', async () => {
+  it('creates the index on mapping v3 behind an alias, indexes, and filters what a principal may read', async () => {
     expect((await engine.initialize()).ok).toBe(true);
-    const indexed = await engine.indexBulk([
+    const unbuilt = await engine.search({
+      query: 'auditor',
+      pagination: { offset: 0, limit: 10 },
+    });
+    expect(!unbuilt.ok && unbuilt.error.code).toBe('SEARCH_INDEX_NOT_BUILT');
+
+    const indexed = await engine.rebuild([
       artifact('pub'),
       artifact('draft', { published: false }),
       artifact('gone', { deleted: true }),
     ]);
-    expect(indexed).toEqual({ ok: true, value: 3 });
+    // Only what is published and live enters the index (ADR-074).
+    expect(indexed).toEqual({ ok: true, value: 1 });
 
-    const stranger = await engine.search({
-      query: 'auditor',
-      filter: { readableBy: 'cy' },
-      pagination: { offset: 0, limit: 10 },
-    });
-    expect(stranger.ok && stranger.value.map((hit) => hit.id)).toEqual(['pub']);
-
-    const owner = await engine.search({
-      query: 'auditor',
-      filter: { readableBy: 'ana' },
-      sort: { field: 'name', order: 'asc' },
-      pagination: { offset: 0, limit: 10 },
-    });
-    expect(owner.ok && owner.value.map((hit) => hit.id)).toEqual([
-      'draft',
-      'gone',
-      'pub',
-    ]);
+    for (const reader of ['cy', 'ana']) {
+      const found = await engine.search({
+        query: 'auditor',
+        filter: { readableBy: reader },
+        pagination: { offset: 0, limit: 10 },
+      });
+      expect(found.ok && found.value.map((hit) => hit.id)).toEqual(['pub']);
+    }
   });
 
   it('refuses an index that is not on mapping v2', async () => {

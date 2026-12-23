@@ -26,10 +26,11 @@
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
+import type { KeyObject } from 'node:crypto';
 
+import { publicKeyFromPem } from '../../security/public-key';
 import {
-  SIGNATURE_ALGORITHMS,
+  isDetachedSignature,
   type DetachedSignature,
   type SignatureAlgorithm,
   type TrustedSigner,
@@ -105,6 +106,30 @@ export function openSignatureTrust(
     }
   }
 
+  const trusted = loadTrustedSigners(signers, cwd);
+  if ('error' in trusted) return trusted;
+
+  return {
+    trust: {
+      requireSignatures: true,
+      signatures,
+      trustedSigners: trusted.keys,
+      requireHybridSignatures: flags.requireHybrid === true,
+    },
+  };
+}
+
+/**
+ * `--trusted-signer <label>=<public-key.pem>` entries, as keys: one per
+ * algorithm per signer, a private key refused. What a run verifies persona
+ * signatures against. A remote skill is verified against its organisation's
+ * keys in `pcl.json` `skillSources.registry.signers` instead (ADR-081), read
+ * through the same `publicKeyFromPem`.
+ */
+export function loadTrustedSigners(
+  signers: readonly string[],
+  cwd: string
+): { readonly keys: readonly TrustedSigner[] } | { readonly error: string } {
   const trusted = new Map<
     string,
     Partial<Record<SignatureAlgorithm, KeyObject>>
@@ -130,14 +155,8 @@ export function openSignatureTrust(
     keys[key.algorithm] = key.key;
     trusted.set(label, keys);
   }
-
   return {
-    trust: {
-      requireSignatures: true,
-      signatures,
-      trustedSigners: [...trusted].map(([signer, keys]) => ({ signer, keys })),
-      requireHybridSignatures: flags.requireHybrid === true,
-    },
+    keys: [...trusted].map(([signer, keys]) => ({ signer, keys })),
   };
 }
 
@@ -153,36 +172,9 @@ function loadPublicKey(
   } catch (error) {
     return { error: `cannot read ${path}: ${describe(error)}` };
   }
-  if (isPrivateKey(pem)) {
-    // Named by its path only: the key itself is never echoed.
-    return {
-      error: `${path} holds a private key; a run is given the public key only (pcl keygen writes it as <prefix>.<algorithm>.pub), so it can never sign what it checks (ADR-012 D8)`,
-    };
-  }
-  let key: KeyObject;
-  try {
-    key = createPublicKey(pem);
-  } catch (error) {
-    return { error: `${path} is not a public key: ${describe(error)}` };
-  }
-  const algorithm = SIGNATURE_ALGORITHMS.find(
-    (candidate) => candidate === key.asymmetricKeyType
-  );
-  if (algorithm === undefined) {
-    return {
-      error: `${path} is a ${key.asymmetricKeyType ?? 'non-asymmetric'} key, and a signature is verified with ${SIGNATURE_ALGORITHMS.join(' or ')}`,
-    };
-  }
-  return { key, algorithm };
-}
-
-function isPrivateKey(pem: string): boolean {
-  try {
-    createPrivateKey(pem);
-    return true;
-  } catch {
-    return false;
-  }
+  // One reading of a key for a run and for a project's skill signers
+  // (ADR-081): named by its path only, the key itself never echoed.
+  return publicKeyFromPem(pem, path);
 }
 
 /** A signature file `pcl sign` writes: a JSON object of persona name to signature. */
@@ -215,48 +207,6 @@ export function readSignatureFile(
       unknown
     >,
   };
-}
-
-/** The shape `pcl sign` writes, checked before any field of it is trusted. */
-export function isDetachedSignature(
-  value: unknown
-): value is DetachedSignature {
-  if (value === null || typeof value !== 'object') return false;
-  const entry = value as Record<string, unknown>;
-  return (
-    typeof entry.signer === 'string' &&
-    isStringRecord(entry.signatures) &&
-    isManifest(entry.manifest)
-  );
-}
-
-function isStringRecord(value: unknown): boolean {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    Object.values(value).every((entry) => typeof entry === 'string')
-  );
-}
-
-function isManifest(value: unknown): boolean {
-  if (value === null || typeof value !== 'object') return false;
-  const manifest = value as Record<string, unknown>;
-  return (
-    typeof manifest.schema === 'string' &&
-    typeof manifest.astVersion === 'string' &&
-    typeof manifest.persona === 'string' &&
-    Array.isArray(manifest.components) &&
-    manifest.components.every((component: unknown) => {
-      if (component === null || typeof component !== 'object') return false;
-      const { kind, name, digest } = component as Record<string, unknown>;
-      return (
-        typeof kind === 'string' &&
-        typeof name === 'string' &&
-        typeof digest === 'string'
-      );
-    })
-  );
 }
 
 function describe(error: unknown): string {

@@ -77,7 +77,7 @@ function answer(stored: Record<string, unknown> | null): void {
   mockQuery.mockImplementation(async (sql: string) => {
     if (sql.includes('pcl_schema_version')) {
       // The schema migration 007 records (ADR-065).
-      return { rows: [{ version: 9 }], rowCount: 1 };
+      return { rows: [{ version: 19 }], rowCount: 1 };
     }
     if (sql.startsWith('SELECT a.*')) {
       return stored
@@ -135,7 +135,7 @@ describe('PostgreSQLBackend object access (ADR-059)', () => {
 
     const [insert] = calls('INSERT INTO artifacts');
     expect(squash(insert![0])).toContain(
-      'published, deleted, access_owner, files )'
+      'published, deleted, access_owner, files, manifest )'
     );
     expect((insert![1] as unknown[])[19]).toBe('alice');
 
@@ -192,6 +192,7 @@ describe('PostgreSQLBackend object access (ADR-059)', () => {
       'UPDATE artifacts SET access_owner = $1, updated_at = NOW() WHERE id = $2',
       'DELETE FROM access_grants WHERE artifact_id = $1',
       expect.stringContaining('INSERT INTO access_grants'),
+      expect.stringContaining('UPDATE artifacts a SET search_document'),
       'COMMIT',
     ]);
     expect(calls('INSERT INTO access_grants')[0]![1]).toEqual([

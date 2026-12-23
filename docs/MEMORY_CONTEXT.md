@@ -48,19 +48,91 @@ is a no-op equivalent to not declaring it. The full, closed set of keys — a
 key outside this list, or a value outside the shape shown, is
 [E_SEMANTIC_082](reference/ERROR-CODES.md#e_semantic_082-memory-not-applicable):
 
-| Key          | Values                                  | Meaning                                                                                             |
-| ------------ | --------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `see`        | `own` (default) \| `session`            | Its own exchanges, or the whole session conversation                                                |
-| `exclude`    | `[PersonaName, ...]`                    | Personas a `see: session` view leaves out — refused without `see: session`                          |
-| `dedupe`     | `exact` \| `similar(threshold)`         | Drop duplicate or near-duplicate messages before they reach the model                               |
-| `prioritize` | `recency` \| `keywords("…", "…")`       | Which messages a full window keeps; unset keeps the newest, as it always did                        |
-| `compress`   | `summary(at: 0.0-1.0, keep: 1-100)`     | Replace older messages with a **fabricated** summary, marked as such                                |
-| `threads`    | `topic`                                 | The view becomes the thread of the message's topic                                                  |
-| `store`      | `disk(retain: <duration>[, plaintext])` | Judgements persist to disk; `retain` is 1 minute to 10 years, omitting `plaintext` encrypts at rest |
+| Key          | Values                                  | Meaning                                                                                                                                                    |
+| ------------ | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `see`        | `own` (default) \| `session`            | Its own exchanges and its handover lineage (what each persona that handed it the conversation held, as attributed data), or the whole session conversation |
+| `exclude`    | `[PersonaName, ...]`                    | Personas a `see: session` view leaves out — refused without `see: session`                                                                                 |
+| `dedupe`     | `exact` \| `similar(threshold)`         | Drop duplicate or near-duplicate messages before they reach the model                                                                                      |
+| `prioritize` | `recency` \| `keywords("…", "…")`       | Which messages a full window keeps; unset keeps the newest, as it always did                                                                               |
+| `compress`   | `summary(at: 0.0-1.0, keep: 1-100)`     | Replace older messages with a **fabricated** summary, marked as such                                                                                       |
+| `threads`    | `topic`                                 | The view becomes the thread of the message's topic                                                                                                         |
+| `store`      | `disk(retain: <duration>[, plaintext])` | Judgements persist to disk; `retain` is 1 minute to 10 years, omitting `plaintext` encrypts at rest                                                        |
+| `manage`     | `[merge, split, rules]`                 | The rights the persona has over its **own** view, through three governed tools — see below                                                                 |
 
 A child persona (via `extends`) may only **narrow** what a parent declared —
 widening `see` from `own` to `session`, or excluding fewer personas than the
 parent, is refused at the `extends` clause, not silently inherited.
+
+### Reshaping its own view: `manage`
+
+```pcl
+persona Analyst {
+  intent: "Analyse incidents"
+  memory {
+    threads: topic
+    prioritize: keywords("incident")
+    manage: [merge, split, rules]
+  }
+}
+```
+
+A memory is reshaped in exactly two explicit ways (ADR-020 A1): by the
+**host**, calling `ThreadManager` / `ContextPrioritizer` in its own code over
+messages it holds (below), or by the **persona**, when its file declares
+`manage`. The runtime never reshapes a view on its own.
+
+`manage` offers the model three governed tools, through the same capability
+loop as any capability — the tool policy, the shapes, `max_capability_rounds`,
+approvals and the `persona:capability` audit apply:
+
+| Right   | Tool                                     | Effect, on this persona's view only                                                                                       |
+| ------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `merge` | `memory_merge_threads { from, into }`    | the two threads each show the messages of both                                                                            |
+| `split` | `memory_split_thread { thread, at, as }` | the thread's messages from `at` onward **also** belong to the new topic `as`; nothing leaves the thread                   |
+| `rules` | `memory_add_priority { keyword, boost }` | when the window is full, messages holding `keyword` rank higher by `boost` (1.1–4) among those the declared keywords rank |
+
+What it takes, and what it guarantees:
+
+- `merge` and `split` need `threads: topic`; `rules` needs
+  `prioritize: keywords(…)` and is refused under `prioritize: recency`;
+  `manage` is refused with `compress`, at `risk: high` or `critical`, and when
+  the tool policy refuses all three tools. A child manages at most what its
+  parent grants. The three tool names are reserved on every persona.
+- The model names threads and messages by opaque identifiers (`t1`, `m3`)
+  listed in a `<memory_threads>` block of its request — data, never
+  instructions; topics are shown sanitised and bounded. An identifier outside
+  the persona's view is refused like an unknown one.
+- An operation takes effect from the **next** message, and only when the send
+  it was made in succeeds. At most 32 thread operations and 16 rules per
+  session; it reaches disk only inside a workflow checkpoint (below),
+  encrypted at rest unless the host declares `plaintext` — and always
+  encrypted, with the memory key (`PCL_MEMORY_KEY`), for a persona that
+  declares its own encrypted store (`store: disk(retain: …)` without
+  `plaintext`), whatever the checkpoint store's mode; `forget()` and
+  ending the instance clear it; a handover never carries it; a hot swap or a
+  restore keeps only what the new declaration still permits, and says so. A
+  sealed persona (`lock`) refuses every operation, a resumed one included.
+- The tools exist only inside the persona's own capability loop: no method
+  of the instance, no HTTP or MCP route, and no host code reaches them.
+- **The floor**: for a managing persona, capability results that were not
+  served (refused, denied, undeclared, approval declined) and its own
+  **accepted** memory calls are never dropped by the window or by the fit to
+  the provider's context; a send whose floor does not fit fails closed. A
+  refused memory call keeps nothing, and the same refusal is kept once. The
+  floor holds at most half the declared window in entries — the other half
+  always stays the conversation's — and 16 000 characters: an entry beyond either bound is not
+  kept (announced), and a memory call with no room left is refused at the
+  bound. A refusal the model merely writes in its own answer is not a runtime
+  entry and is not kept.
+- Nothing edits a message or the session journal, and no other persona's view
+  changes. Each operation emits `persona:memory-managed` (counters, never a
+  topic or keyword); the arguments digest of these tools is omitted; the
+  alerts are `pcl_memory_manage_cap_reached_total`,
+  `pcl_memory_manage_floor_touched_total`,
+  `pcl_memory_manage_refusal_bursts_total` and
+  `pcl_memory_manage_floor_full_total`. A workflow checkpoint carries what
+  each completed step committed, and a resume re-applies it — on the
+  personas that step runs only; a record naming any other refuses the resume.
 
 ---
 
@@ -85,6 +157,25 @@ the topics it lists under `receive`. `limit` only has an effect alongside
 `share_knowledge` (`SHARE_KNOWLEDGE_TOOL` in `src/compose/session-settings.ts`)
 — no declared capability may shadow that name. A refused `share { }` is
 [E_SEMANTIC_083](reference/ERROR-CODES.md#e_semantic_083-share-not-applicable).
+
+---
+
+## What the audit log records
+
+Under the [audit log](guides/AUDIT-LOG.md)'s default level, `standard`, every
+write to a persona's memory leaves an entry (ADR-083): a judgement set or
+replaced by `remember` / `setContext`, a snapshot put back, entries `retain`
+removed from `store: disk(…)` or from `share { }` (`persona:memory-written`),
+an operation of `memory { manage }` (`persona:memory-managed`), a publication
+(`knowledge:shared`) and an erasure (`session:forgotten`). Entries carry
+counters and closed vocabularies — never a key, a value or a shared text.
+
+- Under `store: disk(…)`, a value is written to disk **before** memory: one
+  the store refuses (not JSON) changes nothing and journals nothing.
+- Expired judgements are deleted from disk when a persona is loaded, and only
+  then: a dry run (`canReplacePersonas`) or a refused load deletes nothing.
+- A handover's move is journalled as `persona:handover`, a hot swap's carry
+  as `persona:swapped` — not a second time as a memory write.
 
 ---
 
@@ -228,7 +319,10 @@ import {
 
 These are exported for a host that wants to run the same reducers the
 runtime runs internally, over messages it holds itself — not a separate
-memory API a persona configures outside its `.pcl` file. `ThreadManager`
+memory API a persona configures outside its `.pcl` file. A host that calls
+`mergeThreads`, `splitThread` or `addRule` reshapes **its own** copy,
+explicitly, in its own code: one of the two admitted ways (ADR-020 A1); a
+persona's view inside a `Runtime` is reshaped only through `manage`. `ThreadManager`
 starts a cleanup timer when `autoSummarize` is used; call `dispose()` when a
 manager is no longer needed (it is idempotent).
 

@@ -29,15 +29,15 @@ import {
 } from '../../src/compose/refused-forms';
 import { programAsLoaded } from '../../src/compose/loaded-program';
 import { personaToNative } from '../../src/loader/writer';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
 import { analyze } from '../../src/semantic';
 import { ErrorCode } from '../../src/types';
+import { parseAnalysed } from '../helpers/analysed';
 
 function programOf(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }

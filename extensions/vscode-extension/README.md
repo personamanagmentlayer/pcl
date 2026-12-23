@@ -1,6 +1,6 @@
 # PCL Language Support for VSCode
 
-This extension provides language support for Persona Configuration Language (PCL) files.
+This extension provides language support for Persona Control Language (PCL) files.
 
 ## Features
 
@@ -20,7 +20,7 @@ This extension provides language support for Persona Configuration Language (PCL
 1. Build the extension:
 
    ```bash
-   cd vscode-pcl
+   cd extensions/vscode-extension
    npm install
    npm run compile
    npm run package
@@ -30,7 +30,7 @@ This extension provides language support for Persona Configuration Language (PCL
    - Open VSCode
    - Press `Ctrl+Shift+P`
    - Run "Extensions: Install from VSIX..."
-   - Select `vscode-pcl-1.0.0.vsix`
+   - Select the `vscode-pcl-<version>.vsix` that `npm run package` wrote
 
 ### From Source (Development)
 
@@ -45,7 +45,7 @@ This extension provides language support for Persona Configuration Language (PCL
 3. Build the extension:
 
    ```bash
-   cd vscode-pcl
+   cd extensions/vscode-extension
    npm install
    npm run compile
    ```
@@ -136,46 +136,28 @@ Real-time error detection:
 ```pcl
 // Define a coding assistant persona
 persona DEVELOPER {
-  name: "Code Assistant"
-  version: "1.0.0"
-
-  metadata: {
-    category: "development"
-    description: "Expert software developer"
-    tags: ["coding", "debugging", "review"]
-  }
-
-  config: {
-    model: "claude-sonnet-4"
-    temperature: 0.7
-    thinking_style: "analytical"
-  }
-
-  prompts: {
-    system: """
-    You are an expert software developer.
-    You write clean, efficient, and well-documented code.
-    """
-  }
+  intent: "write clean, efficient and well-documented code"
+  tone: technical
+  temperature: 0.7
+  tags { "coding", "debugging", "review" }
 }
 
-// Define a code review team
+persona REVIEWER { intent: "review code for correctness and security" }
+persona TESTER   { intent: "write the tests a change needs" }
+persona LEAD     { intent: "decide whether a change ships" }
+
+// Define a code review team: lower-case merge modes, quorum as required/total
 team CODE_REVIEW {
   members: [DEVELOPER, REVIEWER, TESTER]
-  primary: REVIEWER
-  merge: Consensus
+  merge: consensus
   quorum: 2/3
 }
 
-// Define a development workflow
+// Define a development workflow: parallel steps are parenthesised
 workflow DEVELOPMENT {
-  steps: DEVELOPER -> REVIEWER || TESTER -> LEAD
-  timeout: "30m"
-  retry: {
-    count: 3
-    delay: "5s"
-    backoff: exponential
-  }
+  steps: DEVELOPER -> (REVIEWER || TESTER) -> LEAD
+  timeout: 30m
+  retry: 3
 }
 ```
 

@@ -11,7 +11,9 @@ import type {
   ModelInfo,
   CompletionRequest,
   CompletionResponse,
+  Message,
   StreamChunk,
+  TokenUsage,
 } from './provider-interface';
 import { packageVersion } from '../package-version.js';
 
@@ -21,6 +23,82 @@ import { packageVersion } from '../package-version.js';
 interface MistralConfig extends ProviderConfig {
   apiKey: string;
   baseUrl?: string;
+}
+
+interface MistralUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+interface MistralChatResponse {
+  choices?: Array<{
+    message: {
+      role: string;
+      content: string | null;
+      tool_calls?: Array<{
+        id: string;
+        type: 'function';
+        function: { name: string; arguments: string };
+      }>;
+    };
+    finish_reason: string;
+  }>;
+  usage?: MistralUsage;
+}
+
+interface MistralStreamEvent {
+  choices?: Array<{
+    delta?: { content?: string };
+    finish_reason?: string | null;
+  }>;
+  usage?: MistralUsage | null;
+  error?: { type?: unknown; code?: unknown };
+}
+
+/** Mistral takes a tool call id of exactly nine letters or digits. */
+function mistralCallId(index: number): string {
+  return `c${String(index).padStart(8, '0')}`;
+}
+
+function textOf(content: Message['content']): string {
+  return typeof content === 'string' ? content : JSON.stringify(content);
+}
+
+function convertUsage(usage: MistralUsage | undefined): TokenUsage {
+  if (!usage) {
+    throw new Error('Provider mistral: the response carries no token usage');
+  }
+  return {
+    inputTokens: usage.prompt_tokens,
+    outputTokens: usage.completion_tokens,
+    totalTokens: usage.total_tokens,
+  };
+}
+
+function parseStreamEvent(data: string): MistralStreamEvent {
+  let event: unknown;
+  try {
+    event = JSON.parse(data);
+  } catch {
+    // A dropped event is a hole in the answer that would pass as whole. The
+    // parse error is not carried: it quotes the body.
+    throw new Error('Provider mistral: unreadable stream event');
+  }
+  if (typeof event !== 'object' || event === null || Array.isArray(event)) {
+    throw new Error('Provider mistral: unreadable stream event');
+  }
+  const parsed = event as MistralStreamEvent;
+  if (parsed.error) {
+    // Only the error kind is named: its message may quote the request.
+    const kind = [parsed.error.type, parsed.error.code].find(
+      (value): value is string => typeof value === 'string'
+    );
+    throw new Error(
+      `Provider mistral: the stream reported an error (${kind ?? 'unknown'})`
+    );
+  }
+  return parsed;
 }
 
 /**
@@ -181,40 +259,31 @@ export class MistralProvider extends BaseProvider {
         Authorization: `Bearer ${this.apiKey}`,
       },
       body: JSON.stringify(mistralRequest),
+      signal: request.signal,
     });
 
     if (!response.ok) {
       await this.handleErrorResponse(response);
     }
 
-    const mistralResponse = await this.parseJsonResponse<{
-      id: string;
-      choices: Array<{
-        message: {
-          role: string;
-          content: string;
-          tool_calls?: Array<{
-            function: {
-              name: string;
-              arguments: string;
-            };
-          }>;
-        };
-        finish_reason: string;
-      }>;
-      usage: {
-        prompt_tokens: number;
-        completion_tokens: number;
-        total_tokens: number;
-      };
-    }>(response);
+    const mistralResponse =
+      await this.parseJsonResponse<MistralChatResponse>(response);
 
     return this.convertResponse(mistralResponse, request.model);
   }
 
+  /**
+   * Refuses a request with tools: a `StreamChunk` has no field for a tool
+   * call, so streaming it would end a turn on a call the caller never sees.
+   */
   protected async *doStream(
     request: CompletionRequest
   ): AsyncIterable<StreamChunk> {
+    if (request.tools && request.tools.length > 0) {
+      throw new Error(
+        "Provider mistral: a streamed response cannot carry a tool call; send a request with tools through complete(), or use the runtime's MistralProvider"
+      );
+    }
     const mistralRequest = this.convertRequest(request);
     mistralRequest.stream = true;
 
@@ -225,6 +294,7 @@ export class MistralProvider extends BaseProvider {
         Authorization: `Bearer ${this.apiKey}`,
       },
       body: JSON.stringify(mistralRequest),
+      signal: request.signal,
     });
 
     if (!response.ok) {
@@ -261,43 +331,24 @@ export class MistralProvider extends BaseProvider {
             continue;
           }
 
-          try {
-            const event = JSON.parse(data) as {
-              choices: Array<{
-                delta: {
-                  content?: string;
-                  tool_calls?: Array<{
-                    function?: {
-                      name?: string;
-                      arguments?: string;
-                    };
-                  }>;
-                };
-                finish_reason?: string | null;
-              }>;
+          const event = parseStreamEvent(data);
+          const choice = event.choices?.[0];
+
+          if (choice?.delta?.content) {
+            yield {
+              content: choice.delta.content,
+              done: false,
             };
+          }
 
-            const delta = event.choices[0]?.delta;
-            const finishReason = event.choices[0]?.finish_reason;
-
-            if (delta?.content) {
-              yield {
-                content: delta.content,
-                done: false,
-              };
-            }
-
-            if (finishReason) {
-              yield {
-                content: '',
-                done: true,
-                finishReason: this.convertFinishReason(finishReason),
-              };
-            }
-          } catch (error) {
-            if (this.config.debug) {
-              console.error('[mistral] Failed to parse SSE event:', error);
-            }
+          if (choice?.finish_reason) {
+            const usage = event.usage;
+            yield {
+              content: '',
+              done: true,
+              finishReason: this.convertFinishReason(choice.finish_reason),
+              usage: usage ? convertUsage(usage) : undefined,
+            };
           }
         }
       }
@@ -315,7 +366,7 @@ export class MistralProvider extends BaseProvider {
    * Convert PCL request to Mistral format
    */
   private convertRequest(request: CompletionRequest) {
-    const messages = [];
+    const messages: Array<Record<string, unknown>> = [];
 
     // Add system message if present
     if (request.system) {
@@ -325,15 +376,65 @@ export class MistralProvider extends BaseProvider {
       });
     }
 
-    // Convert messages
+    // The history carries no call ids, and the API pairs each `tool` message
+    // with the call it answers by id: ids are numbered in history order, and a
+    // result answers the earliest unanswered call of the same name.
+    const unanswered: Array<{ id: string; name: string }> = [];
+    let callCount = 0;
     for (const message of request.messages) {
-      messages.push({
-        role: message.role === 'assistant' ? 'assistant' : 'user',
-        content:
-          typeof message.content === 'string'
-            ? message.content
-            : JSON.stringify(message.content),
-      });
+      switch (message.role) {
+        case 'system':
+          messages.push({ role: 'system', content: textOf(message.content) });
+          break;
+        case 'assistant': {
+          const converted: Record<string, unknown> = {
+            role: 'assistant',
+            content: textOf(message.content),
+          };
+          if (message.functionCall) {
+            const id = mistralCallId(callCount++);
+            unanswered.push({ id, name: message.functionCall.name });
+            converted.tool_calls = [
+              {
+                id,
+                type: 'function',
+                function: {
+                  name: message.functionCall.name,
+                  arguments: message.functionCall.arguments,
+                },
+              },
+            ];
+          }
+          messages.push(converted);
+          break;
+        }
+        case 'function': {
+          const result = message.functionResponse;
+          if (!result) {
+            throw new Error(
+              "Provider mistral: a 'function' message must carry functionResponse { name, content }"
+            );
+          }
+          const index = unanswered.findIndex(
+            (call) => call.name === result.name
+          );
+          if (index === -1) {
+            throw new Error(
+              `Provider mistral: the result of "${result.name}" answers no earlier assistant function call in the history`
+            );
+          }
+          const [call] = unanswered.splice(index, 1);
+          messages.push({
+            role: 'tool',
+            name: call.name,
+            tool_call_id: call.id,
+            content: result.content,
+          });
+          break;
+        }
+        default:
+          messages.push({ role: 'user', content: textOf(message.content) });
+      }
     }
 
     const mistralRequest: Record<string, unknown> = {
@@ -358,7 +459,7 @@ export class MistralProvider extends BaseProvider {
       mistralRequest.stop = request.stopSequences;
     }
 
-    if (request.tools) {
+    if (request.tools && request.tools.length > 0) {
       mistralRequest.tools = request.tools.map((tool) => ({
         type: 'function',
         function: {
@@ -376,46 +477,34 @@ export class MistralProvider extends BaseProvider {
    * Convert Mistral response to PCL format
    */
   private convertResponse(
-    response: {
-      choices: Array<{
-        message: {
-          role: string;
-          content: string;
-          tool_calls?: Array<{
-            function: {
-              name: string;
-              arguments: string;
-            };
-          }>;
-        };
-        finish_reason: string;
-      }>;
-      usage: {
-        prompt_tokens: number;
-        completion_tokens: number;
-        total_tokens: number;
-      };
-    },
+    response: MistralChatResponse,
     model: string
   ): CompletionResponse {
-    const choice = response.choices[0];
+    const choice = response.choices?.[0];
+    if (!choice) {
+      throw new Error('Provider mistral: the response carries no choice');
+    }
+
+    const calls = choice.message.tool_calls ?? [];
+    // This interface carries one call per turn; keeping the first and
+    // dropping the rest would answer a model that asked for actions never run.
+    if (calls.length > 1) {
+      throw new Error(
+        `Provider mistral: the model requested ${calls.length} tool calls in one turn; this provider interface carries one. Use the runtime's MistralProvider, which carries several.`
+      );
+    }
 
     const result: CompletionResponse = {
-      content: choice.message.content || '',
+      content: choice.message.content ?? '',
       finishReason: this.convertFinishReason(choice.finish_reason),
-      usage: {
-        inputTokens: response.usage.prompt_tokens,
-        outputTokens: response.usage.completion_tokens,
-        totalTokens: response.usage.total_tokens,
-      },
+      usage: convertUsage(response.usage),
       model,
     };
 
-    if (choice.message.tool_calls && choice.message.tool_calls.length > 0) {
-      const toolCall = choice.message.tool_calls[0];
+    if (calls.length === 1) {
       result.functionCall = {
-        name: toolCall.function.name,
-        arguments: toolCall.function.arguments,
+        name: calls[0].function.name,
+        arguments: calls[0].function.arguments,
       };
     }
 
@@ -434,6 +523,7 @@ export class MistralProvider extends BaseProvider {
       case 'stop':
         return 'stop';
       case 'length':
+      case 'model_length':
         return 'length';
       case 'tool_calls':
         return 'function_call';

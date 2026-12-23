@@ -46,7 +46,7 @@ type LoadedData = String
 type Items = String
 type ProcessedItems = String
 type SearchQuery = String
-type Result = String
+type SearchResult = String
 // `loop … for item in input` iterates over a list: its input is one.
 type RawItems = Array<String>
 type FilteredItems = Array<String>
@@ -193,7 +193,7 @@ workflow DataProcessingWithEarlyExit {
 
 workflow SearchWithBreak {
   input: SearchQuery
-  output: Result
+  output: SearchResult
 
   // Stops as soon as a round returns an empty batch; capped at 100 iterations.
   steps: loop SearchNextBatch until isEmpty(result)

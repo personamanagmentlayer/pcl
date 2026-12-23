@@ -202,49 +202,84 @@ export class BackpressureController<T> {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Apply backpressure control to an async stream
+ * Apply backpressure control to an async stream.
+ *
+ * The source is read ahead into a {@link BackpressureController}. Under
+ * `buffer` the reader waits while the controller is paused; under `pause` a
+ * refused value is offered again once the consumer has drained; under `drop`
+ * it never waits. A source error is raised to the consumer after the values
+ * read before it; a consumer that stops early stops the reading.
  */
 export async function* withBackpressure<T>(
   source: AsyncIterable<T>,
   options: Partial<BackpressureOptions> = {}
 ): AsyncIterableIterator<T> {
   const controller = new BackpressureController<T>(options);
+  const { strategy, highWaterMark } = { ...DEFAULT_OPTIONS, ...options };
+  if (strategy === 'pause' && !(highWaterMark >= 1)) {
+    throw new WorkflowConfigurationError(
+      `withBackpressure: the 'pause' strategy needs a highWaterMark of at least 1 (got ${highWaterMark}); no value could ever be accepted.`
+    );
+  }
 
-  // Start consuming source in background
-  const sourcePromise = (async () => {
+  let done = false;
+  let stopped = false;
+  let failure: { readonly error: unknown } | null = null;
+  let waiters: Array<() => void> = [];
+  const notify = (): void => {
+    const woken = waiters;
+    waiters = [];
+    for (const wake of woken) wake();
+  };
+  const changed = (): Promise<void> =>
+    new Promise<void>((resolve) => waiters.push(resolve));
+
+  void (async () => {
     try {
       for await (const value of source) {
-        // Push to controller (may apply backpressure)
-        while (!controller.push(value)) {
-          // Wait a bit before retrying if paused
-          await new Promise((resolve) => setTimeout(resolve, 10));
+        if (stopped) return;
+        if (controller.push(value)) {
+          notify();
+          continue;
+        }
+        notify();
+        if (strategy === 'buffer') {
+          while (controller.isPaused() && !stopped) await changed();
+        } else if (strategy === 'pause') {
+          // Refused, not stored: offered again once the consumer drained.
+          while (!stopped) {
+            await changed();
+            if (!controller.isPaused() && controller.push(value)) {
+              notify();
+              break;
+            }
+          }
         }
       }
     } catch (error) {
-      console.error('Backpressure source error:', error);
+      failure = { error };
+    } finally {
+      done = true;
+      notify();
     }
   })();
 
-  // Yield values from controller
-  while (true) {
-    const value = await controller.pull();
-    if (value === null) {
-      // Check if source is done
-      const sourceState = await Promise.race([
-        sourcePromise.then(() => 'done'),
-        Promise.resolve('running'),
-      ]);
-
-      if (sourceState === 'done' && controller.size() === 0) {
-        break;
+  try {
+    while (true) {
+      if (controller.size() > 0) {
+        const value = (await controller.pull()) as T;
+        notify();
+        yield value;
+        continue;
       }
-
-      // Wait a bit and try again
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      continue;
+      if (failure !== null)
+        throw (failure as { readonly error: unknown }).error;
+      if (done) return;
+      await changed();
     }
-
-    yield value;
+  } finally {
+    stopped = true;
+    notify();
   }
 }
 
@@ -265,6 +300,12 @@ export interface RateLimitOptions {
    */
   readonly maxQueue?: number;
 }
+
+const RATE_LIMIT_OPTION_KEYS: readonly (keyof RateLimitOptions)[] = [
+  'requestsPerSecond',
+  'burstSize',
+  'maxQueue',
+];
 
 /** Waiters a limiter accepts when `maxQueue` is not declared. */
 export const DEFAULT_RATE_LIMIT_MAX_QUEUE = 100;
@@ -323,6 +364,20 @@ export class RateLimiter {
   private drainTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: RateLimitOptions) {
+    if (typeof options !== 'object' || options === null) {
+      throw new WorkflowConfigurationError(
+        `Rate limiter options must be an object with the keys ${RATE_LIMIT_OPTION_KEYS.join(', ')}.`
+      );
+    }
+    const unknown = Object.keys(options).filter(
+      (key) => !(RATE_LIMIT_OPTION_KEYS as readonly string[]).includes(key)
+    );
+    if (unknown.length > 0) {
+      throw new WorkflowConfigurationError(
+        `Rate limiter options have unknown key(s) ${unknown.map((key) => `"${key}"`).join(', ')}; ` +
+          `the valid keys are ${RATE_LIMIT_OPTION_KEYS.join(', ')}.`
+      );
+    }
     const rps = options.requestsPerSecond;
     if (typeof rps !== 'number' || !Number.isFinite(rps) || rps <= 0) {
       throw new WorkflowConfigurationError(

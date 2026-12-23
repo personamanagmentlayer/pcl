@@ -4,13 +4,14 @@
 
 ```bash
 # Initialize project
-pcl init [name] [--force] [--description <text>] [--author <name>] [--license <id>]
+pcl init [name] [--force] [--description <text>] [--author <name>] [--license <id>] [--verbose]
 
 # Build project
-pcl build [--target <target>] [--config <path>] [--watch] [--verbose]
+pcl build [--target <target>] [--config <path>] [--watch] [--verbose] [--offline] [--locked]
 
 # Install dependencies
-pcl install [packages...] [--save] [--save-dev] [--production] [--update] [--verbose]
+pcl install [packages...] [--save] [--save-dev] [--production] [--update]
+             [--allow-unpublished] [--env dev|staging|prod] [--verbose] [--offline] [--locked]
 ```
 
 ## Quick Start
@@ -22,9 +23,12 @@ pcl init my-persona-library
 # 2. Build project
 pcl build
 
-# 3. Install dependencies
-pcl install @pcl/stdlib --save
+# 3. Install a dependency published in your registry
+pcl install code-reviewer --save
 ```
+
+Packages come from the registry you configure; recording and publishing them
+is [the registry guide](../guides/REGISTRY-USAGE.md).
 
 ## pcl.json
 
@@ -50,10 +54,14 @@ pcl install @pcl/stdlib --save
     "targets": ["prompt", "json", "typescript"]
   },
   "dependencies": {
-    "@pcl/stdlib": "^1.0.0"
+    "code-reviewer": "^1.0.0"
   }
 }
 ```
+
+`skillSources` opts the project into remote skills for `skills: [ … ]`
+(ADR-081) — see [the build system](../BUILD-SYSTEM.md#remote-skills). `scripts`,
+and `bundle` or `sourcemap` set to `true`, are refused.
 
 ## Build Targets
 
@@ -76,9 +84,8 @@ pcl install @pcl/stdlib --save
 ### New Project
 
 ```bash
-pcl init
-cd my-project
-pcl install @pcl/stdlib --save
+pcl init my-project
+pcl install code-reviewer --save
 pcl build
 ```
 
@@ -95,6 +102,11 @@ pcl build
 pcl install --production
 pcl build   # minified with "minify": true under "build" in pcl.json
 ```
+
+There is no `--minify` CLI flag on `pcl build` — minification is a `pcl.json`
+config key only, read as `build.minify === true` and passed to every
+emitter. Verified 2026-12-20: setting it produced single-line JSON output
+from `pcl build`, where the default (`false`) is pretty-printed.
 
 ## Directory Structure
 
@@ -114,8 +126,7 @@ my-project/
 
 - `--force` - Overwrite existing pcl.json
 - `--description <text>`, `--author <name>`, `--license <id>` - set the matching `pcl.json` fields
-
-`pcl init` takes no `--verbose` (refused with exit code 2 if passed) — verified 2026-12-18.
+- `--verbose` - print each step of initialization in detail (`pcl init testproj --verbose`, exit 0, verified 2026-12-20)
 
 ### Build Options
 
@@ -129,8 +140,14 @@ my-project/
 - `--save` - Save to dependencies
 - `--save-dev` - Save to devDependencies
 - `--production` - Skip devDependencies
-- `--update` - re-resolve every dependency against the registry and rewrite the lock, instead of installing what it already locks
+- `--update` - re-resolve every dependency against the registry and rewrite the lock, instead of installing what it already locks (without it, an existing `pcl-lock.json` is binding, and a download whose content no longer matches its recorded integrity is refused)
+- `--allow-unpublished` - install a draft (unpublished) artifact, in any environment, with a warning (ADR-062). Without it, only `--env dev` does
+- `--env dev|staging|prod` - the deployment environment (ADR-062), `PCL_ENV` otherwise, `prod` by default; `dev` alone permits installing an unpublished artifact
 - `--verbose` / `-v` - Show detailed output
+- `--offline` / `--locked` (also on `build`) - remote skills (ADR-081): fetch nothing / refuse any new or changed pin and a missing lock
+
+Every install is checked against `pcl-lock.json`'s recorded SHA-256
+integrity for that artifact's source; a mismatch is refused, not warned.
 
 ## Troubleshooting
 
@@ -149,10 +166,19 @@ pcl build --verbose
 ### Dependency conflicts
 
 ```bash
-rm pcl-lock.json
-pcl install
+pcl install --update
 ```
+
+`--update` re-resolves against the registry and rewrites the lock, keeping its
+remote-skill pins. A lock that cannot be read is refused, never regenerated:
+restore it from version control.
 
 ## Full Documentation
 
 See [docs/BUILD-SYSTEM.md](../BUILD-SYSTEM.md) for complete guide.
+
+---
+
+**Last Updated:** 2026-12-20 (every command and option above checked against
+`src/cli/surface.ts`; `pcl init --verbose`, `pcl build` with `minify: true`
+and the install options re-run for real on this date)

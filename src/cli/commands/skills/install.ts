@@ -12,7 +12,10 @@ import { toSkillMd } from '../../../skills/skill-loader.js';
 import { openRegistryOrExit } from '../../config/registry.js';
 import { formatError } from '../../utils/output.js';
 import {
+  canonicalSkillDigest,
+  INSTALL_PIN_FILE,
   INSTALLED_SKILLS_DIR,
+  readInstalledPin,
   SKILL_FILE,
 } from '../../../loader/skill-source.js';
 
@@ -100,21 +103,70 @@ export async function skillInstallCommand(
     }
     const filePath = join(skillDir, SKILL_FILE);
 
-    // Check if already exists
-    if (existsSync(filePath) && !force) {
-      console.error(
-        formatError(
-          `Skill already exists: ${filePath}\nUse --force to overwrite`
-        )
-      );
-      process.exit(1);
+    // What is installed there now, and from where (its pin), decides
+    // whether this install may replace it.
+    const identity = result.value.identity ?? `unpinned:${source}`;
+    const reading = readInstalledPin(skillDir);
+    const previous = reading.kind === 'pin' ? reading.pin : null;
+    if (existsSync(filePath)) {
+      const from = previous?.source ?? 'an unpinned copy (no install record)';
+      if (previous?.source !== identity && !force) {
+        console.error(
+          formatError(
+            `Cannot install ${skillRef}: ${filePath} was installed from ${from}, and this install is from ${identity}`
+          )
+        );
+        console.error(
+          'Two sources under one name would make every from "' +
+            skill.name +
+            '" compose whichever was installed last. Use --force to replace it.'
+        );
+        process.exit(1);
+      }
+      if (previous?.source === identity && !force) {
+        console.error(
+          formatError(
+            `Skill already exists: ${filePath} (installed from ${identity})\nUse --force to overwrite`
+          )
+        );
+        process.exit(1);
+      }
+      if (previous?.source !== identity) {
+        console.error(`warning: --force replaces ${from} with ${identity}`);
+      }
     }
 
-    // Convert to SKILL.md format
-    const skillMd = toSkillMd(skill);
+    // The document as it was read, byte for byte; the pin is the digest of
+    // its canonical text (BOM removed, CRLF -> LF), the text the loader
+    // composes and checks against this pin (ADR-081 R5.2) — a raw digest
+    // broke on every Windows checkout.
+    const document = result.value.document ?? toSkillMd(skill);
+    await writeFile(filePath, document, 'utf-8');
+    await writeFile(
+      join(skillDir, INSTALL_PIN_FILE),
+      `${JSON.stringify(
+        {
+          source: identity,
+          sha256: canonicalSkillDigest(document),
+        },
+        null,
+        2
+      )}\n`,
+      'utf-8'
+    );
 
-    // Write file
-    await writeFile(filePath, skillMd, 'utf-8');
+    // A registry install is a download: the count `pcl skill stats` reports.
+    if (result.value.artifactId !== undefined) {
+      const counted = await registry.recordAccess(
+        result.value.artifactId,
+        'download'
+      );
+      if (!counted.ok) {
+        console.error(
+          `warning: installed, but the download was not counted: ${counted.error.message}`
+        );
+      }
+    }
 
     console.log('\n✓ Skill installed successfully!');
     console.log(`  Name: ${skill.name}`);
@@ -122,8 +174,10 @@ export async function skillInstallCommand(
     // printed here ("1.0.0") is a claim about a file that never carried it.
     console.log(`  Version: ${skill.version ?? '(not declared by the skill)'}`);
     console.log(`  File: ${filePath}`);
-    console.log(`  Source: ${source}`);
+    console.log(`  Source: ${identity}`);
     console.log('\nCompose it into a persona (run from this project):');
+    console.log(`  skills: [${skill.name}]`);
+    console.log('or declare it under a name of your own:');
     console.log(`  skill ${identifierFor(skill.name)} from "${skill.name}"`);
     console.log(
       `  persona Reviewer requires(${identifierFor(skill.name)}) { … }`

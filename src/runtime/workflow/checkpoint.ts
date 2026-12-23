@@ -47,7 +47,6 @@ import {
   chmodSync,
   closeSync,
   existsSync,
-  fsyncSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -58,10 +57,13 @@ import {
   writeSync,
 } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { writeDurably } from '../../utils/durable-write';
 import { digestEvidence } from '../gates';
 import type { RequestMetadata } from '../router';
 import type { StepKind } from './executor';
 import { CheckpointUnavailableError, ResumeRefusedError } from './errors';
+import type { MemoryOverlayOp } from '../session/overlay';
+import type { SealedMemoryOps } from '../session/sealed-ops';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              RECORDS
@@ -113,8 +115,28 @@ export interface CheckpointCompleted {
   /** SHA-256 of the step's input, canonical JSON. */
   readonly input: string;
   readonly output: unknown;
+  /**
+   * What the step's personas committed to their own views (ADR-020 A1.9),
+   * re-applied when the step is replayed. Absent when nothing was.
+   */
+  readonly memory?: readonly CheckpointMemoryRecord[];
   readonly at: string;
 }
+
+/**
+ * One persona's memory operations of one completed step (ADR-020 A1.9): in
+ * the store's own mode, or `sealed` with the host's memory key when the
+ * persona declares its own encrypted store (A1.7).
+ */
+export type CheckpointMemoryRecord =
+  | {
+      readonly persona: string;
+      readonly ops: readonly MemoryOverlayOp[];
+    }
+  | {
+      readonly persona: string;
+      readonly sealed: SealedMemoryOps;
+    };
 
 export type CheckpointRecord =
   | CheckpointHeader
@@ -260,13 +282,11 @@ export class DirectoryCheckpointStore implements CheckpointStore {
   append(runId: string, record: CheckpointRecord): void {
     const line = JSON.stringify(this.encode(runId, record));
     const file = this.fileOf(runId);
-    const fd = openSync(file, 'a', 0o600);
-    try {
-      writeSync(fd, `${line}\n`);
-      if (this.options.durable !== false) fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
+    writeDurably(file, `${line}\n`, {
+      opening: 'append',
+      durable: this.options.durable !== false,
+      mode: 0o600,
+    });
     chmodSync(file, 0o600);
   }
 
@@ -679,7 +699,10 @@ export class CheckpointJournal {
     name: string,
     input: unknown,
     workflow: string
-  ): { readonly output: unknown } | null {
+  ): {
+    readonly output: unknown;
+    readonly memory?: readonly CheckpointMemoryRecord[];
+  } | null {
     const recorded = this.options.resume?.completed.get(key);
     if (recorded === undefined) return null;
     if (
@@ -687,7 +710,10 @@ export class CheckpointJournal {
       recorded.name === name &&
       recorded.input === digestOf(input)
     ) {
-      return { output: recorded.output };
+      return {
+        output: recorded.output,
+        ...(recorded.memory !== undefined && { memory: recorded.memory }),
+      };
     }
     const causes = this.options.effects({
       kind: recorded.kind,
@@ -716,7 +742,8 @@ export class CheckpointJournal {
     kind: StepKind,
     name: string,
     input: unknown,
-    output: unknown
+    output: unknown,
+    memory: readonly CheckpointMemoryRecord[] = []
   ): void {
     if (!isJsonValue(output)) {
       throw new CheckpointUnavailableError(
@@ -730,6 +757,7 @@ export class CheckpointJournal {
       name,
       input: digestOf(input),
       output,
+      ...(memory.length > 0 && { memory }),
       at: this.at(),
     });
   }

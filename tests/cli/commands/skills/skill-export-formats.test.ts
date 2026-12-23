@@ -10,7 +10,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseSkillMd } from '../../../../src/skills/skill-loader';
+import {
+  parseSkillMd,
+  skillDifferences,
+} from '../../../../src/skills/skill-loader';
 import { writeSkill } from '../../../../src/skills/skill-formats';
 import { FULL_SKILL } from '../../../skills/skill-formats.fixture';
 
@@ -56,7 +59,7 @@ function project(): string {
 
 describe('pcl skill export --format', () => {
   it(
-    'agentskills writes <dir>/<name>/SKILL.md and names what it omits',
+    'agentskills writes <dir>/<name>/SKILL.md, Claude Code settings in metadata',
     async () => {
       const dir = project();
       const run = await cli(
@@ -72,10 +75,10 @@ describe('pcl skill export --format', () => {
       expect(run.code, run.stderr).toBe(0);
       const text = readFileSync(join(dir, 'python-expert', 'SKILL.md'), 'utf8');
       expect(text).toContain('allowed-tools: Read Grep Bash(git add:*)');
-      expect(text).not.toContain('model:');
-      expect(run.stderr).toContain(
-        'agentskills has no spelling for model, context, agent, user-invocable'
-      );
+      expect(text).not.toMatch(/^model:/m);
+      expect(text).toContain('claude-code.model: claude-opus-5-5');
+      expect(run.stderr).not.toContain('no spelling');
+      expect(skillDifferences(parseSkillMd(text), FULL_SKILL)).toEqual([]);
     },
     TIMEOUT
   );
@@ -98,7 +101,10 @@ describe('pcl skill export --format', () => {
       expect(readFileSync(join(dir, 'skill.pcl'), 'utf8')).toContain(
         'skill python_expert {'
       );
-      expect(out.stderr).toContain('pcl has no spelling for version');
+      expect(out.stderr).not.toContain('no spelling');
+      expect(readFileSync(join(dir, 'skill.pcl'), 'utf8')).toContain(
+        'version: "1.2.0"'
+      );
 
       const check = await cli(dir, 'check', 'skill.pcl');
       expect(check.code, check.stdout + check.stderr).toBe(0);
@@ -113,9 +119,8 @@ describe('pcl skill export --format', () => {
       );
       expect(back.code, back.stderr).toBe(0);
       const skill = parseSkillMd(readFileSync(join(dir, 'back.md'), 'utf8'));
-      expect(skill.name).toBe('python-expert');
-      expect(skill.examples).toEqual(FULL_SKILL.examples);
-      expect(skill.tools).toEqual(FULL_SKILL.tools);
+      // Every field, through SKILL.md → .pcl → SKILL.md.
+      expect(skillDifferences(skill, FULL_SKILL)).toEqual([]);
     },
     TIMEOUT
   );

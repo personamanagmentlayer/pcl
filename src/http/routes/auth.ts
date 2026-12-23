@@ -145,7 +145,8 @@ export function createAuthRoutes(deps: {
    * Erase the caller's account and every refresh session of it (RGPD art.
    * 17, ADR-065). Requires the password as well as the token. The artifacts
    * the account owns stay, owned by an id no one can sign in as any more;
-   * an administrator reassigns or purges them.
+   * an administrator reassigns or purges them. The abuse reports it filed
+   * stay, with their reporter set to null.
    *
    * Rate limit: as sign-in — it checks a password.
    *

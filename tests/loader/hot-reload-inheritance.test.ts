@@ -23,13 +23,13 @@ import { join } from 'node:path';
 
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { createHotReloader } from '../../src/loader/hot-reload';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   type PersonaSwap,
   type Runtime,
 } from '../../src/runtime';
 import { VerifierRegistry, type Verifier } from '../../src/runtime/gates';
+import { BY_HOST, parseAnalysed } from '../helpers/analysed';
 
 const ORIGINAL = `
 persona Base { intent: "review a diff" tone: formal }
@@ -55,8 +55,8 @@ afterEach(() => {
 });
 
 function build(): Runtime {
-  const parsed = parse(ORIGINAL);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(ORIGINAL);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   const runtime = createRuntime({ verifiers: new VerifierRegistry([PASSES]) });
   runtime.setDefaultProvider(new ScriptedProvider({ script: {} }));
   runtime.load(parsed.value.program);
@@ -117,11 +117,15 @@ persona Child extends Base { intent: "review a design" }
     const runtime = build();
     // A child that lives in another program: nothing in `personas.pcl` declares
     // it, so only the parent's swap can account for it.
-    const outside = parse(
+    const outside = parseAnalysed(
       'persona Outsider extends Base { intent: "audit a release" }'
     );
-    if (!outside.ok) throw new Error('parse() is expected to return Ok');
-    runtime.load(outside.value.program);
+    if (!outside.ok)
+      throw new Error('parseAnalysed() is expected to return Ok');
+    // A file that extends a persona another loaded program declares cannot
+    // be analysed on its own (E_SEMANTIC_031): the host, which loaded both,
+    // vouches for it (ADR-080 D3), and the runtime resolves the parent.
+    runtime.load(outside.value.program, BY_HOST);
     const { reloader, swapped } = manualOn(runtime);
 
     writeFileSync(

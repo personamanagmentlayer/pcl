@@ -16,7 +16,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   DirectoryCheckpointStore,
@@ -32,6 +31,7 @@ import type {
 } from '../../src/runtime/providers';
 import type * as AST from '../../src/ast';
 import { png } from './providers/image-fixtures';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 /** A provider that declares vision (or not) and records every request. */
 function provider(
@@ -73,8 +73,8 @@ function provider(
 }
 
 function programOf(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -352,27 +352,30 @@ workflow Outer {
 });
 
 describe('an AST that skipped analysis', () => {
-  it('refuses a designation of something the workflow does not invoke, before step 1', async () => {
-    const program = programOf(`
+  itByHost(
+    'refuses a designation of something the workflow does not invoke, before step 1',
+    async () => {
+      const program = programOf(`
 persona A { intent: "a" }
 persona B { intent: "b" }
 workflow W {
   images: [B]
   steps: A
 }`);
-    const runtime = createRuntime();
-    const seeing = provider('seeing', true);
-    runtime.setDefaultProvider(seeing);
-    runtime.load(program);
+      const runtime = createRuntime();
+      const seeing = provider('seeing', true);
+      runtime.setDefaultProvider(seeing);
+      runtime.load(program, hostVouched());
 
-    const result = await runtime.runWorkflow('W', 'x', { images: [PHOTO] });
+      const result = await runtime.runWorkflow('W', 'x', { images: [PHOTO] });
 
-    expect(!result.ok && result.error).toBeInstanceOf(
-      WorkflowConfigurationError
-    );
-    expect(!result.ok && result.error.message).toContain('E_SEMANTIC_185');
-    expect(seeing.requests).toEqual([]);
-  });
+      expect(!result.ok && result.error).toBeInstanceOf(
+        WorkflowConfigurationError
+      );
+      expect(!result.ok && result.error.message).toContain('E_SEMANTIC_185');
+      expect(seeing.requests).toEqual([]);
+    }
+  );
 });
 
 describe('a checkpointed run keeps its designation across a resume', () => {

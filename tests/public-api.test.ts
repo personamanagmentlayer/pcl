@@ -19,8 +19,11 @@
  */
 
 import {
+  analyze,
   ContextPrioritizer,
+  CostCalculator,
   CostTrackerRegistry,
+  KNOWN_MODEL_PRICING,
   createPersona,
   createRuntime,
   KnowledgeSharing,
@@ -34,6 +37,8 @@ import {
   type SkillFragment,
   type Verifier,
 } from '../src/index';
+import * as RuntimeSubpath from '../src/runtime/index';
+import { eventOf } from './runtime/events/fixtures';
 
 describe('@pcl/sdk — PersonaState is the shape the runtime returns', () => {
   it('has the runtime fields, and none of the removed ones', () => {
@@ -94,12 +99,77 @@ describe('@pcl/sdk — the surfaces a host needs are reachable from the root', (
       'skill FromDisk {\n  instructions: "Cite the source file."\n}\n'
     );
     if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    // The root exports what a host needs to load: analyze() accepts the
+    // program, and load requires that it did (ADR-080).
+    const analysed = analyze(parsed.value.program);
+    expect(analysed.ok && analysed.value.errors).toEqual([]);
     const runtime = createRuntime();
     runtime.load(parsed.value.program);
 
     const fragment: SkillFragment | null = runtime.getSkillFragment('FromDisk');
     expect(fragment?.instructions).toBe('Cite the source file.');
     expect(fragment?.preconditions).toEqual([]);
+  });
+});
+
+describe('@pcl/sdk — the cost calculator createDatabaseAdapter takes', () => {
+  it('is handed out by the root entry and by @pcl/sdk/runtime, as the same objects', () => {
+    expect(typeof CostCalculator).toBe('function');
+    expect(typeof KNOWN_MODEL_PRICING).toBe('object');
+    expect(RuntimeSubpath.CostCalculator).toBe(CostCalculator);
+    expect(RuntimeSubpath.KNOWN_MODEL_PRICING).toBe(KNOWN_MODEL_PRICING);
+  });
+
+  it('prices a usage from the default list, and tells unknown from free', () => {
+    const calculator = new CostCalculator();
+    const usage = {
+      promptTokens: 1000,
+      completionTokens: 500,
+      totalTokens: 1500,
+    };
+    expect(
+      calculator.calculateCostBreakdown(usage, 'deepseek-chat')
+    ).toMatchObject({
+      known: true,
+    });
+    expect(calculator.calculateCost(usage, 'deepseek-chat')).toBeGreaterThan(0);
+    expect(
+      calculator.calculateCostBreakdown(usage, 'no-such-model').known
+    ).toBe(false);
+  });
+
+  it('publishes a frozen price list: a write cannot reprice later calculators', () => {
+    expect(Object.isFrozen(KNOWN_MODEL_PRICING)).toBe(true);
+    expect(Object.isFrozen(KNOWN_MODEL_PRICING['deepseek-chat'])).toBe(true);
+    expect(() => {
+      (
+        KNOWN_MODEL_PRICING['deepseek-chat'] as { inputCostPer1M: number }
+      ).inputCostPer1M = 0;
+    }).toThrow(TypeError);
+    expect(() => {
+      (KNOWN_MODEL_PRICING as Record<string, unknown>)['free-model'] = {};
+    }).toThrow(TypeError);
+    expect(new CostCalculator().getPricing('free-model')).toBeUndefined();
+  });
+
+  it('writes a cost row when given to createDatabaseAdapter, as documented', async () => {
+    const rows: Array<[string, Record<string, unknown>]> = [];
+    const db = RuntimeSubpath.createDatabaseAdapter({
+      provider: {
+        insert: async (table, data) => {
+          rows.push([table, data]);
+        },
+      },
+      costCalculator: new CostCalculator(),
+      flushInterval: 60_000,
+    });
+    await db.handler(eventOf('persona:response'));
+    await db.close();
+
+    const costs = rows.filter(([table]) => table === 'pcl_costs');
+    expect(costs).toHaveLength(1);
+    expect(costs[0][1]).toMatchObject({ model: 'claude-haiku-4-5' });
+    expect(costs[0][1].cost).toBeGreaterThan(0);
   });
 });
 
@@ -271,5 +341,32 @@ describe('@pcl/sdk — the removed state model is gone', () => {
     ]) {
       expect(api[name], `${name} should no longer be exported`).toBeUndefined();
     }
+  });
+});
+
+describe('@pcl/sdk/loader — the host-recovery path the runtime names', () => {
+  // `persona-config.ts` and `Runtime.load` refuse an unresolved program by
+  // telling the host to call loadProgramFile(): it must be importable.
+  it('exports loadProgramFile and skillSourcesFor', async () => {
+    const loader = await import('../src/loader/index');
+    expect(typeof loader.loadProgramFile).toBe('function');
+    expect(typeof loader.skillSourcesFor).toBe('function');
+  });
+
+  it('loadProgramFile loads a program the runtime accepts', async () => {
+    const { mkdtempSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { loadProgramFile } = await import('../src/loader/index');
+    const dir = mkdtempSync(join(tmpdir(), 'pcl-loader-api-'));
+    writeFileSync(join(dir, 'pcl.json'), '{"name":"p","version":"1.0.0"}');
+    const file = join(dir, 'a.pcl');
+    const source = 'persona Solo { intent: "s" }\n';
+    writeFileSync(file, source);
+
+    const loaded = loadProgramFile(file, source);
+    expect(loaded.ok).toBe(true);
+    const runtime = createRuntime();
+    expect(() => runtime.load(loaded.program)).not.toThrow();
   });
 });

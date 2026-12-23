@@ -75,6 +75,8 @@
 
 (modifier) @keyword.modifier
 (skills_block "skills" @keyword)
+; A skills: [ … ] reference names a skill the loader resolves (ADR-081).
+(skill_reference_list (skill_name) @module)
 (constraints_block "constraints" @keyword)
 (tags_block "tags" @keyword)
 (weights_block "weights" @keyword)
@@ -87,7 +89,7 @@
     "verify" "providers" "gates" "on_violation" "on_stream" "on_failure"
     "when" "capabilities" "rules" "description" "instructions"
     "items" "category" "examples" "tools" "dependencies" "access"
-    "audit_values" "subject" "request" "images" "route" "memory" "share" "retrieval" "cache"
+    "audit_values" "subject" "request" "images" "route" "memory" "share" "retrieval" "meta" "cache"
     "approval" "role" "agent" "requester" "within" "arms" "assign_by" "seed"
     "calibration" "on_low_confidence" "table"))
 

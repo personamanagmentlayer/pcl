@@ -11,15 +11,31 @@
  * (filters, sorting, pagination) and versions, plus transactions on its single
  * connection — one open transaction at a time; a second `beginTransaction` is
  * refused. Provenance (signatures, approvals) and `custom` filters are refused
- * rather than dropped. It does not search: no `search()` method exists here.
+ * rather than dropped.
+ *
+ * **Full-text search (ADR-074 D3, migration 009).** Two FTS5 tables with their
+ * own content, `artifact_search` (unicode61, ranked by bm25()) and
+ * `artifact_search_trigram` (for `fuzzy`), hold one row per searchable
+ * artefact — published and not deleted — written and removed in the same
+ * transaction as the artefact, never by a trigger. A draft has no row, so no
+ * bm25() statistic ever counts its words. The query is built by code from the
+ * words `searchTerms` reads: each quoted, joined by AND, the last a prefix,
+ * restricted to the searched columns by an FTS5 column filter built from the
+ * closed list — never from input — and bound as a parameter. `connect()`
+ * refuses an SQLite build without FTS5 or its trigram tokenizer.
+ *
+ * **Registry state (ADR-074).** `registry_state` holds the manager's state
+ * documents, written by compare-and-set on a version.
  *
  * **Its schema.** `connect()` applies the shipped migrations
  * (`scripts/migrations/sqlite/001_initial_schema.sql`, `002_object_access.sql`,
- * `003_artifact_stars.sql`, `004_accounts_and_yank.sql` then
- * `005_artifact_files.sql`, read from the package at connect time, never
- * copied into this file) from the database's `PRAGMA user_version` up to
- * version 5, in one IMMEDIATE transaction. A
- * database already at version 5 is used as is; one at an earlier version
+ * `003_artifact_stars.sql`, `004_accounts_and_yank.sql`, `005_artifact_files.sql`,
+ * `006_audit_trail.sql`, `007_organizations.sql`, `008_package_manifest.sql`,
+ * `009_full_text.sql` then `010_artifact_reports.sql`, read from the package
+ * at connect time, never copied into this file) from the database's
+ * `PRAGMA user_version` up to version 10, in one IMMEDIATE transaction. A
+ * database already at version 10 is
+ * used as is; one at an earlier version
  * receives the migrations after it only. It refuses to connect — closing the database
  * — rather than run on a schema it did not create: a newer `user_version`, or
  * registry tables present with no version (a database migrated by hand,
@@ -42,6 +58,15 @@
  * column each (005), validated on every write and every read; NULL — every
  * row written before 005 — reads as no files.
  *
+ * **Manifest (ADR-077).** An artefact's and a version's dependency manifest
+ * are a JSON column each (008), validated on every write and every read; NULL
+ * reads as no manifest — for a version recorded before 008, an unknown one.
+ *
+ * **Audit trail (ADR-075).** `audit_log` (rebuilt by 006): one row per
+ * entry, `at` as ISO-8601 UTC text so retention is a range. On this single
+ * connection an entry written while a host holds a transaction open shares
+ * that transaction's fate — the change it records does too.
+ *
  * **How it is verified.** On Node's built-in SQLite engine behind the
  * `better-sqlite3` API, migrated by this `connect()` from the shipped file
  * (`tests/registry/backends/contract.test.ts`, `sqlite-engine.test.ts`).
@@ -59,6 +84,12 @@ import {
   OptionalDependencyError,
 } from '../optional-dependency';
 import { compareVersionsDesc } from '../version/order';
+import {
+  auditEntryFrom,
+  type AuditEntry,
+  type AuditQuery,
+  type AuditRetentionSweep,
+} from '../audit';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -77,6 +108,13 @@ import {
   artifactFilesUpdateProblem,
   storedArtifactFilesJson,
 } from '../files';
+import {
+  manifestColumn,
+  manifestStoreProblem,
+  recordedManifestColumn,
+  storedManifestJson,
+  storedRecordedManifestJson,
+} from '../manifest';
 import type { PCLError, Result } from '../../types';
 import { Err, Ok } from '../../types';
 import type {
@@ -102,7 +140,37 @@ import type {
   Transaction,
   Version,
   VersionYank,
+  Organization,
+  OrgClaim,
+  RegistryStateKey,
+  SearchCriteria,
+  SearchResult,
+  StoredRegistryState,
+  ArtifactReport,
+  NewReport,
+  ReportQuery,
+  ReportQuota,
+  ReportResolution,
 } from '../interfaces';
+import {
+  alreadyResolved,
+  duplicateReport,
+  newReportProblem,
+  openReport,
+  reportFrom,
+  reportNotFound,
+  reportQueryProblem,
+  reportQuotaExceeded,
+  reportResolutionRecordProblem,
+} from '../reports';
+import { orgMembersProblem, orgNameProblem } from '../scope';
+import {
+  DEFAULT_SEARCH_FIELDS,
+  FIELD_WEIGHTS,
+  isSearchable,
+  searchTerms,
+  type SearchField,
+} from '../search/lexical';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPES
@@ -155,6 +223,7 @@ interface ArtifactRow {
   editors?: string; // JSON array, insertion order (`artifacts_full`)
   viewers?: string; // JSON array, insertion order
   files: string | null; // JSON array of { path, text }, or none (005)
+  manifest: string | null; // JSON object, or none (008)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -162,7 +231,7 @@ interface ArtifactRow {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /** The `user_version` the last shipped migration records. */
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 10;
 
 /** The package whose root holds `scripts/migrations`. */
 const PACKAGE_NAME = '@pcl/sdk';
@@ -177,7 +246,70 @@ const MIGRATION_FILES = [
   join('scripts', 'migrations', 'sqlite', '003_artifact_stars.sql'),
   join('scripts', 'migrations', 'sqlite', '004_accounts_and_yank.sql'),
   join('scripts', 'migrations', 'sqlite', '005_artifact_files.sql'),
+  join('scripts', 'migrations', 'sqlite', '006_audit_trail.sql'),
+  join('scripts', 'migrations', 'sqlite', '007_organizations.sql'),
+  join('scripts', 'migrations', 'sqlite', '008_package_manifest.sql'),
+  join('scripts', 'migrations', 'sqlite', '009_full_text.sql'),
+  join('scripts', 'migrations', 'sqlite', '010_artifact_reports.sql'),
 ] as const;
+
+/** The columns of `artifact_reports`, in the order `ReportRow` reads them. */
+const REPORT_COLUMNS =
+  'id, artifact_id, version, reporter, reason, filed_at, status, resolved_by, resolved_at, resolution';
+
+/** A row of `artifact_reports`. */
+interface ReportRow {
+  id: string;
+  artifact_id: string;
+  version: string | null;
+  reporter: string | null;
+  reason: string;
+  filed_at: string;
+  status: string;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  resolution: string | null;
+}
+
+function rowToReport(row: ReportRow): ArtifactReport {
+  return reportFrom({
+    id: row.id,
+    artifactId: row.artifact_id,
+    version: row.version,
+    reporterPrincipalId: row.reporter,
+    reason: row.reason,
+    filedAt: row.filed_at,
+    status: row.status,
+    resolvedBy: row.resolved_by,
+    resolvedAt: row.resolved_at,
+    resolution: row.resolution,
+  });
+}
+
+/** The WHERE clause of a report query, its values bound, never inlined. */
+function reportWhere(query: Omit<ReportQuery, 'offset' | 'limit'>): {
+  where: string;
+  params: unknown[];
+} {
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  if (query.artifactId !== undefined) {
+    clauses.push('artifact_id = ?');
+    params.push(query.artifactId);
+  }
+  if (query.reporterPrincipalId !== undefined) {
+    clauses.push('reporter = ?');
+    params.push(query.reporterPrincipalId);
+  }
+  if (query.status !== undefined) {
+    clauses.push('status = ?');
+    params.push(query.status);
+  }
+  return {
+    where: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '',
+    params,
+  };
+}
 
 /**
  * Every object the migration creates. Any of them present in a database with no
@@ -197,7 +329,76 @@ const SCHEMA_OBJECTS = [
   'artifact_stars',
   'accounts',
   'sessions',
+  'organizations',
+  'artifact_search',
+  'artifact_search_trigram',
+  'registry_state',
+  'artifact_reports',
 ];
+
+/**
+ * The FTS5 columns after `artifact_id`, in table order: the order bm25()
+ * takes its weights in, and the only names a column filter is built from.
+ */
+const SEARCH_COLUMNS: readonly SearchField[] = [
+  'name',
+  'description',
+  'tags',
+  'skills',
+  'keywords',
+  'source',
+];
+
+/** bm25() weights in column order; `artifact_id` is unindexed and weighs 0. */
+const BM25_WEIGHTS = [0, ...SEARCH_COLUMNS.map((field) => FIELD_WEIGHTS[field])]
+  .map(String)
+  .join(', ');
+
+const REGISTRY_STATE_KEYS: readonly RegistryStateKey[] = [
+  'search_index_stale',
+  'search_index_missing',
+];
+
+/** Builds the FTS5 query for the words of a search, or refuses them. */
+function ftsExpression(criteria: SearchCriteria): Result<{
+  table: 'artifact_search' | 'artifact_search_trigram';
+  match: string;
+}> {
+  const terms = searchTerms(criteria.query);
+  if (!terms.ok) return terms;
+  const fields = criteria.fields ?? DEFAULT_SEARCH_FIELDS;
+  if (fields.length === 0 || !fields.every((f) => SEARCH_COLUMNS.includes(f))) {
+    return Err(
+      failure(
+        'VALIDATION_ERROR',
+        `Search fields are among ${SEARCH_COLUMNS.join(', ')}`
+      )
+    );
+  }
+  const quoted = (term: string) => `"${term.replace(/"/g, '""')}"`;
+  if (criteria.fuzzy) {
+    const short = terms.value.find((term) => [...term].length < 3);
+    if (short !== undefined) {
+      return Err(
+        failure(
+          'VALIDATION_ERROR',
+          'A fuzzy search on SQLite matches words of at least 3 characters'
+        )
+      );
+    }
+    return Ok({
+      table: 'artifact_search_trigram',
+      match: `{${fields.join(' ')}} : (${terms.value.map(quoted).join(' AND ')})`,
+    });
+  }
+  const words = terms.value.map((term, index) =>
+    index === terms.value.length - 1 ? `${quoted(term)}*` : quoted(term)
+  );
+  return Ok({
+    table: 'artifact_search',
+    match: `{${fields.join(' ')}} : (${words.join(' AND ')})`,
+  });
+}
 
 /**
  * The package root, found by walking up from this module to the
@@ -285,6 +486,14 @@ function accessOf(row: ArtifactRow): { access?: ArtifactAccess } {
   return { access: { owner: row.access_owner, editors, viewers } };
 }
 
+/** A row of `organizations` (ADR-079). */
+interface OrgRow {
+  name: string;
+  members: string; // JSON array
+  created_at: string;
+  updated_at: string;
+}
+
 /**
  * Database row representation of a Version
  */
@@ -299,6 +508,7 @@ interface VersionRow {
   yank_reason: string | null;
   yanked_at: string | null;
   files: string | null; // JSON array of { path, text }, or none (005)
+  manifest: string | null; // JSON object, or none (008)
 }
 
 /** Database row representation of an Account (ADR-065). */
@@ -337,6 +547,22 @@ function accountConflictField(
     return 'email';
   }
   return null;
+}
+
+interface StateRow {
+  key: string;
+  value: string;
+  version: number;
+  updated_at: string;
+}
+
+function stateFromRow(row: StateRow): StoredRegistryState {
+  return {
+    key: row.key as RegistryStateKey,
+    value: row.value,
+    version: Number(row.version),
+    updatedAt: new Date(row.updated_at),
+  };
 }
 
 /**
@@ -413,6 +639,17 @@ function filesRefusal(
     : {
         ...failure('VALIDATION_ERROR', `Invalid files: ${problem}`),
         details: { field: 'files' },
+      };
+}
+
+/** Refuses a manifest no store keeps (ADR-077 D1), before anything is written. */
+function manifestRefusal(manifest: unknown): PCLError | null {
+  const problem = manifestStoreProblem(manifest);
+  return problem === null
+    ? null
+    : {
+        ...failure('VALIDATION_ERROR', `Invalid manifest: ${problem}`),
+        details: { field: 'manifest' },
       };
 }
 
@@ -691,6 +928,23 @@ export class SQLiteBackend implements IBackend {
       // Set synchronous mode to NORMAL for better performance
       db.pragma('synchronous = NORMAL');
 
+      // Search needs FTS5 and its trigram tokenizer (ADR-074 D3): a build
+      // without them is refused here, by name, not at the first search.
+      for (const [tokenizer, probe] of [
+        ['FTS5', 'CREATE VIRTUAL TABLE temp.pcl_fts_probe USING fts5(x)'],
+        [
+          'FTS5 trigram tokenizer',
+          "CREATE VIRTUAL TABLE temp.pcl_fts_probe USING fts5(x, tokenize = 'trigram')",
+        ],
+      ] as const) {
+        try {
+          db.exec(probe);
+          db.exec('DROP TABLE temp.pcl_fts_probe');
+        } catch (cause: unknown) {
+          throw new Error(`this SQLite build has no ${tokenizer}`, { cause });
+        }
+      }
+
       // The schema before the statements: they are prepared against it.
       await this.applySchema(db);
 
@@ -768,7 +1022,8 @@ export class SQLiteBackend implements IBackend {
     const refusal =
       provenanceRefusal(artifact, 'SQLite') ??
       accessRefusal(artifact.access) ??
-      filesRefusal(artifact.files);
+      filesRefusal(artifact.files) ??
+      manifestRefusal(artifact.manifest);
     if (refusal) return Err(refusal);
 
     if (!this.db) {
@@ -783,6 +1038,7 @@ export class SQLiteBackend implements IBackend {
       // better-sqlite3 nests this as a savepoint.
       db.transaction(() => {
         this.insertArtifactRows(id, artifact);
+        this.syncSearch(id);
       })();
 
       // Read back the created artifact
@@ -850,7 +1106,8 @@ export class SQLiteBackend implements IBackend {
       artifact.published ? 1 : 0,
       artifact.deleted ? 1 : 0,
       artifact.access?.owner ?? null,
-      artifactFilesColumn(artifact.files)
+      artifactFilesColumn(artifact.files),
+      manifestColumn(artifact.manifest)
     );
     this.insertGrants(id, artifact.access);
 
@@ -910,7 +1167,8 @@ export class SQLiteBackend implements IBackend {
     const refusal =
       provenanceRefusal(updates, 'SQLite') ??
       accessRefusal(updates.access) ??
-      filesRefusal(updates.files);
+      filesRefusal(updates.files) ??
+      manifestRefusal(updates.manifest);
     if (refusal) return Err(refusal);
 
     if (!this.db) {
@@ -952,6 +1210,10 @@ export class SQLiteBackend implements IBackend {
       // Absent leaves the files, null removes them (ADR-067 D12).
       if (updates.files !== undefined) {
         set('files', artifactFilesColumn(updates.files));
+      }
+      // Absent leaves the manifest, null removes it (ADR-077 D1).
+      if (updates.manifest !== undefined) {
+        set('manifest', manifestColumn(updates.manifest));
       }
       if (updates.published !== undefined) {
         set('published', updates.published ? 1 : 0);
@@ -1002,6 +1264,7 @@ export class SQLiteBackend implements IBackend {
           db.prepare('DELETE FROM access_grants WHERE artifact_id = ?').run(id);
           this.insertGrants(id, updates.access);
         }
+        this.syncSearch(id);
       })();
 
       return this.read(id) as Promise<Result<Artifact>>;
@@ -1030,9 +1293,14 @@ export class SQLiteBackend implements IBackend {
       return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
     }
 
+    const db = this.db;
     try {
-      const result = this.stmts.softDeleteArtifact!.run(id);
-      return Ok(result.changes > 0);
+      const changed = db.transaction((): number => {
+        const result = this.stmts.softDeleteArtifact!.run(id);
+        this.syncSearch(id);
+        return result.changes;
+      })();
+      return Ok(changed > 0);
     } catch (error: unknown) {
       return Err(
         failure(
@@ -1144,9 +1412,15 @@ export class SQLiteBackend implements IBackend {
       return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
     }
 
+    const db = this.db;
     try {
-      const result = this.stmts.hardDeleteArtifact!.run(id);
-      return Ok(result.changes > 0);
+      // The search rows go with the artefact: FTS5 tables have no foreign key
+      // to cascade from.
+      const changed = db.transaction((): number => {
+        this.removeSearchRows(id);
+        return this.stmts.hardDeleteArtifact!.run(id).changes;
+      })();
+      return Ok(changed > 0);
     } catch (error: unknown) {
       return Err(
         failure(
@@ -1249,6 +1523,186 @@ export class SQLiteBackend implements IBackend {
     return Ok(result.value[0] ?? null);
   }
 
+  /**
+   * Full-text search (ADR-074 D3): FTS5 over the searchable artefacts, the
+   * whole filter in the same query before the page is cut, bm25() as the raw
+   * score (negated: higher is better), `criteria.sort` first when given, then
+   * score, then id.
+   */
+  async search(criteria: SearchCriteria): Promise<Result<SearchResult[]>> {
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const refusal = queryRefusal(criteria, { sort: true, pagination: true });
+    if (refusal) return Err(refusal);
+    const expression = ftsExpression(criteria);
+    if (!expression.ok) return expression;
+    const { table, match } = expression.value;
+
+    try {
+      const where = this.whereClause(criteria.filter);
+      const extra =
+        where.sql === '' ? '' : ` AND ${where.sql.slice(' WHERE '.length)}`;
+      const order = criteria.sort
+        ? `${SORT_COLUMNS[criteria.sort.field]} ${criteria.sort.order === 'desc' ? 'DESC' : 'ASC'}, score DESC, a.id ASC`
+        : 'score DESC, a.id ASC';
+      let sql =
+        `SELECT f.*, -bm25(${table}, ${BM25_WEIGHTS}) AS score ` +
+        `FROM ${table} JOIN artifacts a ON a.id = ${table}.artifact_id ` +
+        `JOIN artifacts_full f ON f.id = a.id ` +
+        `WHERE ${table} MATCH ?${extra} ORDER BY ${order}`;
+      const params: unknown[] = [match, ...where.params];
+      if (criteria.pagination) {
+        sql += ' LIMIT ? OFFSET ?';
+        params.push(criteria.pagination.limit, criteria.pagination.offset);
+      }
+      const rows = this.db.prepare(sql).all(...params) as (ArtifactRow & {
+        score: number;
+      })[];
+      return Ok(
+        rows.map((row) => ({
+          id: row.id,
+          artifact: this.rowToArtifact(row),
+          score: row.score,
+          scoreKind: 'bm25' as const,
+        }))
+      );
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to search artifacts: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  /** How many artefacts `search` matches for the same criteria, unpaginated. */
+  async searchCount(criteria: SearchCriteria): Promise<Result<number>> {
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const refusal = queryRefusal(criteria, { sort: false, pagination: false });
+    if (refusal) return Err(refusal);
+    const expression = ftsExpression(criteria);
+    if (!expression.ok) return expression;
+    const { table, match } = expression.value;
+
+    try {
+      const where = this.whereClause(criteria.filter);
+      const extra =
+        where.sql === '' ? '' : ` AND ${where.sql.slice(' WHERE '.length)}`;
+      const row = this.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM ${table} JOIN artifacts a ON a.id = ${table}.artifact_id ` +
+            `WHERE ${table} MATCH ?${extra}`
+        )
+        .get(match, ...where.params) as { n: number } | undefined;
+      return Ok(Number(row?.n ?? 0));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to count search matches: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              REGISTRY STATE
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async readRegistryState(
+    key: RegistryStateKey
+  ): Promise<Result<StoredRegistryState | null>> {
+    if (!REGISTRY_STATE_KEYS.includes(key)) {
+      return Err(failure('VALIDATION_ERROR', `Unknown registry state key`));
+    }
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const row = this.db
+        .prepare(
+          'SELECT key, value, version, updated_at FROM registry_state WHERE key = ?'
+        )
+        .get(key) as StateRow | undefined;
+      return Ok(row === undefined ? null : stateFromRow(row));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to read the registry state: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  /**
+   * Compare-and-set: written only if the stored version is `expectedVersion`
+   * (null: no entry). The read and the write share one transaction, so two
+   * writers cannot both win.
+   */
+  async writeRegistryState(
+    key: RegistryStateKey,
+    value: string | null,
+    expectedVersion: number | null
+  ): Promise<Result<StoredRegistryState | null>> {
+    if (!REGISTRY_STATE_KEYS.includes(key)) {
+      return Err(failure('VALIDATION_ERROR', `Unknown registry state key`));
+    }
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const db = this.db;
+    try {
+      const outcome = db.transaction(
+        (): { conflict: true } | { conflict: false; row: StateRow | null } => {
+          const current = db
+            .prepare('SELECT version FROM registry_state WHERE key = ?')
+            .get(key) as { version: number } | undefined;
+          const currentVersion = current?.version ?? null;
+          if (currentVersion !== expectedVersion) return { conflict: true };
+          if (value === null) {
+            db.prepare('DELETE FROM registry_state WHERE key = ?').run(key);
+            return { conflict: false, row: null };
+          }
+          const next = (currentVersion ?? 0) + 1;
+          const at = new Date().toISOString();
+          db.prepare(
+            'INSERT INTO registry_state (key, value, version, updated_at) VALUES (?, ?, ?, ?) ' +
+              'ON CONFLICT(key) DO UPDATE SET value = excluded.value, version = excluded.version, updated_at = excluded.updated_at'
+          ).run(key, value, next, at);
+          return {
+            conflict: false,
+            row: { key, value, version: next, updated_at: at },
+          };
+        }
+      )();
+      if (outcome.conflict) {
+        return Err(
+          failure(
+            'STATE_CONFLICT',
+            `The registry state "${key}" changed since it was read; nothing was written`
+          )
+        );
+      }
+      return Ok(outcome.row === null ? null : stateFromRow(outcome.row));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to write the registry state: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
   // ═══════════════════════════════════════════════════════════════════════════
   //                              VERSION OPERATIONS
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1264,7 +1718,12 @@ export class SQLiteBackend implements IBackend {
   async createVersion(version: NewVersion): Promise<Result<Version>> {
     const yankProblem = newVersionYankProblem(version);
     if (yankProblem) return Err(failure('VALIDATION_ERROR', yankProblem));
-    const filesRefused = filesRefusal(version.files);
+    // A version's frozen signature is provenance this schema has no column
+    // for: refused, never dropped (ADR-012 D6, ADR-081).
+    const filesRefused =
+      provenanceRefusal(version, 'SQLite') ??
+      filesRefusal(version.files) ??
+      manifestRefusal(version.manifest);
     if (filesRefused) return Err(filesRefused);
     if (!this.db) {
       return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
@@ -1295,7 +1754,8 @@ export class SQLiteBackend implements IBackend {
         yanked ? 1 : 0,
         yanked ? (version.yankReason ?? null) : null,
         yanked ? version.yankedAt!.toISOString() : null,
-        artifactFilesColumn(version.files)
+        artifactFilesColumn(version.files),
+        recordedManifestColumn(version.manifest)
       );
 
       const row = this.stmts.selectVersion!.get(
@@ -1615,6 +2075,21 @@ export class SQLiteBackend implements IBackend {
       // cascade, so a connection without foreign keys removes them too.
       const removed = db.transaction((): number => {
         db.prepare('DELETE FROM sessions WHERE account_id = ?').run(id);
+        // Its stars go with it, each count recomputed in the same
+        // transaction (ADR-065).
+        const starred = db
+          .prepare('SELECT artifact_id FROM artifact_stars WHERE principal = ?')
+          .all(id) as { artifact_id: string }[];
+        db.prepare('DELETE FROM artifact_stars WHERE principal = ?').run(id);
+        for (const { artifact_id } of starred) {
+          db.prepare(
+            'UPDATE artifacts SET stars = (SELECT COUNT(*) FROM artifact_stars WHERE artifact_id = ?) WHERE id = ?'
+          ).run(artifact_id, artifact_id);
+        }
+        // The reports it filed stay, without who filed them.
+        db.prepare(
+          'UPDATE artifact_reports SET reporter = NULL WHERE reporter = ?'
+        ).run(id);
         return db.prepare('DELETE FROM accounts WHERE id = ?').run(id).changes;
       })();
       return Ok(removed > 0);
@@ -1735,6 +2210,444 @@ export class SQLiteBackend implements IBackend {
         failure(
           'REGISTRY_ERROR',
           `Failed to delete sessions: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              ORGANISATIONS (ADR-079)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * One `INSERT … ON CONFLICT(name) DO NOTHING`: the primary key decides
+   * which of two concurrent claims creates the organisation.
+   */
+  async claimOrg(name: string, principalId: string): Promise<Result<OrgClaim>> {
+    const problem = orgNameProblem(name) ?? orgMembersProblem([principalId]);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const now = new Date().toISOString();
+      const inserted = this.db
+        .prepare(
+          'INSERT INTO organizations (name, members, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(name) DO NOTHING'
+        )
+        .run(name, JSON.stringify([principalId]), now, now);
+      const row = this.orgRow(name);
+      if (!row) {
+        return Err(
+          failure(
+            'REGISTRY_ERROR',
+            `Organisation "${name}" was not readable after it was claimed`
+          )
+        );
+      }
+      return Ok({ org: this.rowToOrg(row), claimed: inserted.changes === 1 });
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to claim an organisation: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async readOrg(name: string): Promise<Result<Organization | null>> {
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const row = this.orgRow(name);
+      return Ok(row ? this.rowToOrg(row) : null);
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to read an organisation: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async setOrgMembers(
+    name: string,
+    members: readonly string[]
+  ): Promise<Result<Organization>> {
+    const problem = orgMembersProblem(members);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const changed = this.db
+        .prepare(
+          'UPDATE organizations SET members = ?, updated_at = ? WHERE name = ?'
+        )
+        .run(JSON.stringify([...members]), new Date().toISOString(), name);
+      if (changed.changes === 0) {
+        return Err(failure('NOT_FOUND', `Organisation "${name}" not found`));
+      }
+      const row = this.orgRow(name);
+      if (!row) {
+        return Err(failure('NOT_FOUND', `Organisation "${name}" not found`));
+      }
+      return Ok(this.rowToOrg(row));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to set the members of an organisation: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  private orgRow(name: string): OrgRow | undefined {
+    return this.db!.prepare(
+      'SELECT name, members, created_at, updated_at FROM organizations WHERE name = ?'
+    ).get(name) as OrgRow | undefined;
+  }
+
+  private rowToOrg(row: OrgRow): Organization {
+    return {
+      name: row.name,
+      members: parseLabels(row.members, 'members'),
+      createdAt: parseTimestamp(row.created_at),
+      updatedAt: parseTimestamp(row.updated_at),
+    };
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              ABUSE REPORTS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * The quota count and the insert in one transaction; the partial unique
+   * index `idx_artifact_reports_open` decides the duplicate, even against a
+   * filing from another connection.
+   */
+  async fileReport(
+    report: NewReport,
+    quota: ReportQuota
+  ): Promise<Result<ArtifactReport>> {
+    const problem = newReportProblem(report);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const db = this.db;
+    try {
+      const outcome = db.transaction((): 'filed' | 'quota' | 'taken' => {
+        const counted = db
+          .prepare(
+            'SELECT COUNT(*) AS filed FROM artifact_reports WHERE reporter = ? AND filed_at >= ?'
+          )
+          .get(report.reporterPrincipalId, quota.since.toISOString()) as {
+          filed: number;
+        };
+        if (Number(counted.filed) >= quota.limit) return 'quota';
+        const inserted = db
+          .prepare(
+            `INSERT INTO artifact_reports (id, artifact_id, version, reporter, reason, filed_at, status)
+             VALUES (?, ?, ?, ?, ?, ?, 'open')
+             ON CONFLICT DO NOTHING`
+          )
+          .run(
+            report.id,
+            report.artifactId,
+            report.version,
+            report.reporterPrincipalId,
+            report.reason,
+            report.filedAt.toISOString()
+          );
+        return inserted.changes === 1 ? 'filed' : 'taken';
+      })();
+      if (outcome === 'quota') return Err(reportQuotaExceeded(quota.limit));
+      if (outcome === 'taken') {
+        return Err(
+          this.reportRow(report.id) === undefined
+            ? duplicateReport()
+            : failure('DUPLICATE', `Report "${report.id}" already exists`)
+        );
+      }
+      return Ok(openReport(report));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to file a report: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async readReport(id: string): Promise<Result<ArtifactReport | null>> {
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const row = this.reportRow(id);
+      return Ok(row === undefined ? null : rowToReport(row));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to read a report: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async listReports(query: ReportQuery): Promise<Result<ArtifactReport[]>> {
+    const problem = reportQueryProblem(query);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const { where, params } = reportWhere(query);
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT ${REPORT_COLUMNS} FROM artifact_reports ${where}
+           ORDER BY filed_at DESC, id DESC LIMIT ? OFFSET ?`
+        )
+        .all(...params, query.limit, query.offset) as ReportRow[];
+      return Ok(rows.map(rowToReport));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to list reports: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async countReports(
+    query: Omit<ReportQuery, 'offset' | 'limit'>
+  ): Promise<Result<number>> {
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const { where, params } = reportWhere(query);
+    try {
+      const row = this.db
+        .prepare(`SELECT COUNT(*) AS total FROM artifact_reports ${where}`)
+        .get(...params) as { total: number };
+      return Ok(Number(row.total));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to count reports: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  /** One conditional UPDATE: of two resolutions, one finds the report open. */
+  async resolveReport(
+    id: string,
+    resolution: ReportResolution
+  ): Promise<Result<ArtifactReport>> {
+    const problem = reportResolutionRecordProblem(resolution);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const changed = this.db
+        .prepare(
+          `UPDATE artifact_reports
+              SET status = 'resolved', resolved_by = ?, resolved_at = ?, resolution = ?
+            WHERE id = ? AND status = 'open'`
+        )
+        .run(
+          resolution.resolvedBy,
+          resolution.resolvedAt.toISOString(),
+          resolution.resolution,
+          id
+        );
+      const row = this.reportRow(id);
+      if (row === undefined) return Err(reportNotFound(id));
+      if (changed.changes === 0) return Err(alreadyResolved(id));
+      return Ok(rowToReport(row));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to resolve a report: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async forgetReporters(before: Date): Promise<Result<number>> {
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const changed = this.db
+        .prepare(
+          'UPDATE artifact_reports SET reporter = NULL WHERE reporter IS NOT NULL AND resolved_at < ?'
+        )
+        .run(before.toISOString());
+      return Ok(changed.changes);
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to forget reporters: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  private reportRow(id: string): ReportRow | undefined {
+    return this.db!.prepare(
+      `SELECT ${REPORT_COLUMNS} FROM artifact_reports WHERE id = ?`
+    ).get(id) as ReportRow | undefined;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              AUDIT TRAIL (ADR-075)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async appendAudit(
+    entry: AuditEntry,
+    sweep: AuditRetentionSweep
+  ): Promise<Result<void>> {
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO audit_log
+             (id, at, principal, action, outcome, artifact_id, details, ip_address, user_agent)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          entry.id,
+          entry.at.toISOString(),
+          entry.principal,
+          entry.action,
+          entry.outcome,
+          entry.artifactId,
+          JSON.stringify(entry.details),
+          entry.ipAddress,
+          entry.userAgent
+        );
+      this.db
+        .prepare(
+          `DELETE FROM audit_log WHERE id IN
+             (SELECT id FROM audit_log WHERE at < ? ORDER BY at LIMIT ?)`
+        )
+        .run(sweep.before.toISOString(), sweep.limit);
+      return Ok(undefined);
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to write the audit entry: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async queryAudit(query: AuditQuery): Promise<Result<AuditEntry[]>> {
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (query.artifactId !== undefined) {
+      where.push('artifact_id = ?');
+      params.push(query.artifactId);
+    }
+    if (query.principal !== undefined) {
+      where.push('principal = ?');
+      params.push(query.principal);
+    }
+    if (query.action !== undefined) {
+      where.push('action = ?');
+      params.push(query.action);
+    }
+    if (query.since !== undefined) {
+      where.push('at >= ?');
+      params.push(query.since.toISOString());
+    }
+    if (query.until !== undefined) {
+      where.push('at < ?');
+      params.push(query.until.toISOString());
+    }
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT id, at, principal, action, outcome, artifact_id, details, ip_address, user_agent
+             FROM audit_log
+             ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
+             ORDER BY at DESC, id DESC
+             LIMIT ? OFFSET ?`
+        )
+        .all(...params, query.limit, query.offset) as Array<
+        Record<string, unknown>
+      >;
+      return Ok(
+        rows.map((row) =>
+          auditEntryFrom({
+            id: row.id,
+            at: row.at,
+            principal: row.principal,
+            action: row.action,
+            outcome: row.outcome,
+            artifactId: row.artifact_id ?? null,
+            details: JSON.parse(String(row.details)),
+            ipAddress: row.ip_address ?? null,
+            userAgent: row.user_agent ?? null,
+          })
+        )
+      );
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to read the audit trail: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async purgeAudit(before: Date): Promise<Result<number>> {
+    if (!this.db) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const removed = this.db
+        .prepare('DELETE FROM audit_log WHERE at < ?')
+        .run(before.toISOString());
+      return Ok(removed.changes);
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to purge the audit trail: ${messageOf(error)}`,
           error
         )
       );
@@ -1870,6 +2783,69 @@ export class SQLiteBackend implements IBackend {
     }
   }
 
+  /** Removes an artefact's rows from both search tables. */
+  private removeSearchRows(id: string): void {
+    this.db!.prepare('DELETE FROM artifact_search WHERE artifact_id = ?').run(
+      id
+    );
+    this.db!.prepare(
+      'DELETE FROM artifact_search_trigram WHERE artifact_id = ?'
+    ).run(id);
+  }
+
+  /**
+   * Brings an artefact's search rows in line with its stored state: present
+   * with its current text when it is searchable, absent otherwise. Called by
+   * every write of an artefact, inside that write's transaction.
+   */
+  private syncSearch(id: string): void {
+    const db = this.db!;
+    this.removeSearchRows(id);
+    const row = db
+      .prepare(
+        `SELECT a.name, COALESCE(a.description, '') AS description, a.source,
+                a.published, a.deleted,
+                COALESCE((SELECT group_concat(tag, ' ') FROM (SELECT tag FROM tags WHERE artifact_id = a.id ORDER BY rowid)), '') AS tags,
+                COALESCE((SELECT group_concat(skill, ' ') FROM (SELECT skill FROM skills WHERE artifact_id = a.id ORDER BY rowid)), '') AS skills,
+                COALESCE((SELECT group_concat(keyword, ' ') FROM (SELECT keyword FROM keywords WHERE artifact_id = a.id ORDER BY rowid)), '') AS keywords
+         FROM artifacts a WHERE a.id = ?`
+      )
+      .get(id) as
+      | {
+          name: string;
+          description: string;
+          source: string;
+          published: number;
+          deleted: number;
+          tags: string;
+          skills: string;
+          keywords: string;
+        }
+      | undefined;
+    if (
+      row === undefined ||
+      !isSearchable({
+        published: row.published === 1,
+        deleted: row.deleted === 1,
+      })
+    ) {
+      return;
+    }
+    for (const table of ['artifact_search', 'artifact_search_trigram']) {
+      db.prepare(
+        `INSERT INTO ${table} (artifact_id, name, description, tags, skills, keywords, source) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        row.name,
+        row.description,
+        row.tags,
+        row.skills,
+        row.keywords,
+        row.source
+      );
+    }
+  }
+
   private prepareStatements(): void {
     if (!this.db) return;
 
@@ -1877,8 +2853,9 @@ export class SQLiteBackend implements IBackend {
       INSERT INTO artifacts (
         id, type, name, slug, description, version, author, author_email,
         organization, license, repository, homepage, custom, source,
-        downloads, stars, views, published, deleted, access_owner, files
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        downloads, stars, views, published, deleted, access_owner, files,
+        manifest
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     this.stmts.insertGrant = this.db.prepare(`
@@ -1906,19 +2883,19 @@ export class SQLiteBackend implements IBackend {
     `);
 
     this.stmts.insertVersion = this.db.prepare(`
-      INSERT INTO versions (id, artifact_id, version, source, changelog, published, yanked, yank_reason, yanked_at, files)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO versions (id, artifact_id, version, source, changelog, published, yanked, yank_reason, yanked_at, files, manifest)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     this.stmts.selectVersion = this.db.prepare(`
       SELECT artifact_id, version, source, changelog, created_at, published,
-             yanked, yank_reason, yanked_at, files
+             yanked, yank_reason, yanked_at, files, manifest
       FROM versions WHERE artifact_id = ? AND version = ?
     `);
 
     this.stmts.selectVersions = this.db.prepare(`
       SELECT artifact_id, version, source, changelog, created_at, published,
-             yanked, yank_reason, yanked_at, files
+             yanked, yank_reason, yanked_at, files, manifest
       FROM versions WHERE artifact_id = ? ORDER BY rowid ASC
     `);
 
@@ -1936,6 +2913,7 @@ export class SQLiteBackend implements IBackend {
     const skills = parseLabels(row.skills, 'skills');
     const keywords = parseLabels(row.keywords, 'keywords');
     const files = storedArtifactFilesJson(row.files);
+    const manifest = storedManifestJson(row.manifest);
     return {
       id: row.id,
       type: row.type as ArtifactType,
@@ -1959,6 +2937,7 @@ export class SQLiteBackend implements IBackend {
       },
       source: row.source,
       ...(files !== undefined && { files }),
+      ...(manifest !== undefined && { manifest }),
       stats: {
         downloads: row.downloads,
         stars: row.stars,
@@ -1977,11 +2956,13 @@ export class SQLiteBackend implements IBackend {
 
   private rowToVersion(row: VersionRow): Version {
     const files = storedArtifactFilesJson(row.files);
+    const manifest = storedRecordedManifestJson(row.manifest);
     return {
       artifactId: row.artifact_id,
       version: row.version,
       source: row.source,
       ...(files !== undefined && { files }),
+      ...(manifest !== undefined && { manifest }),
       createdAt: parseTimestamp(row.created_at),
       ...(row.changelog != null ? { changelog: row.changelog } : {}),
       published: row.published === 1,

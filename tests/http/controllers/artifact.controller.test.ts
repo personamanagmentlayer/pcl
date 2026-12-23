@@ -59,7 +59,7 @@ describe('Artifact Controller', () => {
         version: '1.0.0',
         tags: ['test', 'persona'],
       },
-      source: 'persona TestPersona { skills: ["testing"] }',
+      source: 'persona TestPersona { skills { "testing" } }',
       published: true,
     };
 

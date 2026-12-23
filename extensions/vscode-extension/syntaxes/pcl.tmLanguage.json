@@ -77,7 +77,7 @@
         },
         {
           "name": "support.type.property-name.contextual.pcl",
-          "match": "\\b(verify|providers|gates|rules|capabilities|on_violation|on_stream|on_failure|when|description|instructions|items|category|examples|tools|dependencies|gate|access|audit_values|subject|request|images|route|memory|share|retrieval|cache|approval|role|agent|initial|max_transitions|states|transitions|on_transition|run|outcomes|arms|assign_by|seed|calibration|on_low_confidence|table)\\b(?=\\s*[{:(])"
+          "match": "\\b(verify|providers|gates|rules|capabilities|on_violation|on_stream|on_failure|when|description|instructions|items|category|examples|tools|dependencies|gate|access|audit_values|subject|request|images|route|memory|share|retrieval|meta|cache|approval|role|agent|initial|max_transitions|states|transitions|on_transition|run|outcomes|arms|assign_by|seed|calibration|on_low_confidence|table)\\b(?=\\s*[{:(])"
         }
       ]
     },

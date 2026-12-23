@@ -20,7 +20,6 @@
  *   rebuilt with the slot's hole.
  */
 
-import { parse } from '../../src/parser';
 import type * as AST from '../../src/ast';
 import { createRuntime, type Runtime } from '../../src/runtime';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
@@ -33,6 +32,7 @@ import { MCP_VERSION, McpMethod } from '../../src/mcp/types/mcp';
 import type { McpResponse } from '../../src/mcp/types/mcp';
 import { resultOf, textOf, toolResultOf } from '../helpers/jsonrpc';
 import { MemorySink } from '../audit/helpers';
+import { parseAnalysed } from '../helpers/analysed';
 
 const CONCIERGE = `persona Concierge {
   slot customer: Name(max: 48)
@@ -41,8 +41,8 @@ const CONCIERGE = `persona Concierge {
 `;
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }

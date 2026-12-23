@@ -20,6 +20,7 @@ import { httpStatusOf } from './request-helpers';
 import {
   RateLimiter,
   RateLimiterRegistry,
+  resolveRateLimiterConfig,
   type RateLimiterConfig,
 } from './rate-limiter';
 
@@ -530,6 +531,20 @@ export class ProviderRegistry {
     provider: AIProvider,
     config?: { rateLimiter?: Partial<RateLimiterConfig> }
   ): void {
+    // Refused before anything changes: a provider half-registered — in the
+    // map and probed, its declared limit never built — would run unlimited.
+    if (config !== undefined) {
+      const unknown = Object.keys(config).filter(
+        (key) => key !== 'rateLimiter'
+      );
+      if (unknown.length > 0) {
+        throw new WorkflowConfigurationError(
+          `ProviderRegistry.register: unknown option(s) ${unknown.map((key) => `"${key}"`).join(', ')}; the only option is rateLimiter.`
+        );
+      }
+    }
+    const rateLimiter = resolveRateLimiterConfig(config?.rateLimiter);
+
     // If provider already exists, clean up old resources
     if (this.providers.has(provider.name)) {
       this.healthMonitors.unregister(provider.name);
@@ -550,7 +565,7 @@ export class ProviderRegistry {
     });
 
     // Automatically create rate limiter with new config
-    this.rateLimiters.register(provider.name, config?.rateLimiter);
+    this.rateLimiters.register(provider.name, rateLimiter);
 
     // Automatically create cost tracker (reuse if exists)
     this.costTrackers.getOrCreate(provider.name);

@@ -18,7 +18,6 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   type GenerationRequest,
@@ -34,6 +33,7 @@ import {
   WorkflowConfigurationError,
 } from '../../src/runtime/workflow/errors';
 import type * as AST from '../../src/ast';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const CAPABILITIES = `
 capability seen { input { persona: String } output { ok: Bool } }
@@ -150,8 +150,8 @@ function message(content: string): Message {
 }
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -193,7 +193,7 @@ function setUp(
   runtime.on((event) => {
     events.push(event);
   });
-  runtime.load(program(source));
+  runtime.load(program(source), hostVouched());
   for (const name of ['A', 'B', 'Slow', 'Flaky', 'Broken'])
     runtime.activate(name);
   const hooks = () =>
@@ -443,14 +443,17 @@ persona Child extends Base { intent: "c" @onActivate(noted) }`;
 });
 
 describe('a hook gains no right (D6)', () => {
-  it('refuses at load a persona hook on a capability the persona does not have', () => {
-    expect(() =>
-      setUp(
-        {},
-        `${CAPABILITIES}\npersona Lone { intent: "x" capabilities: [said]\n @onActivate(seen) }`
-      )
-    ).toThrow(/does not have "seen".*E_SEMANTIC_078/);
-  });
+  itByHost(
+    'refuses at load a persona hook on a capability the persona does not have',
+    () => {
+      expect(() =>
+        setUp(
+          {},
+          `${CAPABILITIES}\npersona Lone { intent: "x" capabilities: [said]\n @onActivate(seen) }`
+        )
+      ).toThrow(/does not have "seen".*E_SEMANTIC_078/);
+    }
+  );
 
   it('refuses a team hook on a capability one member lacks', () => {
     expect(() =>
@@ -500,7 +503,7 @@ persona Sealed { intent: "sealed" lock: "production seal" ${ALL}
     );
   });
 
-  it.each(['onActivate', 'onDeactivate', 'onSpawn', 'onDespawn'])(
+  itByHost.each(['onActivate', 'onDeactivate', 'onSpawn', 'onDespawn'])(
     'refuses @%s on a locked persona at load: it would never fire',
     (hook) => {
       const source = `${PROGRAM}

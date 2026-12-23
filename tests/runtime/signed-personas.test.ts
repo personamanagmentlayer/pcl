@@ -16,7 +16,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import {
   algorithmAvailable,
@@ -28,6 +27,7 @@ import {
 } from '../../src/security/signature';
 import type * as AST from '../../src/ast';
 import type { Program } from '../../src/ast';
+import { parseAnalysed } from '../helpers/analysed';
 
 const HAS_ML_DSA = algorithmAvailable('ml-dsa-65');
 const ed = generateSigningKey('ed25519');
@@ -44,8 +44,8 @@ const TRUSTED: readonly TrustedSigner[] = [
 ];
 
 function program(source: string): Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }

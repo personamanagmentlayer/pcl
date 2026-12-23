@@ -246,11 +246,15 @@ export {
 
 /**
  * Per-request cost accounting (`CostTracker.record`, called by the runtime
- * after every model response) and its per-provider registry.
+ * after every model response) and its per-provider registry; the calculator
+ * that prices a usage (what `createDatabaseAdapter({ costCalculator })` takes)
+ * and its frozen default price list.
  */
 export {
+  CostCalculator,
   CostTracker,
   CostTrackerRegistry,
+  KNOWN_MODEL_PRICING,
 } from './runtime/providers/cost-tracker';
 export type {
   CostBreakdown,
@@ -367,6 +371,7 @@ export * from './mcp';
 import type { Program } from './ast';
 import type { GeneratorOptions } from './codegen';
 import { generate as generateCode } from './codegen';
+import { PythonTargetError } from './codegen/targets/python';
 import {
   createRuntime,
   Runtime,
@@ -376,6 +381,11 @@ import {
 import type { AnalysisResult, AnalyzerOptions } from './semantic';
 import { analyze as analyzeProgram } from './semantic';
 import { expandTextSources } from './compose/text-sources';
+import {
+  composeSkillItems,
+  expandSkillSources,
+  resolvedSkillSources,
+} from './compose/skill-sources';
 import type { PCLError, Result } from './types';
 import { Err, ErrorCode, Ok, PCLError as PCLErrorOf } from './types';
 
@@ -386,7 +396,9 @@ import { Err, ErrorCode, Ok, PCLError as PCLErrorOf } from './types';
  * `options` is the analyzer's: in a library there is no project around the
  * source, so a `fn` has no implementation and an `import` has no file unless
  * the host passes `capabilityImplementations` / `imports` (ADR-026 D5,
- * ADR-037) — absent, they are refused, never assumed.
+ * ADR-037) — absent, they are refused, never assumed. With `skillSources`
+ * (ADR-053), the program returned is the one a runtime loads: every SKILL.md
+ * it names composed.
  */
 export function compile(
   source: string,
@@ -412,12 +424,21 @@ export function compile(
     return Err(analysisResult.value.errors);
   }
 
+  // The program a runtime loads, as the analysis saw it: each `skills { }`
+  // path composed (ADR-053 A2), each `const X from "…"` with its text
+  // (ADR-066 D1), each `skill X from "…"` with its SKILL.md's body (D5).
+  // Without the resolvers every such reference was refused above, or — a
+  // path — reported and left a label, so there is nothing to expand.
+  const skillSources = options?.skillSources;
+  const read = expandTextSources(
+    composeSkillItems(parseResult.value.program, skillSources).program,
+    options?.textSources
+  ).program;
   return Ok({
-    // Each `const X from "…"` with the text the analysis read (ADR-066 D1):
-    // the program a runtime loads. Without `textSources` any such constant
-    // was refused above (E_SEMANTIC_186), so there is nothing to expand.
-    program: expandTextSources(parseResult.value.program, options?.textSources)
-      .program,
+    program:
+      skillSources === undefined
+        ? read
+        : expandSkillSources(read, resolvedSkillSources(read, skillSources)),
     analysis: analysisResult.value,
   });
 }
@@ -493,7 +514,10 @@ export function transpile(
   } catch (error) {
     return Err([
       PCLErrorOf(
-        ErrorCode.CODEGEN_ERROR,
+        // A target's own refusal keeps its code (E_CODEGEN_00x, ADR-073 D5).
+        error instanceof PythonTargetError
+          ? error.code
+          : ErrorCode.CODEGEN_ERROR,
         error instanceof Error ? error.message : String(error)
       ),
     ]);

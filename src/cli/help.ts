@@ -22,25 +22,45 @@ Parse a PCL file and print its AST. Reports parse errors with their span.
 Print the token stream of a PCL file. \`tokenize\` is the same command.
   -f, --format   json, or pretty (default)
   -q, --quiet    print only the summary line`,
-  check: `Usage: pcl check <file> [<file>...] [--strict]
+  check: `Usage: pcl check <file> [<file>...] [--strict] [--offline] [--locked]
 
 Parse and analyse PCL files (.pcl, .yaml, .yml, .json, .md). Prints every
 diagnostic with its code and span. Exit 1 when any file has an error.
-  --strict   treat warnings as errors`,
+  --strict   treat warnings as errors
+Remote skills (pcl.json skillSources, ADR-081): fetched once, before the
+program is loaded. --offline fetches nothing; --locked refuses any new or
+changed pin in pcl-lock.json, and a missing lock.`,
   fmt: `Usage: pcl fmt <file> [-o <file>] [-q]
 
 Format a PCL file in the standard style. Rewrites the file in place unless
 -o is given. \`format\` is the same command.
   -o, --output   write the formatted source to this file instead
   -q, --quiet    say nothing when the file is already formatted`,
-  gen: `Usage: pcl gen <file> [-t <target>] [-o <file>] [--persona <name>]
+  stamp: `Usage: pcl stamp <file> [--persona <name>] [--date <date>] [-q]
+
+Write a persona's meta { modified } in a .pcl file (ADR-085): the literal is
+replaced, or the entry added to its meta { }, or a meta { } added to the
+persona. Nothing else in the file changes, created is never written, and the
+result is checked first: a stamp that would not compile is refused, the file
+untouched. No compilation, load or run ever writes meta { } — only this.
+  --persona   the persona to stamp; required when the file declares several
+  --date      the date to write, RFC 3339 (2026-12-20 or 2026-12-20T09:30:00Z);
+              default today, in UTC
+  -q, --quiet print nothing on success
+A <file>.sig beside the file no longer verifies afterwards: meta { } is part
+of the signed declaration. Run pcl sign again.`,
+  gen: `Usage: pcl gen <file> [-t <target>] [-o <file>] [--persona <name>] [--offline] [--locked]
 
 Generate an artefact from a PCL file. -t prompt writes the system prompt the
 runtime sends, byte for byte: one per persona, one per variant.
-  -t, --target      prompt (default) | typescript | javascript | json | yaml | markdown
-  -o, --output      write to this file instead of stdout
+  -t, --target      prompt (default) | typescript | javascript | json | yaml | markdown | python
+  -o, --output      write to this file instead of stdout (-t python: the module is
+                    named after it, and the name must be a Python identifier)
   --persona         with -t prompt: emit this persona alone
-\`generate\` is the same command.`,
+\`generate\` is the same command.
+Remote skills (pcl.json skillSources, ADR-081): fetched once, before the
+program is loaded. --offline fetches nothing; --locked refuses any new or
+changed pin in pcl-lock.json, and a missing lock.`,
   run: `Usage: pcl run <file> [--workflow <name>] [--input <text> | --input-file <path>]
                [--image <file>]...
                [--provider <type>] [--provider-name <name>=<type>]...
@@ -53,7 +73,7 @@ runtime sends, byte for byte: one per persona, one per variant.
                [--audit <dir>] [--checkpoints] [--checkpoint-retention <duration>]
                [--resume <runId>] [--strict] [--json] [-q]
                [--signatures <file.sig>]... [--trusted-signer <label>=<pub>]...
-               [--require-hybrid]
+               [--require-hybrid] [--offline] [--locked]
 
 Run a workflow, with a provider taken from the environment.
   --signatures <file.sig>   the detached signatures pcl sign wrote (repeatable);
@@ -82,10 +102,13 @@ Run a workflow, with a provider taken from the environment.
                             (repeatable, at most 20, 5 MiB each); each must
                             have a provider that declares vision, or the run
                             is refused before its first step
-Exit codes: 0 done, 1 failed, 2 usage/configuration, 130 cancelled.`,
+Exit codes: 0 done, 1 failed, 2 usage/configuration, 130 cancelled.
+Remote skills (pcl.json skillSources, ADR-081): fetched once, before the
+program is loaded. --offline fetches nothing; --locked refuses any new or
+changed pin in pcl-lock.json, and a missing lock.`,
   eval: `Usage: pcl eval <suite.json> [--json] [--audit <dir>]
                 [--signatures <file.sig>]... [--trusted-signer <label>=<pub>]...
-                [--require-hybrid] [--observations <file>]
+                [--require-hybrid] [--observations <file>] [--offline] [--locked]
 
 Run an offline evaluation suite. No API key is used: every turn is scripted.
 --observations appends one pcl.observation.v1 line per verified outcome of
@@ -93,7 +116,10 @@ every case, marked source "eval" — pcl fit leaves them out unless asked
 to include them: scripted answers are not what a provider does.
 A replay gets no exemption from what a risk level requires: --audit,
 --signatures, --trusted-signer and --require-hybrid are read as pcl run reads
-them, and a risk: critical case loads only with them.`,
+them, and a risk: critical case loads only with them.
+Remote skills (pcl.json skillSources, ADR-081): fetched once, before the
+program is loaded. --offline fetches nothing; --locked refuses any new or
+changed pin in pcl-lock.json, and a missing lock.`,
   fit: `Usage: pcl fit --observations <file.jsonl> --kind route|weights|calibration
                --subject <name> --out <table.json>
                [--candidates <a,b>] [--members <a,b>] [--min-samples <n>]
@@ -138,7 +164,7 @@ with a signed purge record (ADR-029). Exit 1 when the log does not verify.`,
 Write an Ed25519 and an ML-DSA-65 key pair. ML-DSA-65 needs OpenSSL 3.5.`,
   sign: `Usage: pcl sign <file> --signer <label> [--key-ed25519 <f>] [--key-ml-dsa-65 <f>] [--out <f>] [--json]
        pcl sign <file> --migrate --signer <label> --key-ed25519 <f> [--key-ml-dsa-65 <f>]
-                [--signature <f>] [--out <f>] [--json]
+                [--signature <f>] [--out <f>] [--json] [--offline] [--locked]
 
 Sign every persona in a file, detached. Both halves are produced by default.
 
@@ -146,7 +172,10 @@ Sign every persona in a file, detached. Both halves are produced by default.
 says "signed against AST version 1"), with the original signer's private keys
 and over the file as it is now. It refuses, writing nothing, unless the old
 signature verifies under those keys and everything it signed is unchanged;
-what the new version signs for the first time is listed as newlyCovered.`,
+what the new version signs for the first time is listed as newlyCovered.
+Remote skills (pcl.json skillSources, ADR-081): fetched once, before the
+program is loaded. --offline fetches nothing; --locked refuses any new or
+changed pin in pcl-lock.json, and a missing lock.`,
   verify: `Usage: pcl verify <file> --signer <label> [--key-ed25519 <f>] [--key-ml-dsa-65 <f>]
                   [--signature <f>] [--require-hybrid] [--json]
 
@@ -157,7 +186,7 @@ Check a file against its detached signature.`,
                 [--approver-role <role>]... [--allow-agent-approval] [--audit <dir>]
                 [--checkpoints] [--checkpoint-retention <duration>] [-q]
                 [--signatures <file.sig>]... [--trusted-signer <label>=<pub>]...
-                [--require-hybrid]
+                [--require-hybrid] [--offline] [--locked]
 
 Start an interactive session accepting both commands and PCL source.
   --signatures, --trusted-signer, --require-hybrid
@@ -187,7 +216,10 @@ Start an interactive session accepting both commands and PCL source.
                           refused at load
   --audit <dir>           write the sealed audit log there (pcl audit verify)
 Once started, ".help" lists the session's own commands, including
-".provider <name> <type>", ".verifier <id> builtin[:<args>]" and ".examples".`,
+".provider <name> <type>", ".verifier <id> builtin[:<args>]" and ".examples".
+Remote skills (pcl.json skillSources, ADR-081): fetched once, before the
+program is loaded. --offline fetches nothing; --locked refuses any new or
+changed pin in pcl-lock.json, and a missing lock.`,
   cmd: `Usage: pcl cmd <command...> [--file <file>] [--verifiers <path|id=builtin[:args]>]...
                [--tier <tier>=<model>]...
                [--provider <type>] [--provider-name <name>=<type>]...
@@ -195,26 +227,33 @@ Once started, ".help" lists the session's own commands, including
                [--allow-agent-approval] [--audit <dir>]
                [--checkpoints] [--checkpoint-retention <duration>] [--json] [-q]
                [--signatures <file.sig>]... [--trusted-signer <label>=<pub>]...
-               [--require-hybrid]
+               [--require-hybrid] [--offline] [--locked]
 
 Run one persona command and exit. Exit 0 done, 1 refused, 2 usage/configuration.
 \`pcl /persona <...>\` is the same surface written as the command itself. A word
 of the command that starts with one "-" (-Auditor) is part of the command,
-unless it is -q; write the whole line as one argument to be sure.`,
-  init: `Usage: pcl init [name] [--force] [--description <text>] [--author <name>] [--license <id>]
+unless it is -q; write the whole line as one argument to be sure.
+Remote skills (pcl.json skillSources, ADR-081): fetched once, before the
+program is loaded. --offline fetches nothing; --locked refuses any new or
+changed pin in pcl-lock.json, and a missing lock.`,
+  init: `Usage: pcl init [name] [--force] [--description <text>] [--author <name>] [--license <id>] [-v]
 
 Initialise a new PCL project: writes pcl.json and src/index.pcl.
-  --force   overwrite an existing pcl.json
+  --force     overwrite an existing pcl.json
+  -v, --verbose   print each path read or written, and why a file was skipped
 
 This command WRITES FILES. It does nothing when --help is given.`,
-  build: `Usage: pcl build [--config <path>] [--target <target>] [--watch] [-v]
+  build: `Usage: pcl build [--config <path>] [--target <target>] [--watch] [-v] [--offline] [--locked]
 
 Build the project described by pcl.json, into the output directory it names.
-  -t, --target   prompt | json | yaml | typescript | markdown (default: pcl.json's targets)
+  -t, --target   prompt | json | yaml | typescript | markdown | python (default: pcl.json's targets)
   --watch        rebuild on every change under the source directory, until Ctrl+C
 
-This command WRITES FILES. It does nothing when --help is given.`,
-  install: `Usage: pcl install [packages...] [--config <path>] [--save] [--save-dev] [--production] [--update] [--env <env>] [--allow-unpublished] [-v]
+This command WRITES FILES. It does nothing when --help is given.
+Remote skills (pcl.json skillSources, ADR-081): fetched once, before the
+program is loaded. --offline fetches nothing; --locked refuses any new or
+changed pin in pcl-lock.json, and a missing lock.`,
+  install: `Usage: pcl install [packages...] [--config <path>] [--save] [--save-dev] [--production] [--update] [--env <env>] [--allow-unpublished] [-v] [--offline] [--locked]
 
 Install the dependencies pcl.json declares, or the packages named.
 
@@ -231,7 +270,10 @@ installed with a warning in dev.
   --allow-unpublished
                  install a draft in any environment, with the same warning
 
-This command WRITES FILES. It does nothing when --help is given.`,
+This command WRITES FILES. It does nothing when --help is given.
+Remote skills (pcl.json skillSources, ADR-081): fetched once, before the
+program is loaded. --offline fetches nothing; --locked refuses any new or
+changed pin in pcl-lock.json, and a missing lock.`,
   registry: `Usage: pcl registry <subcommand> [args]
 
   init --backend <type>  Initialise a registry configuration
@@ -241,9 +283,9 @@ This command WRITES FILES. It does nothing when --help is given.`,
                          [--force]
   create <file>          Create an artifact from a PCL file
                          [--backend <name>] [--publish] [--dry-run] [--force]
-  search [query]         Search for artifacts
+  search <query>         Search the published artifacts, most relevant first
                          [--backend <name>] [--type <type>] [--tags <list>] [--author <name>]
-                         [--field <field>]... [--published] [--include-yanked]
+                         [--field <field>]... [--include-yanked]
                          [--limit <n>] [--offset <n>] [-f <format>]
   list                   List artifacts
                          [--backend <name>] [--type <type>] [--published]
@@ -254,11 +296,29 @@ This command WRITES FILES. It does nothing when --help is given.`,
   publish <id|slug>      Publish an artifact [--backend <name>] [--force]
   delete <id|slug>       Delete an artifact [--backend <name>] [--purge] [--force]
   restore <id|slug>      Restore a soft-deleted artifact [--backend <name>]
+  reindex                Rebuild the configured search engine's index
+                         (registry.search) from the registry [--backend <name>]
   yank <id|slug>@<v>     Withdraw a published version from new installs, keeping
                          it readable [--backend <name>] [--reason <text>] [--unyank]
+  org show <org>         Show the members of an organisation [--backend <name>] [-f <format>]
+  org set <org> <id>...  Replace its members: who publishes under @org/ [--backend <name>]
   account list           List the HTTP server's accounts [--backend <name>] [-f <format>]
   account delete <id>    Erase an account, moving the artifacts it owns
                          [--backend <name>] [--reassign-to <id>] [--force]
+  audit list             Read the registry audit trail, newest first
+                         [--backend <name>] [--artifact <id>] [--principal <id>]
+                         [--action <action>] [--since <iso>] [--until <iso>]
+                         [--limit <n>] [--offset <n>] [-f <format>]
+  audit purge            Remove the entries past the retention window
+                         [--backend <name>] [--force]
+  report list            Read the abuse reports accounts filed over HTTP, newest
+                         first, with the number still open [--backend <name>]
+                         [--artifact <id>] [--status open|resolved]
+                         [--limit <n>] [--offset <n>] [-f <format>]
+  report resolve <id>    Close a report [--backend <name>] --note <text>; the
+                         artifact is not changed (withdraw a version with yank)
+  report forget          Set to null now the reporter of every report resolved
+                         more than 180 days ago [--backend <name>]
   export <file>          Export a registry, any backend
                          [--backend <name> | --db <path>] [--include-versions]
                          [--include-deleted] [--compress] [--pretty]
@@ -266,7 +326,7 @@ This command WRITES FILES. It does nothing when --help is given.`,
                          [--backend <name> | --db <path>] [--merge] [--skip-duplicates] [--compressed]
 
   <type> is persona, team, workflow or skill; <format> is json, yaml, table, list or pretty.
-  --field: name, description, tags, skills or source (repeatable; default: all but source).
+  --field: name, description, tags, skills, keywords or source (repeatable; default: all but source).
   --sort: name, createdAt (default), updatedAt, downloads, stars or views.
   --artifact-version: show that version of the artifact. Not --version, which
   stands alone and prints pcl's own.
@@ -281,10 +341,19 @@ This command WRITES FILES. It does nothing when --help is given.`,
                     [--template <type>] [--description <text>] [--category <name>]
                     [--tools <list>] [--complexity <level>] [--author <name>] [-o <dir>]
   wizard            Interactive skill creation
-  import <source>   Import skill(s) from SKILL.md [-o <dir>] [-v]
+  import <source>   Import skill(s) from SKILL.md [-o <dir|file.pcl>] [--recursive] [--dry-run] [-v]
   export <source>   Write a skill (SKILL.md or .pcl) in another format
+                    [-o <path>] [-f claude-code|agentskills|pcl] [--validate]
+  convert <source>  Convert between a SKILL.md and a .pcl, read back to prove nothing was lost
                     [-o <path>] [-f claude-code|agentskills|pcl]
-  validate <source> Validate a skill against the specification [--spec agentskills|claude-code] [-v]
+  sync <file> <file> Make two files of one skill the same skill: the newer rewrites the other
+                    [--check] [-f claude-code|agentskills|pcl]
+  report <name>     Say where an abuse report is filed (the HTTP API); files nothing here
+                    --reason "…" [--backend <name>]
+  stats <name>      Registry figures for a published skill: versions, downloads, views, stars
+                    [--backend <name>] [-f json|yaml]
+  validate <source> Validate a skill against the specification
+                    [--spec agentskills|claude-code] [--recursive] [--strict] [-v]
   lint <file>       Lint a skill for quality [--strict]
   compile <file>    Compile a skill, print its hash and metadata [-o <file>] [-f <format>] [-v]
   optimize <file>   Rewrite a skill to spend fewer tokens [-o <file>] [--aggressive] [--dry-run]
@@ -294,8 +363,10 @@ This command WRITES FILES. It does nothing when --help is given.`,
   info <name|path>  Show skill details [-v]
   install <ref>     Install a skill from the registry or stdlib
                     [--backend <name>] [--directory <dir>] [--force]
-  publish <file>    Publish a skill
+  publish <file>    Publish a skill as @org/package/<name>: --package @org/package
+                    is required, and the first publish under @org claims it
                     [--backend <name>] [--public] [--tags <list>] [--author <name>] [--license <id>]
+                    [--signer <label>] [--key-ed25519 <key>] [--key-ml-dsa-65 <key>]
   search [query]    Search published skills
                     [--backend <name>] [--category <name>] [--tools <list>] [--complexity <level>]
                     [--tags <list>] [--limit <n>] [--offset <n>] [-f <format>]
@@ -316,13 +387,14 @@ every depth.`,
                       [--caller-token-budget <n>] [--caller-budget-window <duration>]
                       [--caller-rate <n>] [--timeout <duration>]
                       [--max-concurrent <n>] [--max-concurrent-per-caller <n>]
+                      [--max-concurrent-provider-calls <n>]
                       [--max-image-bytes <n> [--max-images <n>]]
                       [--provider <type>] [--provider-name <name>=<type>]...
                       [--model <model>] [--tier <tier>=<model>]...
                       [--verifiers <path|id=builtin[:args]>]...
                       [--workspace <dir>] [--strict]
                       [--signatures <file.sig>]... [--trusted-signer <label>=<pub>]...
-                      [--require-hybrid]
+                      [--require-hybrid] [--offline] [--locked]
 
 --signatures, --trusted-signer and --require-hybrid are read as pcl run reads
 them: given, every persona the program loads must verify, and a risk: critical
@@ -357,7 +429,9 @@ http  Start the HTTP registry server. Listens on 127.0.0.1:3000 unless
       required), --caller-token-budget per --caller-budget-window (default
       the server budget per 1h), --caller-rate executions per minute
       (default 30), --timeout (default 60s), --max-concurrent (default 8)
-      and --max-concurrent-per-caller (default 2). --max-image-bytes opens
+      and --max-concurrent-per-caller (default 2); every execution's
+      provider calls share --max-concurrent-provider-calls slots (default
+      16), reported as pcl_scheduler_*. --max-image-bytes opens
       images on the route — the decoded bytes every image of one request may
       take together — and --max-images bounds their count (default 20);
       without it, a body carrying images is refused. Every call is journalled
@@ -369,7 +443,10 @@ http  Start the HTTP registry server. Listens on 127.0.0.1:3000 unless
 Secrets are read from the environment only: the provider's (see pcl help,
 under --provider-name), JWT_SECRET, PCL_HTTP_OPERATOR_PASSWORD,
 PCL_HTTP_AGENT_OPERATOR_PASSWORD, PCL_HTTP_EXECUTOR_PASSWORD, PCL_AUDIT_SALT.
-Exit codes: 0 stopped, 1 failed, 2 usage or configuration error.`,
+Exit codes: 0 stopped, 1 failed, 2 usage or configuration error.
+Remote skills (pcl.json skillSources, ADR-081): fetched once, before the
+program is loaded. --offline fetches nothing; --locked refuses any new or
+changed pin in pcl-lock.json, and a missing lock.`,
   completion: `Usage: pcl completion [--shell bash|zsh|fish|powershell] [-v]
 
 Print a shell completion script.`,
@@ -390,6 +467,7 @@ Commands:
   lex <file>         Tokenize a PCL file
   check <file>...    Type check PCL files (semantic analysis)
   fmt <file>         Format a PCL file in place (standard style)
+  stamp <file>       Write a persona's meta { modified } (today, or --date)
   gen <file>         Generate code from a PCL file
   run <file>         Run a workflow with a provider from the environment
   eval <suite.json>  Run an offline evaluation suite
@@ -421,8 +499,11 @@ Commands:
   registry publish <id|slug> Publish an artifact
   registry delete <id|slug>  Delete an artifact
   registry restore <id|slug> Restore a soft-deleted artifact
+  registry reindex           Rebuild the search engine's index
   registry yank <id|slug>@<v> Withdraw a version from new installs
+  registry org show|set      Who publishes under an @org/ scope
   registry account list|delete Administer the HTTP server's accounts
+  registry report list|resolve|forget Read and resolve abuse reports
   registry export <file>     Export a registry to a file
   registry import <file>     Import a file into a registry
 
@@ -431,6 +512,10 @@ Commands:
   skill wizard               Interactive skill creation wizard
   skill import <source>      Import skill(s) from SKILL.md format
   skill export <source>      Export skill to SKILL.md format
+  skill convert <source>     Convert between SKILL.md and .pcl without loss
+  skill sync <file> <file>   Keep a skill's two files the same skill
+  skill stats <name>         Registry figures for a published skill
+  skill report <name>        Where to file an abuse report on a skill
   skill validate <source>    Validate skill against specification
   skill lint <file>          Lint skill for best practices and quality
   skill compile <file>       Compile a skill and print its hash and metadata
@@ -439,7 +524,7 @@ Commands:
   skill list                 List all discovered skills
   skill info <name|path>     Show detailed skill information
   skill install <ref>        Install a skill from the registry or stdlib
-  skill publish <file>       Publish a skill to the registry
+  skill publish <file> --package @org/pkg  Publish a skill as @org/pkg/<name>
   skill search [query]       Search the registry for published skills
 
   completion                 Generate a shell completion script
@@ -455,16 +540,26 @@ Output (parse, lex, fmt, gen, skill):
   -o, --output <file>    Output file
   -f, --format <format>  parse, lex: json, pretty. registry search/list/info,
                          skill compile/search: json, yaml, table, list, pretty.
-                         skill export: claude-code (default), agentskills, pcl
-  -t, --target <target>  gen: prompt, typescript, javascript, json, yaml, markdown.
-                         build: prompt, json, yaml, typescript, markdown
+                         skill export: claude-code (default), agentskills, pcl;
+                         skill convert, sync: the same three; skill stats: json, yaml
+  -t, --target <target>  gen: prompt, typescript, javascript, json, yaml, markdown, python.
+                         build: prompt, json, yaml, typescript, markdown, python
   --persona <name>       gen -t prompt: emit this persona alone
                          (default: every persona the file declares)
   -q, --quiet            Suppress output (parse, lex, fmt, run, repl, cmd)
   -v, --verbose          Verbose output (build, install, completion, skill)
-  --strict               Treat warnings as errors (check, run, serve, skill lint)
+  --strict               Treat warnings as errors (check, run, serve, skill lint,
+                         skill validate)
+  --recursive            skill import, validate: search a directory at every depth
+                         (default: <dir>/<name>/SKILL.md and <dir>/<group>/<name>/SKILL.md)
+  --validate             skill export: validate the document and read it back first
+  --check                skill sync: report a difference, write nothing (exit 1)
   --json                 Machine-readable output (eval, run, cmd, audit, keygen,
                          sign, verify)
+  --offline              Fetch no remote skill (check, gen, run, eval, sign, repl,
+                         cmd, build, install, serve); PCL_OFFLINE=1 is the same
+  --locked               Refuse any new or changed remote-skill pin, and a missing
+                         pcl-lock.json (the same commands; for CI)
 
 Signing (sign, verify, audit):
   --signer <label>       Who signs, and whose key a verification matches
@@ -625,6 +720,9 @@ Execution route (serve http --program, ADR-049):
   --max-concurrent <n>   Executions in flight, all callers (default 8)
   --max-concurrent-per-caller <n>
                          Executions in flight for one caller (default 2)
+  --max-concurrent-provider-calls <n>
+                         Provider calls in flight, every execution together
+                         (default 16)
   --max-image-bytes <n>  Opens images on the execution route: decoded bytes
                          every image of one request may take together
   --max-images <n>       Images in one request, with --max-image-bytes
@@ -648,7 +746,7 @@ Registry (registry; --backend, --limit, --offset, --tags, --author also skill):
                          PCL_REGISTRY_PASSWORD, never from the command line
   --pool-size <n>        registry init (postgres): connections in the pool (default 20)
   --publish              create: publish after creation
-  --dry-run              create: check, store nothing; skill optimize: write nothing
+  --dry-run              create: check, store nothing; skill optimize, import: write nothing
   --force                Overwrite or skip confirmation (init, registry
                          init/create/publish/delete, skill install)
   --purge                delete: permanently
@@ -659,10 +757,22 @@ Registry (registry; --backend, --limit, --offset, --tags, --author also skill):
   --reason <text>        yank: why, shown to whoever tries to install it
                          (at most 500 characters, no control characters)
   --unyank               yank: withdraw the yank instead
+  --note <text>          report resolve: what was found and done (1 to 2000
+                         characters, no control or invisible characters)
+  --status <status>      report list: open or resolved
+  --artifact <id>        report list, audit list: that artifact only
+  --principal <id>       audit list: the entries of that principal only
+  --action <action>      audit list: that action only (artifact.create, …,
+                         report.file, report.resolve, report.forget, …)
+  --since <iso>          audit list: entries at or after (ISO-8601)
+  --until <iso>          audit list: entries before (ISO-8601)
+  --package <@org/pkg>   skill publish: the scope the skill is published under
+                         (required; only members of @org publish there)
   --reassign-to <id>     account delete: the account that receives the
                          artifacts the deleted one owns (required when it owns any)
   --field <field>        search: match the query against this field only
-                         (repeatable): name, description, tags, skills, source
+                         (repeatable): name, description, tags, skills,
+                         keywords, source
   --sort <field>         list: name, createdAt (default), updatedAt, downloads,
                          stars or views
   --order <order>        list: asc, or desc (default)
@@ -771,7 +881,7 @@ Examples:
   pcl skill optimize ./skills/python-expert.md --aggressive --dry-run
   pcl skill test ./skills/python-expert.md --composition --benchmark
   pcl skill install python-expert --directory ./.claude/skills
-  pcl skill publish ./skills/python-expert.md --public --tags python,expert
+  pcl skill publish ./skills/python-expert.md --package @acme/python --public --tags python,expert
   pcl skill search python --category language --limit 5
 
   pcl serve http --program team.pcl --allow persona:Reviewer --audit audit --server-token-budget 200000 --invocation-token-budget 8000

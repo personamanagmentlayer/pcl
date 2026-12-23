@@ -129,6 +129,46 @@ export interface EffectiveRequire {
   readonly from: string | null;
   /** The persona whose clause wrote it: where its name resolves (ADR-041 D3). */
   readonly declaredBy: AST.PersonaDeclaration;
+  /**
+   * The key of the skill it composes, resolved from `declaredBy`
+   * ({@link CapabilityLookups.skillKey}), or null when nothing there declares
+   * it — which the analyzer refuses and the runtime fails closed on.
+   */
+  readonly key: string | null;
+}
+
+/**
+ * The effective `requires(...)` of `levels`, furthest ancestor first, each
+ * skill once (D4). Keyed by the skill each entry designates where it is
+ * written, never by its spelling: an ancestor's `Careful` in `module M` and
+ * the child's top-level `Careful` are two skills, both composed.
+ */
+function effectiveRequires(
+  levels: readonly {
+    readonly decl: AST.PersonaDeclaration;
+    readonly from: string | null;
+  }[],
+  lookups: CapabilityLookups
+): EffectiveRequire[] {
+  const requires: EffectiveRequire[] = [];
+  const seen = new Set<string>();
+  levels.forEach((level, index) => {
+    for (const reference of level.decl.requires ?? []) {
+      const name = referenceName(reference);
+      const key = lookups.skillKey(name, level.decl);
+      // An unresolved name is kept once per clause, so each is reported.
+      const identity = key ?? `\u0000${index}\u0000${name}`;
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      requires.push({
+        reference,
+        from: level.from,
+        declaredBy: level.decl,
+        key,
+      });
+    }
+  });
+  return requires;
 }
 
 /** A contract name an ancestor binds, which the child must bind too (D2). */
@@ -291,6 +331,12 @@ export interface EffectivePersona {
   /** Ancestors, nearest parent first. Empty for a persona with no `extends`. */
   readonly ancestry: readonly string[];
   /**
+   * The declarations `ancestry` names, in its order: the ones this resolution
+   * merged. A signature digests these (ADR-012 D1) — re-resolving the names
+   * from another scope could find a different persona of the same name.
+   */
+  readonly ancestors: readonly AST.PersonaDeclaration[];
+  /**
    * Effective members: the ancestors' merged under the persona's own, with
    * `verify`, `on_violation` and `on_stream` taken **only** from the persona
    * itself (ADR-010 D2).
@@ -388,6 +434,9 @@ const CONTRACT_MEMBER_KINDS: ReadonlySet<AST.PersonaMember['kind']> = new Set([
   // The same for approval (ADR-031): through `narrowApproval`, as
   // `EffectivePersona.approvals`.
   'PersonaApprovalDeclaration',
+  // Not a contract either: provenance (ADR-085 D6). A parent's author,
+  // licence and dates describe the parent's file, never the child's.
+  'PersonaMetaDeclaration',
 ]);
 
 /**
@@ -480,6 +529,11 @@ function referenceName(reference: AST.TypeReference): string {
   return reference.typeName.parts.map((part) => part.name).join('::');
 }
 
+/** A `requires(...)` entry's skill name as written, `Pack::Careful` included. */
+export function requireName(entry: EffectiveRequire): string {
+  return referenceName(entry.reference);
+}
+
 function memberKey(member: AST.PersonaMember): string | null {
   switch (member.kind) {
     case 'PropertyDeclaration': {
@@ -524,6 +578,10 @@ function memberKey(member: AST.PersonaMember): string | null {
       // One retrieval per persona (ADR-066 D6): a child's block replaces its
       // parent's whole, and its source is held to the child's effective tool
       // policy, which never widens.
+      return member.kind;
+    case 'PersonaMetaDeclaration':
+      // The persona's own only (ADR-085 D6, never inherited): keyed so a
+      // second block is not unioned — `readPersonaMeta` refuses it.
       return member.kind;
     default:
       // Blocks (`skills`, `tags`, `constraints`) are unioned, not replaced, so
@@ -920,6 +978,7 @@ export function resolveEffectivePersona(
     return {
       name: decl.id.name,
       ancestry: [],
+      ancestors: [],
       members: decl.body.members
         .filter((member) => !RESOLVED_MEMBER_KINDS.has(member.kind))
         .map((member) => ({
@@ -927,11 +986,7 @@ export function resolveEffectivePersona(
           from: null,
           declaredBy: decl,
         })),
-      requires: (decl.requires ?? []).map((reference) => ({
-        reference,
-        from: null,
-        declaredBy: decl,
-      })),
+      requires: effectiveRequires([{ decl, from: null }], lookups),
       inheritedContracts: [],
       enforcement: extractAralEnforcement(decl),
       access: ownAccessPolicy(decl),
@@ -964,8 +1019,7 @@ export function resolveEffectivePersona(
 
   const keyed = new Map<string, EffectiveMember>();
   const unioned: EffectiveMember[] = [];
-  const requires: EffectiveRequire[] = [];
-  const requiredNames = new Set<string>();
+  const requires = effectiveRequires(levels, lookups);
   const inheritedContracts: InheritedContract[] = [];
 
   let enforcement: AralEnforcement | null = null;
@@ -996,13 +1050,6 @@ export function resolveEffectivePersona(
       } else {
         keyed.set(key, { member, from: level.from, declaredBy: level.decl });
       }
-    }
-
-    for (const reference of level.decl.requires ?? []) {
-      const name = referenceName(reference);
-      if (requiredNames.has(name)) continue;
-      requiredNames.add(name);
-      requires.push({ reference, from: level.from, declaredBy: level.decl });
     }
 
     if (!own) {
@@ -1117,6 +1164,7 @@ export function resolveEffectivePersona(
   return {
     name: decl.id.name,
     ancestry: chain.map((ancestor) => ancestor.id.name),
+    ancestors: chain,
     members: [...ordered, ...unioned],
     requires,
     inheritedContracts,

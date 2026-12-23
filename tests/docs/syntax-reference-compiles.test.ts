@@ -146,6 +146,12 @@ describe.each(PAGES)('%s', (relative) => {
         !/^skill \w+ reads ".*", and this program has no project to read it from/.test(
           e.message
         ) &&
+        // And for a `skills: [ … ]` reference (ADR-081 D3): the loader
+        // resolves it from the snippet's project. Every resolution and
+        // refusal is pinned in tests/loader/skill-references.test.ts.
+        !/^skills: \[ .* \] names a skill, and this program has no project to read it from/.test(
+          e.message
+        ) &&
         // Likewise for a `const X from "…"` (ADR-066 D3): the text is a file
         // of the project the snippet is quoted from.
         !/^const \w+ reads ".*", and this program has no project to read it from/.test(

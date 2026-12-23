@@ -17,7 +17,6 @@ import { PassThrough } from 'node:stream';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
-import { parse } from '../../../src/parser';
 import { createRuntime, type Runtime } from '../../../src/runtime';
 import { PclServer } from '../../../src/mcp/server/pcl-server';
 import { StdioTransport } from '../../../src/mcp/transports/stdio';
@@ -28,6 +27,7 @@ import type {
 import { IMAGE_LIMITS } from '../../../src/runtime/providers/images';
 import { MockProvider } from '../../../src/runtime/providers/mock';
 import { jpegBytes, pngBytes } from '../../runtime/providers/image-fixtures';
+import { parseAnalysed } from '../../helpers/analysed';
 
 const PROGRAM = `
 persona Looker { intent: "Describe pictures" }
@@ -71,7 +71,7 @@ function seeing(): AIProvider & { requests: GenerationRequest[] } {
 }
 
 function runtimeWith(provider: AIProvider): Runtime {
-  const parsed = parse(PROGRAM);
+  const parsed = parseAnalysed(PROGRAM);
   if (!parsed.ok || parsed.value.errors.length > 0) {
     throw new Error('test program does not parse');
   }

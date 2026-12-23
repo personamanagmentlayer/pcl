@@ -23,13 +23,13 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { parseCommand } from '../../src/commands';
-import { parse } from '../../src/parser';
 import { createRuntime, type Runtime } from '../../src/runtime';
 import { VerifierRegistry } from '../../src/runtime/gates';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { RegistryManager } from '../../src/registry/manager';
 import { MemoryBackend } from '../../src/registry/backends/memory';
 import { ArtifactType } from '../../src/registry/interfaces';
+import { parseAnalysed } from '../helpers/analysed';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const WORK = 'pcl-test-coverage';
@@ -274,7 +274,7 @@ const INERT = [/has no executor/i, /is not a configuration command/i];
 // ═══════════════════════════════════════════════════════════════════════════════
 
 const PROGRAM = `
-persona Auditor { intent: "review a diff" skills: ["review"] }
+persona Auditor { intent: "review a diff" skills { "review" } }
 persona Critic { intent: "argue the other side" }
 persona Writer { intent: "draft the summary" }
 
@@ -287,7 +287,7 @@ workflow Pipeline { steps: Auditor -> Critic }
 `;
 
 async function build(): Promise<Runtime> {
-  const parsed = parse(PROGRAM);
+  const parsed = parseAnalysed(PROGRAM);
   if (!parsed.ok) throw new Error('parse');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 

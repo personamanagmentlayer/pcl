@@ -21,11 +21,11 @@ import {
   recordRuntimeMetrics,
   recordSchedulerMetrics,
 } from '../../src/observability/runtime-metrics';
-import { parse } from '../../src/parser';
 import { createRuntime, type Runtime } from '../../src/runtime';
 import { CostTrackerRegistry } from '../../src/runtime/providers/cost-tracker';
 import { MockProvider } from '../../src/runtime/providers/mock';
 import { TaskScheduler } from '../../src/runtime/scheduler';
+import { parseAnalysed } from '../helpers/analysed';
 
 class TestReader extends MetricReader {
   constructor() {
@@ -84,7 +84,7 @@ workflow Flow {
 `;
 
 function runtimeWith(answer: MockProvider): Runtime {
-  const parsed = parse(PROGRAM);
+  const parsed = parseAnalysed(PROGRAM);
   if (!parsed.ok || parsed.value.errors.length > 0) {
     throw new Error('fixture does not parse');
   }
@@ -268,7 +268,7 @@ describe('recordRuntimeMetrics', () => {
       });
       return mock;
     };
-    const parsed = parse(
+    const parsed = parseAnalysed(
       'persona D { intent: "d"  provider: drafts  on_low_confidence: escalate(Senior, below: 0.60) }\npersona Senior { intent: "s"  provider: seniors }\n'
     );
     if (!parsed.ok || parsed.value.errors.length > 0) {

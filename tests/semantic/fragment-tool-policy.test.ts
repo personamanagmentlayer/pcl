@@ -13,9 +13,9 @@
  */
 
 import { compile } from '../../src/index';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import type { PCLError } from '../../src/types';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const SKILL = `skill Digger {
   instructions: "Look things up."
@@ -113,17 +113,23 @@ persona Agent requires(Plain) {
     expect(refusals(source)).toEqual([]);
   });
 
-  it('Runtime.load still refuses the same program when the analysis is skipped', () => {
-    const source = `${SKILL}persona Agent requires(Digger) {
+  itByHost(
+    'Runtime.load still refuses the same program when the analysis is skipped',
+    () => {
+      const source = `${SKILL}persona Agent requires(Digger) {
   intent: "x"
   tools: { denylist: [{ id: "web.search", reason: "no egress" }] }
 }
 `;
-    const parsed = parse(source);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
-    expect(parsed.value.errors).toEqual([]);
-    expect(() => createRuntime().load(parsed.value.program)).toThrow(
-      /declares tool "web\.search", which the persona's tool policy denies.*E_SEMANTIC_184/
-    );
-  });
+      const parsed = parseAnalysed(source);
+      if (!parsed.ok)
+        throw new Error('parseAnalysed() is expected to return Ok');
+      expect(parsed.value.errors).toEqual([]);
+      expect(() =>
+        createRuntime().load(parsed.value.program, hostVouched())
+      ).toThrow(
+        /declares tool "web\.search", which the persona's tool policy denies.*E_SEMANTIC_184/
+      );
+    }
+  );
 });

@@ -31,7 +31,6 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import { createRuntime, type Message } from '../../src/runtime';
 import type { CapabilityHandler } from '../../src/runtime/capabilities';
 import { analyze } from '../../src/semantic';
@@ -46,14 +45,15 @@ import {
   temporaryDirectory,
   type Project,
 } from './project-fixture';
+import { parseAnalysed } from '../helpers/analysed';
 
 afterEach(removeTemporaryDirectories);
 
 const LOOKUP = 'capability lookup { input { q: String } output { r: String } }';
 
 function programOf(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }

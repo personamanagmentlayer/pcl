@@ -16,7 +16,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import { createRuntime, type Message, type Runtime } from '../../src/runtime';
 import { MockProvider } from '../../src/runtime/providers/mock';
 import type {
@@ -24,6 +23,7 @@ import type {
   GenerationChunk,
   GenerationResponse,
 } from '../../src/runtime/providers';
+import { parseAnalysed } from '../helpers/analysed';
 
 function answer(content: string): GenerationResponse {
   return {
@@ -97,8 +97,8 @@ function runtimeWith(
   source_: string,
   providers: Record<string, AIProvider>
 ): Runtime {
-  const parsed = parse(source_);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source_);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
 
   const runtime = createRuntime({
@@ -236,10 +236,10 @@ describe('what a chain claims it can do', () => {
 
 describe('what the host owns, and what the file owns', () => {
   it('refuses a provider the host never registered, naming the registered ones', () => {
-    const parsed = parse(
+    const parsed = parseAnalysed(
       'persona A { intent: "a" providers { anthropic, ghost } }'
     );
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
 
     const runtime = createRuntime({
       providers: new Map([['anthropic', source('anthropic')]]),
@@ -253,8 +253,10 @@ describe('what the host owns, and what the file owns', () => {
   });
 
   it('says how to register them when the host registered none', () => {
-    const parsed = parse('persona A { intent: "a" providers { anthropic } }');
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(
+      'persona A { intent: "a" providers { anthropic } }'
+    );
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
 
     const runtime = createRuntime({});
 
@@ -272,10 +274,11 @@ describe('what the host owns, and what the file owns', () => {
     );
     runtime.setPersonaProvider('A', source('pinned'));
 
-    const reloaded = parse(
+    const reloaded = parseAnalysed(
       'persona A { intent: "a" providers { anthropic, openai } }'
     );
-    if (!reloaded.ok) throw new Error('parse() is expected to return Ok');
+    if (!reloaded.ok)
+      throw new Error('parseAnalysed() is expected to return Ok');
     runtime.load(reloaded.value.program);
 
     const response = await runtime
@@ -299,8 +302,8 @@ describe('a declared route chooses one source', () => {
       { costPer1M?: number; qualityRank?: number; latencyMs?: number }
     >
   ): Runtime {
-    const parsed = parse(program);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(program);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
 
     const runtime = createRuntime({
@@ -402,10 +405,10 @@ describe('a declared route chooses one source', () => {
   it('refuses at load when the host supplied no metric for a candidate', () => {
     // A provider with no metric is not a provider whose metric is zero, and a
     // rule that skipped it would route by "whoever happens to have data".
-    const parsed = parse(
+    const parsed = parseAnalysed(
       'persona A { intent: "a" providers { dear, cheap  route: cost } }'
     );
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
 
     const runtime = createRuntime({
       providers: new Map(Object.entries(SOURCES)),
@@ -418,10 +421,10 @@ describe('a declared route chooses one source', () => {
   });
 
   it('refuses when the metric supplied is the wrong one for the rule', () => {
-    const parsed = parse(
+    const parsed = parseAnalysed(
       'persona A { intent: "a" providers { cheap  route: latency } }'
     );
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
 
     const runtime = createRuntime({
       providers: new Map([['cheap', SOURCES.cheap]]),

@@ -9,9 +9,10 @@ import { resolve, join, basename, dirname } from 'path';
 import { findSkillFiles } from '../../skills/skill-discovery';
 import type { SkillFormat } from '../../skills/skill-formats';
 import {
+  agentSkillsPathProblems,
   agentSkillsProblems,
   loadSkillFromFile,
-  saveSkillToFile,
+  skillDifferences,
   toSkillMd,
   type PCLSkill,
 } from '../../skills/skill-loader';
@@ -35,13 +36,21 @@ interface ValidationResult {
 /**
  * Validate skill against Agent Skills specification
  */
-function validateAgentSkillsSpec(skill: PCLSkill): ValidationResult {
+function validateAgentSkillsSpec(
+  skill: PCLSkill,
+  path: string | null
+): ValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
 
   // The rules `pcl skill export --format agentskills` holds a skill to: a
   // skill this command passes is one that export writes.
   errors.push(...agentSkillsProblems(skill));
+  // A SKILL.md is judged where it lives too; a `.pcl` is not an Agent
+  // Skills document, and has no such place.
+  if (path !== null && skill.name) {
+    errors.push(...agentSkillsPathProblems(path, skill.name));
+  }
 
   if (!skill.instructions || skill.instructions.trim() === '') {
     errors.push('Missing or empty instructions');
@@ -130,8 +139,11 @@ function validateClaudeCodeSpec(skill: PCLSkill): ValidationResult {
  * so a malformed one is still reported as an error, while a flat `*.md` has to
  * carry YAML frontmatter to count as one.
  */
-async function findSkillDocuments(directory: string): Promise<string[]> {
-  const candidates = await findSkillFiles(directory);
+async function findSkillDocuments(
+  directory: string,
+  recursive = false
+): Promise<string[]> {
+  const candidates = await findSkillFiles(directory, { recursive });
 
   const isDocument = await Promise.all(
     candidates.map(async (file) => {
@@ -276,21 +288,77 @@ async function discoverSkills(): Promise<DiscoveredSkill[]> {
 //                              COMMANDS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-interface SkillCommandOptions {
+export interface SkillCommandOptions {
   output?: string;
-  /** `export`: the document format written. */
+  /** `export`, `convert`, `sync`: the document format written. */
   format?: SkillFormat;
   spec?: 'agentskills' | 'claude-code';
   verbose?: boolean;
+  /** `import`, `validate`: a directory at every depth, not the skill layouts' two. */
+  recursive?: boolean;
+  /** `import`: say what would be written, write nothing. */
+  dryRun?: boolean;
+  /** `export`: hold the written document to its format's rules first. */
+  validate?: boolean;
+  /** `validate`: a warning fails the skill. */
+  strict?: boolean;
+  /** `sync`: report drift, write nothing. */
+  check?: boolean;
+}
+
+/** A failed command: printed on stderr, exit code 1. */
+function fail(message: string): never {
+  console.error(color('red', `Error: ${message}`));
+  process.exit(1);
+}
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/** The skill-format module: it brings the compiler, which `list` has no use for. */
+const formats = (): Promise<typeof import('../../skills/skill-formats.js')> =>
+  import('../../skills/skill-formats.js');
+
+/** A skill file of either kind: a `.pcl` declaring one skill, or a SKILL.md. */
+async function loadAnySkill(path: string): Promise<PCLSkill> {
+  if (!path.toLowerCase().endsWith('.pcl')) return loadSkillFromFile(path);
+  const { loadSkillDocument } = await formats();
+  return loadSkillDocument(path);
 }
 
 /**
- * Import skill(s) from SKILL.md format. A directory is searched at every
- * depth: there is no `--recursive`, because there is no other way to read one.
+ * A file this command writes, or — under `--dry-run` — the line saying it
+ * would, and whether that would replace something.
+ */
+async function writeOut(
+  path: string,
+  text: string,
+  dryRun: boolean | undefined
+): Promise<void> {
+  if (dryRun) {
+    let state = 'new file';
+    if (existsSync(path)) {
+      state =
+        (await readFile(path, 'utf-8')) === text
+          ? 'unchanged'
+          : 'replaces the existing file';
+    }
+    console.log(color('dim', `  would write ${path} (${state})`));
+    return;
+  }
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, text, 'utf-8');
+}
+
+/**
+ * Import skill(s) from SKILL.md format. A directory is searched in the skill
+ * layouts (`<dir>/<name>/SKILL.md`, `<dir>/<category>/<name>/SKILL.md`, a flat
+ * `<dir>/<name>.md`); `--recursive` searches it at every depth.
  *
  * Examples:
  *   pcl skill import ~/.claude/skills/python-expert/SKILL.md -o ./skills/
- *   pcl skill import ~/.claude/skills/ -o ./skills/
+ *   pcl skill import ~/.claude/skills/python-expert/SKILL.md -o python-expert.pcl
+ *   pcl skill import ~/.claude/skills/ -o ./skills/ --recursive --dry-run
  */
 export async function importCommand(
   source: string,
@@ -299,22 +367,36 @@ export async function importCommand(
   const sourcePath = resolve(source);
 
   if (!existsSync(sourcePath)) {
-    console.error(color('red', `Error: Source not found: ${sourcePath}`));
-    process.exit(1);
+    fail(`Source not found: ${sourcePath}`);
   }
 
   const stats = await stat(sourcePath);
 
   if (stats.isFile()) {
-    // Import single file
     await importSingleFile(sourcePath, options);
   } else if (stats.isDirectory()) {
-    // Import directory
     await importDirectory(sourcePath, options);
   } else {
-    console.error(color('red', `Error: Invalid source: ${sourcePath}`));
-    process.exit(1);
+    fail(`Invalid source: ${sourcePath}`);
   }
+}
+
+/**
+ * Where an imported skill goes: `<dir>/<name>/SKILL.md`, or the `.pcl` file
+ * `-o` names — which is written as a `skill` declaration.
+ */
+function importTarget(
+  skill: PCLSkill,
+  options: SkillCommandOptions
+): { path: string; format: SkillFormat } {
+  if (options.output?.toLowerCase().endsWith('.pcl')) {
+    return { path: resolve(options.output), format: 'pcl' };
+  }
+  const outputDir = options.output || './skills';
+  return {
+    path: join(outputDir, skill.name, 'SKILL.md'),
+    format: 'claude-code',
+  };
 }
 
 async function importSingleFile(
@@ -322,22 +404,28 @@ async function importSingleFile(
   options: SkillCommandOptions
 ): Promise<void> {
   try {
-    console.log(color('cyan', `Importing ${filePath}...`));
+    console.log(
+      color(
+        'cyan',
+        `${options.dryRun ? 'Dry run: importing' : 'Importing'} ${filePath}...`
+      )
+    );
+    const { writeSkill } = await formats();
+    const skill = await loadAnySkill(filePath);
+    const target = importTarget(skill, options);
+    await writeOut(
+      target.path,
+      writeSkill(skill, target.format).text,
+      options.dryRun
+    );
 
-    const skill = await loadSkillFromFile(filePath);
-
-    // Output location
-    const outputDir = options.output || './skills';
-    const outputPath = join(outputDir, skill.name, 'SKILL.md');
-
-    // Create directory
-    await mkdir(dirname(outputPath), { recursive: true });
-
-    // Save skill
-    await saveSkillToFile(skill, outputPath);
-
-    console.log(color('green', `✓ Imported skill: ${skill.name}`));
-    console.log(color('dim', `  Output: ${outputPath}`));
+    console.log(
+      color(
+        'green',
+        `✓ ${options.dryRun ? 'Would import' : 'Imported'} skill: ${skill.name}`
+      )
+    );
+    console.log(color('dim', `  Output: ${target.path}`));
 
     if (options.verbose) {
       console.log(color('dim', `  Description: ${skill.description}`));
@@ -346,13 +434,7 @@ async function importSingleFile(
       }
     }
   } catch (error) {
-    console.error(
-      color(
-        'red',
-        `Error importing ${filePath}: ${error instanceof Error ? error.message : String(error)}`
-      )
-    );
-    process.exit(1);
+    fail(`importing ${filePath}: ${messageOf(error)}`);
   }
 }
 
@@ -360,9 +442,19 @@ async function importDirectory(
   directory: string,
   options: SkillCommandOptions
 ): Promise<void> {
-  console.log(color('cyan', `Scanning ${directory} for skills...`));
+  if (options.output?.toLowerCase().endsWith('.pcl')) {
+    fail(
+      `-o ${options.output} names one .pcl file, and ${directory} is a directory of skills: give -o a directory`
+    );
+  }
+  console.log(
+    color(
+      'cyan',
+      `Scanning ${directory}${options.recursive ? ' at every depth' : ''} for skills...`
+    )
+  );
 
-  const skillFiles = await findSkillDocuments(directory);
+  const skillFiles = await findSkillDocuments(directory, options.recursive);
 
   if (skillFiles.length === 0) {
     console.log(color('yellow', 'No skills found.'));
@@ -370,14 +462,19 @@ async function importDirectory(
   }
 
   console.log(
-    color('cyan', `Found ${skillFiles.length} skill(s). Importing...\n`)
+    color(
+      'cyan',
+      `Found ${skillFiles.length} skill(s). ${options.dryRun ? 'Dry run: nothing is written.' : 'Importing...'}\n`
+    )
   );
 
   let imported = 0;
   let failed = 0;
+  const targets = new Map<string, string>();
 
   // Read in parallel, write one at a time: two skills resolving to the same
-  // output directory must not race each other.
+  // output directory must not race each other — and are refused, since the
+  // second would replace the first.
   for (const loaded of await loadSkillDocuments(skillFiles)) {
     if ('error' in loaded) {
       console.error(
@@ -393,37 +490,90 @@ async function importDirectory(
     const { file, skill } = loaded;
 
     try {
-      // Output location
-      const outputDir = options.output || './skills';
-      const outputPath = join(outputDir, skill.name, 'SKILL.md');
-
-      // Create directory
-      await mkdir(dirname(outputPath), { recursive: true });
-
-      // Save skill
-      await saveSkillToFile(skill, outputPath);
+      const target = importTarget(skill, options);
+      const earlier = targets.get(target.path);
+      if (earlier !== undefined) {
+        throw new Error(`${earlier} imports to the same ${target.path}`);
+      }
+      targets.set(target.path, file);
+      await writeOut(target.path, toSkillMd(skill), options.dryRun);
 
       console.log(color('green', `✓ ${skill.name}`));
       if (options.verbose) {
         console.log(color('dim', `  Source: ${file}`));
-        console.log(color('dim', `  Output: ${outputPath}`));
+        console.log(color('dim', `  Output: ${target.path}`));
       }
 
       imported++;
     } catch (error) {
       console.error(
-        color(
-          'red',
-          `✗ ${basename(dirname(file))}: ${error instanceof Error ? error.message : String(error)}`
-        )
+        color('red', `✗ ${basename(dirname(file))}: ${messageOf(error)}`)
       );
       failed++;
     }
   }
 
   console.log(
-    color('cyan', `\nImport complete: ${imported} imported, ${failed} failed`)
+    color(
+      'cyan',
+      `\n${options.dryRun ? 'Dry run complete' : 'Import complete'}: ${imported} ${options.dryRun ? 'would be imported' : 'imported'}, ${failed} failed`
+    )
   );
+  if (failed > 0) process.exit(1);
+}
+
+/**
+ * What a written document breaks, read back as its format reads it: a field
+ * that did not survive, and the rules of the format's specification. Empty
+ * when the document is one its format accepts and the skill it was written
+ * from.
+ */
+async function documentProblems(
+  skill: PCLSkill,
+  text: string,
+  format: SkillFormat,
+  origin: string
+): Promise<{ errors: string[]; warnings: string[] }> {
+  const { readSkill } = await formats();
+  let back: PCLSkill;
+  try {
+    back = readSkill(text, format, origin);
+  } catch (error) {
+    return {
+      errors: [`does not read back: ${messageOf(error)}`],
+      warnings: [],
+    };
+  }
+  const lost = skillDifferences(back, skill);
+  const rules =
+    format === 'agentskills'
+      ? validateAgentSkillsSpec(back, origin)
+      : format === 'claude-code'
+        ? validateClaudeCodeSpec(back)
+        : { valid: true, errors: [], warnings: [] };
+  return {
+    errors: [
+      ...lost.map((field) => `${field} does not read back as it was written`),
+      ...rules.errors,
+    ],
+    warnings: rules.warnings,
+  };
+}
+
+/** Where an export or a conversion writes: `-o` as a file, or as a directory. */
+async function outputPathFor(
+  skill: PCLSkill,
+  extension: '.md' | '.pcl',
+  output: string | undefined,
+  fallback: string
+): Promise<string> {
+  // A SKILL.md goes in a directory named after the skill, as both
+  // specifications require; a `.pcl` is one file.
+  const fileName =
+    extension === '.md' ? join(skill.name, 'SKILL.md') : `${skill.name}.pcl`;
+  if (!output) return fallback;
+  const stats = existsSync(output) ? await stat(output) : null;
+  return stats?.isDirectory() ? join(output, fileName) : output;
 }
 
 /**
@@ -431,7 +581,7 @@ async function importDirectory(
  *
  * Examples:
  *   pcl skill export ./skills/python-expert/SKILL.md --format agentskills
- *   pcl skill export ./skills/python-expert/SKILL.md -o ~/.claude/skills/python-expert/
+ *   pcl skill export ./my-skill.pcl --format agentskills -o ~/shared/ --validate
  */
 export async function exportCommand(
   source: string,
@@ -440,38 +590,46 @@ export async function exportCommand(
   const sourcePath = resolve(source);
 
   if (!existsSync(sourcePath)) {
-    console.error(color('red', `Error: Source not found: ${sourcePath}`));
-    process.exit(1);
+    fail(`Source not found: ${sourcePath}`);
   }
 
   try {
     console.log(color('cyan', `Exporting ${sourcePath}...`));
 
-    // Loaded here, not at the top: the `.pcl` reader brings the compiler, and
-    // `pcl skill list` has no use for it.
-    const { loadSkillDocument, writeSkill } =
-      await import('../../skills/skill-formats.js');
-    const read = await loadSkillDocument(sourcePath);
-    const skill = read.skill;
+    const { writeSkill } = await formats();
+    const skill = await loadAnySkill(sourcePath);
     const format = options.format ?? 'claude-code';
     const written = writeSkill(skill, format);
+    const outputPath = await outputPathFor(
+      skill,
+      written.extension,
+      options.output,
+      join(process.cwd(), `${skill.name}${written.extension}`)
+    );
 
-    // A SKILL.md goes in a directory named after the skill, as both
-    // specifications require; a `.pcl` is one file.
-    let outputPath: string;
-    const fileName =
-      written.extension === '.md'
-        ? join(skill.name, 'SKILL.md')
-        : `${skill.name}.pcl`;
-    if (options.output) {
-      const stats = existsSync(options.output)
-        ? await stat(options.output)
-        : null;
-      outputPath = stats?.isDirectory()
-        ? join(options.output, fileName)
-        : options.output;
-    } else {
-      outputPath = join(process.cwd(), `${skill.name}${written.extension}`);
+    if (options.validate) {
+      const { errors, warnings } = await documentProblems(
+        skill,
+        written.text,
+        format,
+        outputPath
+      );
+      for (const warning of warnings) {
+        console.log(color('yellow', `  warning: ${warning}`));
+      }
+      if (errors.length > 0) {
+        console.error(
+          color(
+            'red',
+            `✗ The ${format} document fails validation; nothing was written:`
+          )
+        );
+        for (const error of errors) console.error(color('red', `  - ${error}`));
+        process.exit(1);
+      }
+      console.log(
+        color('green', `✓ Valid ${format} document, read back unchanged`)
+      );
     }
 
     await mkdir(dirname(outputPath), { recursive: true });
@@ -480,26 +638,226 @@ export async function exportCommand(
     console.log(color('green', `✓ Exported skill: ${skill.name}`));
     console.log(color('dim', `  Format: ${format}`));
     console.log(color('dim', `  Output: ${outputPath}`));
-
-    // Named, on stderr: the file is complete for its format, and what the
-    // format could not carry is not in it.
-    const lost = [...read.omitted, ...written.omitted];
-    if (lost.length > 0) {
-      console.error(
-        color(
-          'yellow',
-          `warning: ${format} has no spelling for ${lost.join(', ')}; the export omits ${lost.length > 1 ? 'them' : 'it'}`
-        )
-      );
-    }
   } catch (error) {
+    fail(`exporting skill: ${messageOf(error)}`);
+  }
+}
+
+/**
+ * Convert a skill between a SKILL.md and a `.pcl` declaration, and prove the
+ * conversion lost nothing: the file written is read back from disk and must
+ * be the skill it was written from.
+ *
+ * The target format is `--format`, or the one `-o` names by its extension
+ * (`.pcl`, anything else a Claude Code SKILL.md), or the other side of the
+ * source: a SKILL.md becomes a `.pcl`, a `.pcl` a SKILL.md.
+ *
+ * Examples:
+ *   pcl skill convert ./skills/pdf-processing/SKILL.md -o ./skills/pdf-processing/skill.pcl
+ *   pcl skill convert ./my-skill.pcl --format agentskills -o ./out/
+ */
+export async function convertCommand(
+  source: string,
+  options: SkillCommandOptions
+): Promise<void> {
+  const sourcePath = resolve(source);
+  if (!existsSync(sourcePath) || !(await stat(sourcePath)).isFile()) {
+    fail(`Source not found or not a file: ${sourcePath}`);
+  }
+
+  const { formatOfPath, readSkill, writeSkill } = await formats();
+  const named = options.output ? formatOfPath(options.output) : null;
+  const outputIsDirectory =
+    options.output !== undefined &&
+    existsSync(options.output) &&
+    (await stat(options.output)).isDirectory();
+  const format: SkillFormat =
+    options.format ??
+    (named !== null && !outputIsDirectory
+      ? named === 'pcl'
+        ? 'pcl'
+        : 'claude-code'
+      : formatOfPath(sourcePath) === 'pcl'
+        ? 'claude-code'
+        : 'pcl');
+  if (
+    named !== null &&
+    !outputIsDirectory &&
+    (named === 'pcl') !== (format === 'pcl')
+  ) {
+    fail(
+      `-o ${options.output} names a ${named === 'pcl' ? '.pcl file' : 'SKILL.md'}, and --format ${format} writes a ${format === 'pcl' ? '.pcl declaration' : 'SKILL.md'}`
+    );
+  }
+
+  let skill: PCLSkill;
+  let written: { text: string; extension: '.md' | '.pcl' };
+  try {
+    skill = await loadAnySkill(sourcePath);
+    written = writeSkill(skill, format);
+  } catch (error) {
+    fail(`converting ${sourcePath}: ${messageOf(error)}`);
+  }
+
+  const besideSource =
+    written.extension === '.pcl'
+      ? join(dirname(sourcePath), `${skill.name}.pcl`)
+      : join(dirname(sourcePath), skill.name, 'SKILL.md');
+  const outputPath = await outputPathFor(
+    skill,
+    written.extension,
+    options.output,
+    besideSource
+  );
+  if (resolve(outputPath) === sourcePath) {
+    fail(
+      `${outputPath} is the source: convert writes the other format beside it, or where -o says`
+    );
+  }
+
+  const { errors } = await documentProblems(
+    skill,
+    written.text,
+    format,
+    outputPath
+  );
+  if (errors.length > 0) {
     console.error(
       color(
         'red',
-        `Error exporting skill: ${error instanceof Error ? error.message : String(error)}`
+        `✗ ${sourcePath} does not convert to ${format} without loss; nothing was written:`
+      )
+    );
+    for (const error of errors) console.error(color('red', `  - ${error}`));
+    process.exit(1);
+  }
+
+  await mkdir(dirname(outputPath), { recursive: true });
+  await writeFile(outputPath, written.text, 'utf-8');
+
+  // The disk copy, not the string: what a reader will open is what is checked.
+  const lost = skillDifferences(
+    readSkill(await readFile(outputPath, 'utf-8'), format, outputPath),
+    skill
+  );
+  if (lost.length > 0) {
+    fail(
+      `${outputPath} was written and reads back with ${lost.join(', ')} changed`
+    );
+  }
+
+  console.log(
+    color('green', `✓ Converted ${skill.name}: ${sourcePath} → ${outputPath}`)
+  );
+  console.log(
+    color('dim', `  Format: ${format}; read back from disk unchanged`)
+  );
+}
+
+/** The format a SKILL.md on disk is written in: Agent Skills keys only, or Claude Code's. */
+async function skillMdFlavour(path: string): Promise<SkillFormat> {
+  const text = await readFile(path, 'utf-8');
+  const head = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const keys = head
+    ? [...head[1]!.matchAll(/^([A-Za-z][\w-]*)\s*:/gm)].map((m) => m[1]!)
+    : [];
+  return keys.length > 0 && keys.every((key) => AGENT_SKILLS_KEYS.has(key))
+    ? 'agentskills'
+    : 'claude-code';
+}
+
+/** The top-level frontmatter keys of the Agent Skills specification. */
+const AGENT_SKILLS_KEYS: ReadonlySet<string> = new Set([
+  'name',
+  'description',
+  'license',
+  'compatibility',
+  'metadata',
+  'allowed-tools',
+]);
+
+/**
+ * Keep a skill's two files — a `.pcl` and a SKILL.md, or two SKILL.md — the
+ * same skill. When they differ, the file modified last is the edit, and the
+ * other is rewritten from it in its own format. A file that does not exist
+ * yet is written from the one that does. `--check` writes nothing and fails
+ * when they differ, for CI.
+ *
+ * Examples:
+ *   pcl skill sync ./skills/review.pcl ./.claude/skills/review/SKILL.md
+ *   pcl skill sync ./skills/review.pcl ./.claude/skills/review/SKILL.md --check
+ */
+export async function syncCommand(
+  first: string,
+  second: string,
+  options: SkillCommandOptions
+): Promise<void> {
+  const a = resolve(first);
+  const b = resolve(second);
+  if (a === b) fail('sync needs two different files');
+  const { formatOfPath, writeSkill } = await formats();
+
+  const formatOf = async (path: string): Promise<SkillFormat> =>
+    formatOfPath(path) === 'pcl'
+      ? 'pcl'
+      : (options.format ??
+        (existsSync(path) ? await skillMdFlavour(path) : 'claude-code'));
+
+  if (!existsSync(a) && !existsSync(b)) fail(`Neither ${a} nor ${b} exists`);
+
+  let from: string;
+  let to: string;
+  let differences: string[] = [];
+  try {
+    if (!existsSync(b) || !existsSync(a)) {
+      from = existsSync(a) ? a : b;
+      to = from === a ? b : a;
+      differences = ['(missing file)'];
+    } else {
+      const [skillA, skillB] = await Promise.all([
+        loadAnySkill(a),
+        loadAnySkill(b),
+      ]);
+      differences = skillDifferences(skillA, skillB);
+      if (differences.length === 0) {
+        console.log(
+          color('green', `✓ In sync: ${a} and ${b} hold the same skill`)
+        );
+        return;
+      }
+      const [timeA, timeB] = [(await stat(a)).mtimeMs, (await stat(b)).mtimeMs];
+      if (timeA === timeB) {
+        fail(
+          `${a} and ${b} differ in ${differences.join(', ')}, and were modified at the same time: export the one that is right over the other`
+        );
+      }
+      [from, to] = timeA > timeB ? [a, b] : [b, a];
+    }
+  } catch (error) {
+    fail(`reading the skill files: ${messageOf(error)}`);
+  }
+
+  if (options.check) {
+    console.error(
+      color(
+        'red',
+        `✗ Out of sync: ${to} differs from ${from} in ${differences.join(', ')}`
       )
     );
     process.exit(1);
+  }
+
+  try {
+    const skill = await loadAnySkill(from);
+    const format = await formatOf(to);
+    await mkdir(dirname(to), { recursive: true });
+    await writeFile(to, writeSkill(skill, format).text, 'utf-8');
+    console.log(color('green', `✓ Synced ${skill.name}: ${from} → ${to}`));
+    console.log(
+      color('dim', `  ${format}; was different in ${differences.join(', ')}`)
+    );
+  } catch (error) {
+    fail(`writing ${to}: ${messageOf(error)}`);
   }
 }
 
@@ -508,7 +866,8 @@ export async function exportCommand(
  *
  * Examples:
  *   pcl skill validate ./skills/python-expert/SKILL.md --spec agentskills
- *   pcl skill validate ./skills/ --spec claude-code
+ *   pcl skill validate ./skills/ --spec claude-code --recursive
+ *   pcl skill validate my-skill.md --strict
  */
 export async function validateCommand(
   source: string,
@@ -517,8 +876,7 @@ export async function validateCommand(
   const sourcePath = resolve(source);
 
   if (!existsSync(sourcePath)) {
-    console.error(color('red', `Error: Source not found: ${sourcePath}`));
-    process.exit(1);
+    fail(`Source not found: ${sourcePath}`);
   }
 
   const stats = await stat(sourcePath);
@@ -531,20 +889,44 @@ export async function validateCommand(
   }
 }
 
+/** A skill's validation, warnings counted as errors under `--strict`. */
+function validationOf(
+  skill: PCLSkill,
+  spec: 'agentskills' | 'claude-code',
+  strict: boolean | undefined,
+  path: string
+): ValidationResult {
+  const result =
+    spec === 'agentskills'
+      ? validateAgentSkillsSpec(
+          skill,
+          path.toLowerCase().endsWith('.pcl') ? null : path
+        )
+      : validateClaudeCodeSpec(skill);
+  if (!strict) return result;
+  const errors = [
+    ...result.errors,
+    ...result.warnings.map((warning) => `(strict) ${warning}`),
+  ];
+  return { valid: errors.length === 0, errors, warnings: [] };
+}
+
 async function validateSingleFile(
   filePath: string,
   spec: 'agentskills' | 'claude-code',
   options: SkillCommandOptions
 ): Promise<void> {
   try {
-    const skill = await loadSkillFromFile(filePath);
+    const skill = await loadAnySkill(filePath);
 
-    console.log(color('cyan', `Validating ${skill.name} against ${spec}...`));
+    console.log(
+      color(
+        'cyan',
+        `Validating ${skill.name} against ${spec}${options.strict ? ' (strict)' : ''}...`
+      )
+    );
 
-    const result =
-      spec === 'agentskills'
-        ? validateAgentSkillsSpec(skill)
-        : validateClaudeCodeSpec(skill);
+    const result = validationOf(skill, spec, options.strict, filePath);
 
     if (result.valid) {
       console.log(color('green', `✓ Valid ${spec} skill`));
@@ -572,13 +954,7 @@ async function validateSingleFile(
       process.exit(1);
     }
   } catch (error) {
-    console.error(
-      color(
-        'red',
-        `Error validating skill: ${error instanceof Error ? error.message : String(error)}`
-      )
-    );
-    process.exit(1);
+    fail(`validating skill: ${messageOf(error)}`);
   }
 }
 
@@ -587,9 +963,14 @@ async function validateDirectory(
   spec: 'agentskills' | 'claude-code',
   options: SkillCommandOptions
 ): Promise<void> {
-  console.log(color('cyan', `Scanning ${directory} for skills...`));
+  console.log(
+    color(
+      'cyan',
+      `Scanning ${directory}${options.recursive ? ' at every depth' : ''} for skills...`
+    )
+  );
 
-  const skillFiles = await findSkillDocuments(directory);
+  const skillFiles = await findSkillDocuments(directory, options.recursive);
 
   if (skillFiles.length === 0) {
     console.log(color('yellow', 'No skills found.'));
@@ -615,12 +996,9 @@ async function validateDirectory(
       continue;
     }
 
-    const { skill } = loaded;
+    const { file, skill } = loaded;
 
-    const result =
-      spec === 'agentskills'
-        ? validateAgentSkillsSpec(skill)
-        : validateClaudeCodeSpec(skill);
+    const result = validationOf(skill, spec, options.strict, file);
 
     if (result.valid) {
       console.log(color('green', `✓ ${skill.name}`));
@@ -777,6 +1155,13 @@ export async function infoCommand(
     }
     if (skill.config.agent) {
       console.log(color('cyan', '  Agent: ') + skill.config.agent);
+    }
+    if (skill.config.hooks) {
+      console.log(
+        color('cyan', '  Hooks: ') +
+          Object.keys(skill.config.hooks).join(', ') +
+          color('dim', ' (carried for Claude Code; PCL runs none)')
+      );
     }
   }
 

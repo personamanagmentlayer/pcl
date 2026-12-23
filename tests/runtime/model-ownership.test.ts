@@ -21,7 +21,6 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { parseSource } from '../../src/loader';
 import { analyze } from '../../src/semantic';
 import { createRuntime } from '../../src/runtime';
 import {
@@ -42,6 +41,11 @@ import {
   ProviderInvocationError,
   WorkflowConfigurationError,
 } from '../../src/runtime/workflow/errors';
+import {
+  parseSourceAnalysed,
+  itByHost,
+  hostVouched,
+} from '../helpers/analysed';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                                   FIXTURES
@@ -104,14 +108,14 @@ const openaiLike = (): Recorder =>
  * handed an AST the analyzer never saw.
  */
 function parseOnly(source: string) {
-  const parsed = parseSource(source, { file: 'ownership.pcl' });
+  const parsed = parseSourceAnalysed(source, { file: 'ownership.pcl' });
   if (!parsed.ok) throw new Error('parseSource is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   return parsed.value.program;
 }
 
 function compile(source: string) {
-  const parsed = parseSource(source, { file: 'ownership.pcl' });
+  const parsed = parseSourceAnalysed(source, { file: 'ownership.pcl' });
   if (!parsed.ok) throw new Error('parseSource is expected to return Ok');
   const analysis = analyze(parsed.value.program);
   if (!analysis.ok) throw new Error('analyze is expected to return Ok');
@@ -198,16 +202,18 @@ persona Child extends Parent { intent: "c"  tier: fast }
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('a declared providers block leaves the model to each source', () => {
-  it('sends no tier model when a route wins the provider, analyzer or not', async () => {
-    // Loaded **without** `analyze`, and that is the whole point of the test.
-    //
-    // `E_SEMANTIC_046` makes this combination unwritable in a file that
-    // compiles, so the runtime guard is only reachable the way the code comment
-    // claims: an AST that never went through the analyzer — a document loader,
-    // a host assembling one, this test. A guard whose only test went through
-    // `pcl check` would be a guard nothing exercises, which is how
-    // `E_SEMANTIC_033` came to be true at compile time and false at hot swap.
-    const program = parseOnly(`
+  itByHost(
+    'sends no tier model when a route wins the provider, analyzer or not',
+    async () => {
+      // Loaded **without** `analyze`, and that is the whole point of the test.
+      //
+      // `E_SEMANTIC_046` makes this combination unwritable in a file that
+      // compiles, so the runtime guard is only reachable the way the code comment
+      // claims: an AST that never went through the analyzer — a document loader,
+      // a host assembling one, this test. A guard whose only test went through
+      // `pcl check` would be a guard nothing exercises, which is how
+      // `E_SEMANTIC_033` came to be true at compile time and false at hot swap.
+      const program = parseOnly(`
 persona Routed {
   intent: "probe"
   tier: fast
@@ -215,26 +221,27 @@ persona Routed {
 }
 workflow W { steps: Routed }
 `);
-    const anthropic = anthropicLike();
-    const openai = openaiLike();
-    const runtime = createRuntime({
-      providers: new Map<string, AIProvider>([
-        ['anthropic', anthropic],
-        ['openai', openai],
-      ]),
-      providerMetrics: METRICS,
-      tierModels: { fast: { model: 'claude-haiku-4-5' } },
-    });
-    runtime.setDefaultProvider(anthropic);
-    runtime.load(program);
+      const anthropic = anthropicLike();
+      const openai = openaiLike();
+      const runtime = createRuntime({
+        providers: new Map<string, AIProvider>([
+          ['anthropic', anthropic],
+          ['openai', openai],
+        ]),
+        providerMetrics: METRICS,
+        tierModels: { fast: { model: 'claude-haiku-4-5' } },
+      });
+      runtime.setDefaultProvider(anthropic);
+      runtime.load(program, hostVouched());
 
-    const result = await runtime.runWorkflow('W', 'hi', {});
+      const result = await runtime.runWorkflow('W', 'hi', {});
 
-    expect(result.ok).toBe(true);
-    // The cheaper source answered, and it was asked for no model at all.
-    expect(openai.seen).toEqual([undefined]);
-    expect(anthropic.seen).toEqual([]);
-  });
+      expect(result.ok).toBe(true);
+      // The cheaper source answered, and it was asked for no model at all.
+      expect(openai.seen).toEqual([undefined]);
+      expect(anthropic.seen).toEqual([]);
+    }
+  );
 
   it('still applies the tier model when the tier won the provider', async () => {
     // The other half of the invariant: the pairing is intact here, so dropping

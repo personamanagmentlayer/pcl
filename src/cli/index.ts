@@ -405,6 +405,16 @@ async function commandGen(
       case 'markdown':
         output = generateMarkdown(program);
         break;
+      // The loaded program, like every non-document target: one module per
+      // program — the entry and its imports (ADR-073 D5 amended).
+      case 'python': {
+        const { pythonTargetOptions } = await import('./python-target.js');
+        output = generate(program, {
+          target,
+          python: pythonTargetOptions(loaded.entry.file, options.output),
+        });
+        break;
+      }
       default:
         if (target === 'yaml') {
           await reportUnwritableMembers(loaded.declared, target);
@@ -597,12 +607,27 @@ async function main(): Promise<number> {
       initTelemetry({
         serviceName: 'pcl-cli',
         environment: process.env.NODE_ENV || 'development',
+        // Pushed over OTLP, never a Prometheus listener: nobody would scrape a
+        // command that lasts seconds, and the port would collide with a
+        // running `pcl serve http`. Opt-in, like tracing; flushed before exit.
         metrics: {
-          enabled: false, // Disabled for CLI by default
+          enabled: process.env.METRICS_ENABLED === 'true',
+          exporter: 'otlp',
+          ...(process.env.METRICS_ENDPOINT?.trim()
+            ? { endpoint: process.env.METRICS_ENDPOINT.trim() }
+            : {}),
         },
+        // Spans are pushed (OTLP/HTTP) and flushed before exit, so a command
+        // can be traced. Same variables as `pcl serve http`.
         tracing: {
-          enabled: false, // Disabled for CLI by default
+          enabled: process.env.TRACING_ENABLED === 'true',
+          ...(process.env.TRACING_ENDPOINT?.trim()
+            ? { endpoint: process.env.TRACING_ENDPOINT.trim() }
+            : {}),
         },
+        ...(process.env.TRACING_SAMPLING_RATIO?.trim()
+          ? { samplingRatio: Number(process.env.TRACING_SAMPLING_RATIO) }
+          : {}),
         logging: {
           enabled: true,
           // Validated by telemetry: an unknown level is refused, not cast.
@@ -681,15 +706,32 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
     // expansion to the command, and the second file used to go unchecked.
     let worst = 0;
     for (const file of positionals) {
+      if (!(await remoteSkillsReady(resolve(file), options))) {
+        worst = 1;
+        continue;
+      }
       worst = Math.max(worst, await commandCheck(resolve(file), options));
     }
     return worst;
   },
-  gen: ({ positionals, options }) =>
-    commandGen(resolve(positionals[0]!), options),
+  gen: async ({ positionals, options }) =>
+    (await remoteSkillsReady(resolve(positionals[0]!), options))
+      ? commandGen(resolve(positionals[0]!), options)
+      : 1,
   fmt: ({ positionals, options }) =>
     commandFmt(resolve(positionals[0]!), options),
+  stamp: async ({ positionals, options }) => {
+    const { stampCommand } = await import('./commands/stamp.js');
+    return stampCommand(resolve(positionals[0]!), {
+      persona: options.persona,
+      date: options.date,
+      quiet: options.quiet,
+    });
+  },
   run: async ({ positionals, options }) => {
+    // Before the program is loaded, and before --watch starts: no reload
+    // fetches (ADR-081 R2).
+    if (!(await remoteSkillsReady(resolve(positionals[0]!), options))) return 1;
     const { runCommand } = await import('./commands/run.js');
     return runCommand(positionals[0]!, {
       workflow: options.workflow,
@@ -725,9 +767,17 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
       audit: options.audit,
       observations: options.observations,
       ...signatureTrustFlags(options),
+      remoteSkills: remoteFlags(options),
     });
   },
   repl: async ({ positionals, options }) => {
+    const program = positionals[0] ?? options.file;
+    if (
+      program !== undefined &&
+      !(await remoteSkillsReady(resolve(program), options))
+    ) {
+      return 1;
+    }
     const { replCommand } = await import('./commands/session.js');
     return replCommand(sessionOptions(options, positionals[0] ?? options.file));
   },
@@ -735,6 +785,12 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
   // line that starts like a command is one (ADR-007 D2 names this surface
   // `pcl <command>`, and an operator types the command, not a wrapper).
   cmd: async ({ positionals, options }) => {
+    if (
+      options.file !== undefined &&
+      !(await remoteSkillsReady(resolve(options.file), options))
+    ) {
+      return 1;
+    }
     const { commandCommand } = await import('./commands/session.js');
     return commandCommand(
       positionals.join(' '),
@@ -749,6 +805,7 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
       description: options.description,
       author: options.author,
       license: options.license,
+      verbose: options.verbose,
     });
     return 0;
   },
@@ -759,6 +816,7 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
       watch: options.watch,
       verbose: options.verbose,
       target: options.target as BuildTarget | undefined,
+      remoteSkills: remoteFlags(options),
     });
     return 0;
   },
@@ -773,6 +831,7 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
       allowUnpublished: options.allowUnpublished,
       env: options.env,
       verbose: options.verbose,
+      remoteSkills: remoteFlags(options),
     });
     return 0;
   },
@@ -781,6 +840,14 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
   serve: async ({ subcommand, positionals, options }) => {
     const { serveHttpCommand, serveMcpCommand } =
       await import('./commands/serve.js');
+    // Every reference resolved before the server starts (ADR-081 R2).
+    const served = subcommand === 'http' ? options.program : positionals[0];
+    if (
+      served !== undefined &&
+      !(await remoteSkillsReady(resolve(served), options))
+    ) {
+      return 1;
+    }
     if (subcommand === 'http') {
       return serveHttpCommand({
         port: options.port,
@@ -796,6 +863,7 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
         timeout: options.timeout,
         maxConcurrent: options.maxConcurrent,
         maxConcurrentPerCaller: options.maxConcurrentPerCaller,
+        maxConcurrentProviderCalls: options.maxConcurrentProviderCalls,
         maxImageBytes: options.maxImageBytes,
         maxImages: options.maxImages,
         audit: options.audit,
@@ -883,6 +951,7 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
     });
   },
   sign: async ({ positionals, options }) => {
+    if (!(await remoteSkillsReady(resolve(positionals[0]!), options))) return 1;
     const { signCommand } = await import('./commands/sign.js');
     return signCommand(resolve(positionals[0]!), {
       keys: signingKeys(options),
@@ -1000,7 +1069,6 @@ async function registryCommand({
         tags: options.tags,
         author: options.author,
         fields: options.fields as SearchCriteria['fields'],
-        published: options.published,
         includeYanked: options.includeYanked,
         limit: options.limit,
         offset: options.offset,
@@ -1042,6 +1110,18 @@ async function registryCommand({
     case 'restore':
       await registry.restoreCommand(arg!, { backend });
       return 0;
+    case 'reindex':
+      await registry.reindexCommand({ backend });
+      return 0;
+    case 'org':
+      if (arg === 'show') {
+        await registry.orgShowCommand(positionals[1]!, { backend, format });
+      } else {
+        await registry.orgSetCommand(positionals[1]!, positionals.slice(2), {
+          backend,
+        });
+      }
+      return 0;
     case 'account':
       if (arg === 'list') {
         await registry.accountListCommand({ backend, format });
@@ -1051,6 +1131,42 @@ async function registryCommand({
           reassignTo: options.reassignTo,
           force: options.force,
         });
+      }
+      return 0;
+    case 'audit':
+      if (arg === 'list') {
+        await registry.auditListCommand({
+          backend,
+          artifact: options.artifact,
+          principal: options.principal,
+          action: options.auditAction,
+          since: options.since,
+          until: options.until,
+          limit: options.limit,
+          offset: options.offset,
+          format,
+        });
+      } else {
+        await registry.auditPurgeCommand({ backend, force: options.force });
+      }
+      return 0;
+    case 'report':
+      if (arg === 'list') {
+        await registry.reportListCommand({
+          backend,
+          artifact: options.artifact,
+          status: options.status,
+          limit: options.limit,
+          offset: options.offset,
+          format,
+        });
+      } else if (arg === 'resolve') {
+        await registry.reportResolveCommand(positionals[1]!, {
+          backend,
+          note: options.note,
+        });
+      } else {
+        await registry.reportForgetCommand({ backend });
       }
       return 0;
     case 'yank':
@@ -1101,6 +1217,8 @@ async function skillCommand({
   switch (subcommand) {
     case 'import':
     case 'export':
+    case 'convert':
+    case 'sync':
     case 'validate':
     case 'list':
     case 'info': {
@@ -1110,13 +1228,39 @@ async function skillCommand({
         format: options.format as SkillFormat | undefined,
         spec: options.spec as SkillSpec | undefined,
         verbose: options.verbose,
+        recursive: options.recursive,
+        dryRun: options.dryRun,
+        validate: options.validate,
+        strict: options.strict,
+        check: options.check,
       };
       if (subcommand === 'list') await skills.listCommand(common);
       else if (subcommand === 'import') await skills.importCommand(arg, common);
       else if (subcommand === 'export') await skills.exportCommand(arg, common);
+      else if (subcommand === 'convert')
+        await skills.convertCommand(arg, common);
+      else if (subcommand === 'sync')
+        await skills.syncCommand(arg, positionals[1]!, common);
       else if (subcommand === 'validate')
         await skills.validateCommand(arg, common);
       else await skills.infoCommand(arg, common);
+      return 0;
+    }
+    case 'report': {
+      const { skillReportCommand } =
+        await import('./commands/skills/report.js');
+      await skillReportCommand(arg, {
+        backend: options.backend,
+        reason: options.reason,
+      });
+      return 0;
+    }
+    case 'stats': {
+      const { skillStatsCommand } = await import('./commands/skills/stats.js');
+      await skillStatsCommand(arg, {
+        backend: options.backend,
+        format: rendering,
+      });
       return 0;
     }
     case 'wizard': {
@@ -1190,10 +1334,14 @@ async function skillCommand({
         await import('./commands/skills/publish.js');
       await skillPublishCommand(arg, {
         backend: options.backend,
+        package: options.package,
         public: options.public,
         tags: options.tags,
         author: options.author,
         license: options.license,
+        signer: options.signer,
+        keyEd25519: options.keyEd25519,
+        keyMlDsa: options.keyMlDsa,
       });
       return 0;
     }
@@ -1215,6 +1363,29 @@ async function skillCommand({
       return 0;
     }
   }
+}
+
+/** `--offline` and `--locked`, for the remote-skill step (ADR-081 D8). */
+function remoteFlags(options: CommandOptions): {
+  offline?: boolean;
+  locked?: boolean;
+} {
+  return {
+    ...(options.offline ? { offline: true } : {}),
+    ...(options.locked ? { locked: true } : {}),
+  };
+}
+
+/**
+ * The remote-skill step of a typed command (ADR-081 D8): once, before the
+ * program is loaded. False when it refused (the refusals are printed).
+ */
+async function remoteSkillsReady(
+  file: string,
+  options: CommandOptions
+): Promise<boolean> {
+  const { prepareRemoteSkills } = await import('./commands/remote-skills.js');
+  return prepareRemoteSkills(file, remoteFlags(options));
 }
 
 /** `--signatures`, `--trusted-signer`, `--require-hybrid`, as given. */
@@ -1278,9 +1449,35 @@ function sessionOptions(
   };
 }
 
+/**
+ * Flushes telemetry before the process ends: spans are exported in batches,
+ * and `process.exit` would drop the last one — every span of a short command.
+ */
+async function flushTelemetry(): Promise<void> {
+  if (process.env.TELEMETRY_ENABLED !== 'true') return;
+  const { isInitialized_, shutdown } =
+    await import('../observability/telemetry.js');
+  if (!isInitialized_()) return;
+  try {
+    await shutdown();
+  } catch (error) {
+    // The command's outcome stands; the lost telemetry is said, not hidden.
+    console.error(
+      color(
+        'yellow',
+        `Warning: telemetry could not be flushed: ${error instanceof Error ? error.message : String(error)}`
+      )
+    );
+  }
+}
+
 main()
-  .then((code) => process.exit(code))
-  .catch((error) => {
+  .then(async (code) => {
+    await flushTelemetry();
+    process.exit(code);
+  })
+  .catch(async (error) => {
     console.error(color('red', `Fatal error: ${error.message}`));
+    await flushTelemetry();
     process.exit(1);
   });

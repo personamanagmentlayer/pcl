@@ -22,6 +22,7 @@ import {
   literalSetSource,
   literalValuesOf,
   skillItemName,
+  typeToSource,
 } from '../ast';
 import { isAralDiscriminator, isAralSection } from '../semantic/aral-persona';
 import { assertNoRefusedForms } from '../compose/refused-forms';
@@ -175,10 +176,13 @@ export function personaToNative(
       // A persona may declare several skill or tag blocks, and the runtime
       // applies their union (ADR-010 D3). Assigning here kept the last block
       // only, so an export silently dropped every earlier one.
+      // One list carries both roles (ADR-081 D10): a description is a
+      // string, a `skills: [ … ]` reference the object { skill: "<specifier>" }
+      // — what `persona-builder.readSkills` reads back as a reference.
       case 'SkillBlock':
-        out.skills = unionInOrder(
+        out.skills = unionSkillItems(
           out.skills,
-          (member as AST.SkillBlock).items.map(skillItemName)
+          (member as AST.SkillBlock).items
         );
         break;
 
@@ -277,6 +281,14 @@ export function personaToNative(
         // re-import as a persona that answers without its corpus.
         out.retrieval = settingEntriesToPlain(
           (member as AST.PersonaRetrievalDeclaration).entries
+        );
+        break;
+
+      case 'PersonaMetaDeclaration':
+        // ADR-085, beside its reader: each value a string, as written, so an
+        // export never turns an author's date into one PCL computed.
+        out.meta = settingEntriesToPlain(
+          (member as AST.PersonaMetaDeclaration).entries
         );
         break;
 
@@ -522,6 +534,30 @@ function propertySource(prop: AST.PropertyDeclaration): string | null {
 }
 
 /** `previous` then each new name not already in it, in order; nulls skipped. */
+/** `previous` with each item of a skill block appended once, in order (ADR-081 D10). */
+function unionSkillItems(
+  previous: PlainValue | undefined,
+  items: readonly AST.SkillItem[]
+): PlainValue[] {
+  const out: PlainValue[] = Array.isArray(previous) ? [...previous] : [];
+  const keyOf = (value: PlainValue): string =>
+    typeof value === 'string'
+      ? `d\u0000${value}`
+      : `r\u0000${String((value as { skill?: unknown }).skill)}`;
+  const seen = new Set(out.map(keyOf));
+  for (const item of items) {
+    const value: PlainValue =
+      item.kind === 'SkillReference'
+        ? { skill: item.specifier }
+        : skillItemName(item);
+    const key = keyOf(value);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+  }
+  return out;
+}
+
 function unionInOrder(
   previous: PlainValue | undefined,
   names: readonly (string | null)[]
@@ -759,54 +795,6 @@ export function interfaceToNative(decl: AST.InterfaceDeclaration): PlainObject {
   if (Object.keys(properties).length > 0) out.properties = properties;
   if (verify.length > 0) out.verify = verify;
   return out;
-}
-
-/**
- * A type as PCL source, read back by the document loader with the PCL parser.
- *
- * Exhaustive over `TypeNode`, and the only one: the JSON and YAML targets, the
- * Markdown target and this writer all spell a type through it. It used to
- * exist twice, and each copy lacked kinds the other had — a workflow declaring
- * `input: { text: String }` once exported `input: Unknown`. A member with no
- * document form throws rather than writing a placeholder.
- */
-export function typeToSource(type: AST.TypeNode): string {
-  switch (type.kind) {
-    case 'TypeReference': {
-      const name = type.typeName.parts.map((part) => part.name).join('::');
-      const args = type.typeArguments ?? [];
-      return args.length === 0
-        ? name
-        : `${name}<${args.map(typeToSource).join(', ')}>`;
-    }
-    case 'UnionType':
-      return type.types.map(typeToSource).join(' | ');
-    case 'IntersectionType':
-      return type.types.map(typeToSource).join(' & ');
-    case 'ArrayType':
-      return `${typeToSource(type.elementType)}[]`;
-    case 'TupleType':
-      return `[${type.elements.map(typeToSource).join(', ')}]`;
-    case 'ParenthesizedType':
-      return `(${typeToSource(type.type)})`;
-    case 'ObjectType':
-      return `{ ${type.members.map(objectMemberToSource).join(', ')} }`;
-    case 'LiteralType':
-      return literalSetSource([type.literal.value]);
-  }
-}
-
-function objectMemberToSource(member: AST.InterfaceMember): string {
-  if (member.kind !== 'PropertySignature') {
-    throw new Error(
-      `A ${member.kind} has no document form: only properties are written for an object type`
-    );
-  }
-  const name =
-    member.name.kind === 'Identifier'
-      ? member.name.name
-      : JSON.stringify(member.name.value);
-  return `${member.readonly ? 'readonly ' : ''}${name}${member.optional ? '?' : ''}: ${typeToSource(member.type)}`;
 }
 
 /**

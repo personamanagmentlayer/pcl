@@ -10,8 +10,17 @@
  * **What it implements.** The whole `IBackend` contract: CRUD, queries
  * (filters, sorting, pagination) and versions, every value bound as a
  * parameter. Provenance (signatures, approvals) and `custom` filters are
- * refused rather than dropped. It does not search: no `search()` method
- * exists here.
+ * refused rather than dropped.
+ *
+ * **Full-text search (ADR-074 D4).** `artifacts.search_document` is a
+ * weighted `tsvector` (name A, description B, tags/skills/keywords C, source
+ * D; text configuration `simple`), recomputed in the transaction of every
+ * write of the artefact, and NULL for one that is not published and live:
+ * drafts are in no index. `search` matches every word of the query (the last
+ * as a prefix) with a `tsquery` built from bound words, ranks with
+ * `ts_rank_cd` — which reads only the document, no corpus statistics — and
+ * applies every filter before `LIMIT`. `fuzzy` adds typo tolerance on name and
+ * description through the trigram indexes of 001.
  *
  * **Transactions.** `beginTransaction()` checks one client out of the pool and
  * sends `BEGIN` on it. Until that transaction commits or rolls back, every
@@ -26,14 +35,34 @@
  *
  * **Its schema.** Applied by hand: `scripts/migrations/postgresql/
  * 001_initial_schema.sql`, then `003_object_access.sql`,
- * `005_artifact_stars.sql`, `007_accounts_and_yank.sql` and
- * `009_artifact_files.sql`, which records schema version 9 in
- * `pcl_schema_version`. `connect()` reads that version and refuses any other —
- * a database 009 never reached fails there, by name, not at its first write.
+ * `005_artifact_stars.sql`, `007_accounts_and_yank.sql`,
+ * `009_artifact_files.sql`, `011_audit_trail.sql`, `013_organizations.sql`,
+ * `015_full_text.sql`, `017_package_manifest.sql` and
+ * `019_artifact_reports.sql`, which records schema version 19 in
+ * `pcl_schema_version`. `connect()` reads that version and refuses any other
+ * — a database 019 never reached fails there, by name, not at its first
+ * write.
+ *
+ * **Abuse reports.** `artifact_reports` (019), with no foreign key to
+ * `artifacts`: a purge leaves them. A filing takes a transaction-scoped
+ * advisory lock keyed on its reporter, counts the reporter's filings in the
+ * quota window and inserts, in one transaction; the partial unique index
+ * `idx_artifact_reports_open` refuses a second open report on one artefact
+ * and version.
+ *
+ * **Audit trail (ADR-075).** `audit_log` (rebuilt by 011). An entry is always
+ * written on the pool, never on an open transaction's client: it records an
+ * attempt, which a rollback does not undo. The write and its retention sweep
+ * are one statement.
  *
  * **Files (ADR-067 D12).** An artefact's and a version's files are a JSONB
  * column each (009), bound as JSON text and validated on every write and every
  * read; NULL — every row written before 009 — reads as no files.
+ *
+ * **Manifest (ADR-077).** An artefact's and a version's dependency manifest
+ * are a JSONB column each (017), bound as JSON text and validated on every
+ * write and every read; NULL reads as none — for a version recorded before
+ * 017, an unknown one.
  *
  * **Accounts and yanks (ADR-065).** Accounts and refresh sessions are tables
  * of their own; username and email uniqueness is decided by the unique
@@ -77,7 +106,20 @@ import {
   artifactFilesUpdateProblem,
   storedArtifactFiles,
 } from '../files';
+import {
+  manifestColumn,
+  manifestStoreProblem,
+  recordedManifestColumn,
+  storedManifest,
+  storedRecordedManifest,
+} from '../manifest';
 import { provenanceRefusal } from '../provenance';
+import {
+  auditEntryFrom,
+  type AuditEntry,
+  type AuditQuery,
+  type AuditRetentionSweep,
+} from '../audit';
 import {
   loadOptionalDependency,
   OptionalDependencyError,
@@ -103,13 +145,42 @@ import type {
   Query,
   QueryFilter,
   QuerySort,
+  RegistryStateKey,
+  SearchCriteria,
+  SearchResult,
   Session,
+  StoredRegistryState,
   SessionBounds,
   StarState,
   Transaction,
   Version,
   VersionYank,
+  Organization,
+  OrgClaim,
+  ArtifactReport,
+  NewReport,
+  ReportQuery,
+  ReportQuota,
+  ReportResolution,
 } from '../interfaces';
+import {
+  alreadyResolved,
+  duplicateReport,
+  newReportProblem,
+  openReport,
+  reportFrom,
+  reportNotFound,
+  reportQueryProblem,
+  reportQuotaExceeded,
+  reportResolutionRecordProblem,
+} from '../reports';
+import { orgMembersProblem, orgNameProblem } from '../scope';
+import {
+  DEFAULT_SEARCH_FIELDS,
+  FIELD_WEIGHTS,
+  searchTerms,
+  type SearchField,
+} from '../search/lexical';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPES
@@ -173,6 +244,8 @@ interface ArtifactRow {
   viewers?: string[] | null;
   /** JSONB, parsed by the driver; null or absent for none (009). */
   files?: unknown;
+  /** JSONB, parsed by the driver; null or absent for none (017). */
+  manifest?: unknown;
 }
 
 /**
@@ -190,11 +263,13 @@ interface VersionRow {
   yanked_at?: Date | null;
   /** JSONB, parsed by the driver; null for none (009). */
   files?: unknown;
+  /** JSONB, parsed by the driver; null when recorded before 017 (unknown). */
+  manifest?: unknown;
 }
 
 /** The columns every version read selects. */
 const VERSION_COLUMNS =
-  'artifact_id, version, source, changelog, created_at, published, yanked, yank_reason, yanked_at, files';
+  'artifact_id, version, source, changelog, created_at, published, yanked, yank_reason, yanked_at, files, manifest';
 
 /** Database row representation of an Account. */
 interface AccountRow {
@@ -314,20 +389,191 @@ function failure(
 }
 
 /**
- * The schema version migration 009 records in `pcl_schema_version` (003
+ * The schema version migration 011 records in `pcl_schema_version` (003
  * recorded 3; 005 added `artifact_stars`, ADR-056, and recorded 5; 007 added
- * accounts, sessions and version yanks, ADR-065, and recorded 7; 009 adds the
- * files of artefacts and versions, ADR-067 D12), and the only one this
- * backend runs on: every statement below names its objects.
+ * accounts, sessions and version yanks, ADR-065, and recorded 7; 009 added the
+ * files of artefacts and versions, ADR-067 D12, and recorded 9; 011 rebuilds
+ * `audit_log` for the audit trail, ADR-075, and drops the unused counter
+ * functions, and recorded 11; 013 adds `organizations`, ADR-079, and recorded
+ * 13; 015 adds the full-text `search_document` and `registry_state`, ADR-074,
+ * and recorded 15; 017 adds the `manifest` of artefacts and versions,
+ * ADR-077, and recorded 17; 019 adds `artifact_reports` and records 19), and
+ * the only one this backend runs on: every statement below names its objects.
  */
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 19;
+
+/** The columns of `artifact_reports`, in the order `ReportRow` reads them. */
+const REPORT_COLUMNS =
+  'id, artifact_id, version, reporter, reason, filed_at, status, resolved_by, resolved_at, resolution';
+
+/** A row of `artifact_reports`. */
+interface ReportRow {
+  id: string;
+  artifact_id: string;
+  version: string | null;
+  reporter: string | null;
+  reason: string;
+  filed_at: Date | string;
+  status: string;
+  resolved_by: string | null;
+  resolved_at: Date | string | null;
+  resolution: string | null;
+}
+
+function rowToReport(row: ReportRow): ArtifactReport {
+  return reportFrom({
+    id: row.id,
+    artifactId: row.artifact_id,
+    version: row.version,
+    reporterPrincipalId: row.reporter,
+    reason: row.reason,
+    filedAt: row.filed_at,
+    status: row.status,
+    resolvedBy: row.resolved_by,
+    resolvedAt: row.resolved_at,
+    resolution: row.resolution,
+  });
+}
+
+/** The WHERE clause of a report query, its values bound as `$n`, never inlined. */
+function reportWhere(query: Omit<ReportQuery, 'offset' | 'limit'>): {
+  where: string;
+  params: unknown[];
+} {
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  const bind = (column: string, value: unknown): void => {
+    params.push(value);
+    clauses.push(`${column} = $${params.length}`);
+  };
+  if (query.artifactId !== undefined) bind('artifact_id', query.artifactId);
+  if (query.reporterPrincipalId !== undefined) {
+    bind('reporter', query.reporterPrincipalId);
+  }
+  if (query.status !== undefined) bind('status', query.status);
+  return {
+    where: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '',
+    params,
+  };
+}
+
+/** The columns of `organizations` (ADR-079), in the order `OrgRow` reads them. */
+const ORG_COLUMNS = 'name, members, created_at, updated_at';
+
+/** A row of `organizations`. */
+interface OrgRow {
+  name: string;
+  members: string[] | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+function rowToOrg(row: OrgRow): Organization {
+  return {
+    name: row.name,
+    members: [...(row.members ?? [])],
+    createdAt: new Date(row.created_at),
+    updatedAt: new Date(row.updated_at),
+  };
+}
 
 /** What to apply to a database at each earlier schema version. */
 const NEXT_MIGRATIONS: Readonly<Record<number, string>> = {
-  3: '005_artifact_stars.sql, then 007_accounts_and_yank.sql and 009_artifact_files.sql,',
-  5: '007_accounts_and_yank.sql, then 009_artifact_files.sql,',
-  7: '009_artifact_files.sql',
+  3: '005_artifact_stars.sql, then 007_accounts_and_yank.sql, 009_artifact_files.sql, 011_audit_trail.sql, 013_organizations.sql, 015_full_text.sql, 017_package_manifest.sql and 019_artifact_reports.sql,',
+  5: '007_accounts_and_yank.sql, then 009_artifact_files.sql, 011_audit_trail.sql, 013_organizations.sql, 015_full_text.sql, 017_package_manifest.sql and 019_artifact_reports.sql,',
+  7: '009_artifact_files.sql, then 011_audit_trail.sql, 013_organizations.sql, 015_full_text.sql, 017_package_manifest.sql and 019_artifact_reports.sql,',
+  9: '011_audit_trail.sql, then 013_organizations.sql, 015_full_text.sql, 017_package_manifest.sql and 019_artifact_reports.sql,',
+  11: '013_organizations.sql, then 015_full_text.sql, 017_package_manifest.sql and 019_artifact_reports.sql,',
+  13: '015_full_text.sql, then 017_package_manifest.sql and 019_artifact_reports.sql,',
+  15: '017_package_manifest.sql, then 019_artifact_reports.sql,',
+  17: '019_artifact_reports.sql',
 };
+
+/**
+ * The weighted `tsvector` of one artefact, over `fields`, for the row aliased
+ * `a`. Built from a closed map of fields: no input reaches this text.
+ */
+const FIELD_VECTORS: Readonly<Record<SearchField, string>> = {
+  name: "setweight(to_tsvector('simple', COALESCE(a.name, '')), 'A')",
+  description:
+    "setweight(to_tsvector('simple', COALESCE(a.description, '')), 'B')",
+  tags: "setweight(to_tsvector('simple', COALESCE((SELECT string_agg(vt.tag, ' ') FROM tags vt WHERE vt.artifact_id = a.id), '')), 'C')",
+  skills:
+    "setweight(to_tsvector('simple', COALESCE((SELECT string_agg(vs.skill, ' ') FROM skills vs WHERE vs.artifact_id = a.id), '')), 'C')",
+  keywords:
+    "setweight(to_tsvector('simple', COALESCE((SELECT string_agg(vk.keyword, ' ') FROM keywords vk WHERE vk.artifact_id = a.id), '')), 'C')",
+  source: "setweight(to_tsvector('simple', COALESCE(a.source, '')), 'D')",
+};
+
+const ALL_SEARCH_FIELDS: readonly SearchField[] = [
+  'name',
+  'description',
+  'tags',
+  'skills',
+  'keywords',
+  'source',
+];
+
+/**
+ * Recomputes the search document of artefact `$1` — NULL unless it is
+ * published and live — in whatever transaction the caller runs it in.
+ */
+const REFRESH_SEARCH_DOCUMENT = `UPDATE artifacts a SET search_document = CASE WHEN a.published AND NOT a.deleted THEN ${ALL_SEARCH_FIELDS.map((field) => FIELD_VECTORS[field]).join(' || ')} ELSE NULL END WHERE a.id = $1`;
+
+/** The weight letter each field is stored under. */
+const FIELD_WEIGHT_LETTER: Readonly<
+  Record<SearchField, 'a' | 'b' | 'c' | 'd'>
+> = {
+  name: 'a',
+  description: 'b',
+  tags: 'c',
+  skills: 'c',
+  keywords: 'c',
+  source: 'd',
+};
+
+/**
+ * `ts_rank_cd` weights, `{D, C, B, A}`, the shared field weights scaled so
+ * name is 1: source 1/10, tags/skills/keywords 2/10, description 3/10.
+ */
+const RANK_WEIGHTS = `'{${[
+  FIELD_WEIGHTS.source,
+  FIELD_WEIGHTS.tags,
+  FIELD_WEIGHTS.description,
+  FIELD_WEIGHTS.name,
+]
+  .map((weight) => weight / FIELD_WEIGHTS.name)
+  .join(',')}}'`;
+
+/** The fields `fuzzy` reaches: those with a trigram index (001). */
+const TRIGRAM_COLUMNS: Readonly<Partial<Record<SearchField, string>>> = {
+  name: 'a.name',
+  description: 'a.description',
+};
+
+const REGISTRY_STATE_KEYS: readonly RegistryStateKey[] = [
+  'search_index_stale',
+  'search_index_missing',
+];
+
+/** A row of `registry_state`, value read back as JSON text. */
+interface StateRow {
+  key: string;
+  value: string;
+  version: string | number;
+  updated_at: Date | string;
+}
+
+function rowToState(row: StateRow): StoredRegistryState {
+  return {
+    key: row.key as RegistryStateKey,
+    value: row.value,
+    version: Number(row.version),
+    updatedAt: new Date(row.updated_at),
+  };
+}
+
+const STATE_COLUMNS = 'key, value::text AS value, version, updated_at';
 
 /** Refuses files no store keeps (ADR-067 D12), before anything is written. */
 function filesRefusal(
@@ -339,6 +585,17 @@ function filesRefusal(
     : {
         ...failure('VALIDATION_ERROR', `Invalid files: ${problem}`),
         details: { field: 'files' },
+      };
+}
+
+/** Refuses a manifest no store keeps (ADR-077 D1), before anything is written. */
+function manifestRefusal(manifest: unknown): PCLError | null {
+  const problem = manifestStoreProblem(manifest);
+  return problem === null
+    ? null
+    : {
+        ...failure('VALIDATION_ERROR', `Invalid manifest: ${problem}`),
+        details: { field: 'manifest' },
       };
 }
 
@@ -713,7 +970,9 @@ export class PostgreSQLBackend implements IBackend {
         'CONNECTION_ERROR',
         'The PostgreSQL registry schema is not migrated: apply ' +
           'scripts/migrations/postgresql/001_initial_schema.sql, then ' +
-          '003_object_access.sql, 005_artifact_stars.sql, 007_accounts_and_yank.sql and 009_artifact_files.sql, to this database.',
+          '003_object_access.sql, 005_artifact_stars.sql, 007_accounts_and_yank.sql, 009_artifact_files.sql, ' +
+          '011_audit_trail.sql, 013_organizations.sql, 015_full_text.sql, 017_package_manifest.sql and ' +
+          '019_artifact_reports.sql, to this database.',
         error
       );
     }
@@ -771,7 +1030,8 @@ export class PostgreSQLBackend implements IBackend {
     const refusal =
       provenanceRefusal(artifact, 'PostgreSQL') ??
       accessRefusal(artifact.access) ??
-      filesRefusal(artifact.files);
+      filesRefusal(artifact.files) ??
+      manifestRefusal(artifact.manifest);
     if (refusal) return Err(refusal);
 
     if (!this.pool) {
@@ -791,8 +1051,9 @@ export class PostgreSQLBackend implements IBackend {
           `INSERT INTO artifacts (
           id, type, name, slug, description, version, author, author_email,
           organization, license, repository, homepage, custom, source,
-          downloads, stars, views, published, deleted, access_owner, files
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+          downloads, stars, views, published, deleted, access_owner, files,
+          manifest
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
         RETURNING *`,
           [
             id,
@@ -818,10 +1079,12 @@ export class PostgreSQLBackend implements IBackend {
             // JSON text, not the array: `pg` would send an array as a
             // PostgreSQL array literal, not as JSON.
             artifactFilesColumn(artifact.files),
+            manifestColumn(artifact.manifest),
           ]
         );
         await this.insertLabels(client, id, { tags, skills, keywords });
         await this.insertGrants(client, id, artifact.access);
+        await client.query(REFRESH_SEARCH_DOCUMENT, [id]);
         return inserted.rows[0] as ArtifactRow;
       });
 
@@ -1040,7 +1303,8 @@ export class PostgreSQLBackend implements IBackend {
     const refusal =
       provenanceRefusal(updates, 'PostgreSQL') ??
       accessRefusal(updates.access) ??
-      filesRefusal(updates.files);
+      filesRefusal(updates.files) ??
+      manifestRefusal(updates.manifest);
     if (refusal) return Err(refusal);
 
     if (!this.pool) {
@@ -1083,6 +1347,10 @@ export class PostgreSQLBackend implements IBackend {
       // Absent leaves the files, null removes them (ADR-067 D12).
       if (updates.files !== undefined) {
         set('files', artifactFilesColumn(updates.files));
+      }
+      // Absent leaves the manifest, null removes it (ADR-077 D1).
+      if (updates.manifest !== undefined) {
+        set('manifest', manifestColumn(updates.manifest));
       }
       if (updates.published !== undefined) set('published', updates.published);
       if (updates.deleted !== undefined) set('deleted', updates.deleted);
@@ -1133,6 +1401,9 @@ export class PostgreSQLBackend implements IBackend {
           );
           await this.insertGrants(client, id, updates.access);
         }
+        // Published, unpublished, restored, relabelled: the search document
+        // follows in the same transaction (ADR-074 D4).
+        await client.query(REFRESH_SEARCH_DOCUMENT, [id]);
       });
 
       return this.read(id) as Promise<Result<Artifact>>;
@@ -1167,7 +1438,7 @@ export class PostgreSQLBackend implements IBackend {
     try {
       const result = await this.run((db) =>
         db.query(
-          'UPDATE artifacts SET deleted = TRUE, updated_at = NOW() WHERE id = $1 AND deleted = FALSE',
+          'UPDATE artifacts SET deleted = TRUE, search_document = NULL, updated_at = NOW() WHERE id = $1 AND deleted = FALSE',
           [id]
         )
       );
@@ -1408,6 +1679,333 @@ export class PostgreSQLBackend implements IBackend {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
+  //                              FULL-TEXT SEARCH (ADR-074)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * The match condition and rank of a search, appended to `params`.
+   *
+   * The `tsquery` is `w1 & w2 & … & wn:*`, from words `searchTerms` already
+   * reduced to letters and digits, bound as one parameter: no query syntax of
+   * the user's reaches the server. `search_document @@ q` lets the GIN index
+   * narrow the rows; the exact condition runs on the vector of the fields
+   * asked for — the stored one filtered by weight when the fields map onto
+   * whole weights, or rebuilt from the row otherwise (tags without skills, for
+   * instance), which costs one `to_tsvector` per narrowed row.
+   */
+  private searchClause(
+    criteria: SearchCriteria,
+    params: unknown[]
+  ): Result<{ condition: string; rank: string }> {
+    const terms = searchTerms(criteria.query);
+    if (!terms.ok) return Err(terms.error);
+    const fields = criteria.fields ?? DEFAULT_SEARCH_FIELDS;
+    for (const field of fields) {
+      if (!Object.prototype.hasOwnProperty.call(FIELD_VECTORS, field)) {
+        return Err(
+          failure(
+            'VALIDATION_ERROR',
+            `Cannot search the field "${String(field)}": expected one of ${ALL_SEARCH_FIELDS.join(', ')}`
+          )
+        );
+      }
+    }
+    const bind = (value: unknown): string => {
+      params.push(value);
+      return `$${params.length}`;
+    };
+
+    const words = terms.value;
+    const tsquery = `to_tsquery('simple', ${bind(
+      words
+        .map((word, index) => (index === words.length - 1 ? `${word}:*` : word))
+        .join(' & ')
+    )})`;
+
+    const letters = new Set(fields.map((field) => FIELD_WEIGHT_LETTER[field]));
+    const wholeWeights = [...letters].every((letter) =>
+      ALL_SEARCH_FIELDS.filter(
+        (field) => FIELD_WEIGHT_LETTER[field] === letter
+      ).every((field) => fields.includes(field))
+    );
+    const vector =
+      letters.size === 4 && wholeWeights
+        ? 'a.search_document'
+        : wholeWeights
+          ? `ts_filter(a.search_document, '{${[...letters].sort().join(',')}}')`
+          : `(${fields.map((field) => FIELD_VECTORS[field]).join(' || ')})`;
+
+    const exact = `(a.search_document @@ ${tsquery} AND ${vector} @@ ${tsquery})`;
+    const textRank = `ts_rank_cd(${RANK_WEIGHTS}, ${vector}, ${tsquery})`;
+
+    if (!criteria.fuzzy) {
+      return Ok({ condition: exact, rank: textRank });
+    }
+
+    const trigram = fields
+      .map((field) => TRIGRAM_COLUMNS[field])
+      .filter((column): column is string => column !== undefined);
+    if (trigram.length === 0) {
+      return Err(
+        failure(
+          'VALIDATION_ERROR',
+          'A fuzzy search on PostgreSQL tolerates typos in name and description only: ask for one of them in fields, or search without fuzzy.'
+        )
+      );
+    }
+    const typoTolerant = words
+      .map((word) => {
+        const bound = bind(word);
+        return `(${trigram.map((column) => `${column} % ${bound}`).join(' OR ')})`;
+      })
+      .join(' AND ');
+    const phrase = bind(words.join(' '));
+    const similarity = `GREATEST(${trigram
+      .map((column) => `similarity(COALESCE(${column}, ''), ${phrase})`)
+      .join(', ')})`;
+    return Ok({
+      condition: `(${exact} OR (${typoTolerant}))`,
+      rank: `(${textRank} + ${similarity})`,
+    });
+  }
+
+  /**
+   * Published, live artefacts matching every word of `criteria.query`, ranked
+   * by `ts_rank_cd` (raw, `scoreKind: 'ts_rank_cd'`). Every filter applies in
+   * the query, before `LIMIT`; order is `sort` if given, then score, then id.
+   */
+  async search(criteria: SearchCriteria): Promise<Result<SearchResult[]>> {
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const refusal = queryRefusal(
+      {
+        filter: criteria.filter,
+        sort: criteria.sort,
+        pagination: criteria.pagination,
+      },
+      { sort: true, pagination: true }
+    );
+    if (refusal) return Err(refusal);
+
+    const where = this.whereClause(criteria.filter);
+    const params = [...where.params];
+    const clause = this.searchClause(criteria, params);
+    if (!clause.ok) return Err(clause.error);
+
+    const conditions = [
+      'a.search_document IS NOT NULL',
+      'a.deleted = FALSE',
+      clause.value.condition,
+    ];
+    const order = criteria.sort
+      ? `${SORT_COLUMNS[criteria.sort.field]} ${criteria.sort.order === 'desc' ? 'DESC' : 'ASC'}, search_score DESC, a.id ASC`
+      : 'search_score DESC, a.id ASC';
+    let sql = `${ARTIFACT_SELECT.replace('SELECT a.*,', `SELECT a.*, ${clause.value.rank} AS search_score,`)}${where.sql ? `${where.sql} AND ` : '\n        WHERE '}${conditions.join(' AND ')}
+        GROUP BY a.id
+        ORDER BY ${order}`;
+    if (criteria.pagination) {
+      params.push(criteria.pagination.limit, criteria.pagination.offset);
+      sql += ` LIMIT $${params.length - 1} OFFSET $${params.length}`;
+    }
+
+    try {
+      const result = await this.run((db) => db.query(sql, params));
+      return Ok(
+        (
+          result.rows as (ArtifactRow & { search_score: number | string })[]
+        ).map((row) => ({
+          id: row.id,
+          artifact: this.rowToArtifact(row, row.tags, row.skills, row.keywords),
+          score: Number(row.search_score),
+          scoreKind: 'ts_rank_cd' as const,
+        }))
+      );
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to search artifacts: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  /** How many artefacts `search` would match, whatever the page. */
+  async searchCount(criteria: SearchCriteria): Promise<Result<number>> {
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const refusal = queryRefusal(
+      { filter: criteria.filter },
+      { sort: false, pagination: false }
+    );
+    if (refusal) return Err(refusal);
+
+    const where = this.whereClause(criteria.filter);
+    const params = [...where.params];
+    const clause = this.searchClause(criteria, params);
+    if (!clause.ok) return Err(clause.error);
+    const conditions = [
+      'a.search_document IS NOT NULL',
+      'a.deleted = FALSE',
+      clause.value.condition,
+    ];
+
+    try {
+      const result = await this.run((db) =>
+        db.query(
+          `SELECT COUNT(*) AS n FROM artifacts a${where.sql ? `${where.sql} AND ` : '\n        WHERE '}${conditions.join(' AND ')}`,
+          params
+        )
+      );
+      const n = Number(
+        (result.rows[0] as { n: string | number } | undefined)?.n
+      );
+      if (!Number.isSafeInteger(n)) {
+        return Err(
+          failure(
+            'REGISTRY_ERROR',
+            'Failed to count search results: the server returned no usable count'
+          )
+        );
+      }
+      return Ok(n);
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to count search results: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              REGISTRY STATE (ADR-074)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async readRegistryState(
+    key: RegistryStateKey
+  ): Promise<Result<StoredRegistryState | null>> {
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    if (!REGISTRY_STATE_KEYS.includes(key)) {
+      return Err(
+        failure('VALIDATION_ERROR', `Unknown registry state "${String(key)}"`)
+      );
+    }
+    try {
+      const result = await this.run((db) =>
+        db.query(`SELECT ${STATE_COLUMNS} FROM registry_state WHERE key = $1`, [
+          key,
+        ])
+      );
+      const row = result.rows[0] as StateRow | undefined;
+      return Ok(row === undefined ? null : rowToState(row));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to read registry state: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  /**
+   * Compare-and-set, one statement each: an insert that does nothing when the
+   * key exists, an update or a delete conditioned on the version read. The
+   * row count says whether it applied; anything else is `STATE_CONFLICT`.
+   */
+  async writeRegistryState(
+    key: RegistryStateKey,
+    value: string | null,
+    expectedVersion: number | null
+  ): Promise<Result<StoredRegistryState | null>> {
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    if (!REGISTRY_STATE_KEYS.includes(key)) {
+      return Err(
+        failure('VALIDATION_ERROR', `Unknown registry state "${String(key)}"`)
+      );
+    }
+    if (value !== null) {
+      try {
+        JSON.parse(value);
+      } catch {
+        return Err(
+          failure('VALIDATION_ERROR', `Registry state "${key}" is not JSON`)
+        );
+      }
+    }
+    if (
+      expectedVersion !== null &&
+      (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1)
+    ) {
+      return Err(
+        failure(
+          'VALIDATION_ERROR',
+          `Invalid registry state version ${String(expectedVersion)}`
+        )
+      );
+    }
+    const conflict = (): Result<never> =>
+      Err(
+        failure(
+          'STATE_CONFLICT',
+          `Registry state "${key}" changed since it was read; nothing was written`
+        )
+      );
+
+    try {
+      if (value === null && expectedVersion === null) {
+        const absent = await this.run((db) =>
+          db.query('SELECT 1 FROM registry_state WHERE key = $1', [key])
+        );
+        return absent.rows.length === 0 ? Ok(null) : conflict();
+      }
+      if (value === null) {
+        const deleted = await this.run((db) =>
+          db.query(
+            'DELETE FROM registry_state WHERE key = $1 AND version = $2',
+            [key, expectedVersion]
+          )
+        );
+        return deleted.rowCount > 0 ? Ok(null) : conflict();
+      }
+      const written = await this.run((db) =>
+        expectedVersion === null
+          ? db.query(
+              `INSERT INTO registry_state (key, value, version, updated_at) VALUES ($1, $2::jsonb, 1, NOW()) ON CONFLICT (key) DO NOTHING RETURNING ${STATE_COLUMNS}`,
+              [key, value]
+            )
+          : db.query(
+              `UPDATE registry_state SET value = $2::jsonb, version = version + 1, updated_at = NOW() WHERE key = $1 AND version = $3 RETURNING ${STATE_COLUMNS}`,
+              [key, value, expectedVersion]
+            )
+      );
+      const row = written.rows[0] as StateRow | undefined;
+      return written.rowCount > 0 && row !== undefined
+        ? Ok(rowToState(row))
+        : conflict();
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to write registry state: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
   //                              VERSION OPERATIONS
   // ═══════════════════════════════════════════════════════════════════════════
 
@@ -1421,7 +2019,12 @@ export class PostgreSQLBackend implements IBackend {
   async createVersion(version: NewVersion): Promise<Result<Version>> {
     const yankProblem = newVersionYankProblem(version);
     if (yankProblem) return Err(failure('VALIDATION_ERROR', yankProblem));
-    const filesRefused = filesRefusal(version.files);
+    // A version's frozen signature is provenance this schema has no column
+    // for: refused, never dropped (ADR-012 D6, ADR-081).
+    const filesRefused =
+      provenanceRefusal(version, 'PostgreSQL') ??
+      filesRefusal(version.files) ??
+      manifestRefusal(version.manifest);
     if (filesRefused) return Err(filesRefused);
     if (!this.pool) {
       return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
@@ -1445,8 +2048,8 @@ export class PostgreSQLBackend implements IBackend {
 
       const result = await this.run((db) =>
         db.query(
-          `INSERT INTO versions (artifact_id, version, source, changelog, published, yanked, yank_reason, yanked_at, files)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          `INSERT INTO versions (artifact_id, version, source, changelog, published, yanked, yank_reason, yanked_at, files, manifest)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         RETURNING ${VERSION_COLUMNS}`,
           [
             version.artifactId,
@@ -1458,6 +2061,7 @@ export class PostgreSQLBackend implements IBackend {
             version.yanked === true ? (version.yankReason ?? null) : null,
             version.yanked === true ? version.yankedAt : null,
             artifactFilesColumn(version.files),
+            recordedManifestColumn(version.manifest),
           ]
         )
       );
@@ -1812,10 +2416,38 @@ export class PostgreSQLBackend implements IBackend {
       return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
     }
     try {
-      const result = await this.run((db) =>
-        db.query('DELETE FROM accounts WHERE id = $1', [id])
-      );
-      return Ok(result.rowCount > 0);
+      // Its stars go with it, each count recomputed, in one transaction
+      // (ADR-065). The starred artefacts are locked first, in id order — the
+      // lock `setStar` takes — so the two cannot deadlock.
+      const removed = await this.withTransaction(async (db) => {
+        await db.query(
+          'SELECT id FROM artifacts WHERE id IN (SELECT artifact_id FROM artifact_stars WHERE principal = $1) ORDER BY id FOR UPDATE',
+          [id]
+        );
+        const unstarred = await db.query(
+          'DELETE FROM artifact_stars WHERE principal = $1 RETURNING artifact_id',
+          [id]
+        );
+        const artifactIds = (unstarred.rows as { artifact_id: string }[]).map(
+          (row) => row.artifact_id
+        );
+        if (artifactIds.length > 0) {
+          await db.query(
+            'UPDATE artifacts SET stars = (SELECT COUNT(*) FROM artifact_stars s WHERE s.artifact_id = artifacts.id) WHERE id = ANY($1::uuid[])',
+            [artifactIds]
+          );
+        }
+        // The reports it filed stay, without who filed them.
+        await db.query(
+          'UPDATE artifact_reports SET reporter = NULL WHERE reporter = $1',
+          [id]
+        );
+        const deleted = await db.query('DELETE FROM accounts WHERE id = $1', [
+          id,
+        ]);
+        return deleted.rowCount;
+      });
+      return Ok(removed > 0);
     } catch (error: unknown) {
       return Err(
         failure(
@@ -1947,6 +2579,459 @@ export class PostgreSQLBackend implements IBackend {
         failure(
           'REGISTRY_ERROR',
           `Failed to delete sessions: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              ORGANISATIONS (ADR-079)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * One `INSERT … ON CONFLICT (name) DO NOTHING RETURNING`: the primary key
+   * decides which of two concurrent claims creates the organisation. Nothing
+   * returned means it existed; it is then read and answered unchanged.
+   */
+  async claimOrg(name: string, principalId: string): Promise<Result<OrgClaim>> {
+    const problem = orgNameProblem(name) ?? orgMembersProblem([principalId]);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const inserted = await this.run((db) =>
+        db.query(
+          `INSERT INTO organizations (name, members, created_at, updated_at) VALUES ($1, $2::text[], NOW(), NOW()) ON CONFLICT (name) DO NOTHING RETURNING ${ORG_COLUMNS}`,
+          [name, [principalId]]
+        )
+      );
+      const created = inserted.rows[0] as OrgRow | undefined;
+      if (created) return Ok({ org: rowToOrg(created), claimed: true });
+      const existing = await this.run((db) =>
+        db.query(`SELECT ${ORG_COLUMNS} FROM organizations WHERE name = $1`, [
+          name,
+        ])
+      );
+      const row = existing.rows[0] as OrgRow | undefined;
+      if (!row) {
+        return Err(
+          failure(
+            'REGISTRY_ERROR',
+            `Organisation "${name}" was neither created nor found`
+          )
+        );
+      }
+      return Ok({ org: rowToOrg(row), claimed: false });
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to claim an organisation: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async readOrg(name: string): Promise<Result<Organization | null>> {
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const result = await this.run((db) =>
+        db.query(`SELECT ${ORG_COLUMNS} FROM organizations WHERE name = $1`, [
+          name,
+        ])
+      );
+      const row = result.rows[0] as OrgRow | undefined;
+      return Ok(row ? rowToOrg(row) : null);
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to read an organisation: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async setOrgMembers(
+    name: string,
+    members: readonly string[]
+  ): Promise<Result<Organization>> {
+    const problem = orgMembersProblem(members);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const result = await this.run((db) =>
+        db.query(
+          `UPDATE organizations SET members = $1::text[], updated_at = NOW() WHERE name = $2 RETURNING ${ORG_COLUMNS}`,
+          [[...members], name]
+        )
+      );
+      const row = result.rows[0] as OrgRow | undefined;
+      if (!row) {
+        return Err(failure('NOT_FOUND', `Organisation "${name}" not found`));
+      }
+      return Ok(rowToOrg(row));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to set the members of an organisation: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              ABUSE REPORTS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * One transaction: an advisory lock keyed on the reporter — two filings by
+   * one reporter wait for each other, so the count cannot be read twice
+   * before either insert — then the quota count, then the insert. The partial
+   * unique index decides a duplicate open report (23505).
+   */
+  async fileReport(
+    report: NewReport,
+    quota: ReportQuota
+  ): Promise<Result<ArtifactReport>> {
+    const problem = newReportProblem(report);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    if (!isUuid(report.id)) {
+      return Err(failure('VALIDATION_ERROR', 'a report id is a UUID'));
+    }
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const filed = await this.withTransaction(async (db) => {
+        await db.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended('pcl.report:' || $1, 0))",
+          [report.reporterPrincipalId]
+        );
+        const counted = await db.query(
+          'SELECT COUNT(*) AS filed FROM artifact_reports WHERE reporter = $1 AND filed_at >= $2',
+          [report.reporterPrincipalId, quota.since]
+        );
+        const already = Number((counted.rows[0] as { filed: unknown }).filed);
+        if (already >= quota.limit) return false;
+        await db.query(
+          `INSERT INTO artifact_reports (id, artifact_id, version, reporter, reason, filed_at, status)
+           VALUES ($1, $2, $3, $4, $5, $6, 'open')`,
+          [
+            report.id,
+            report.artifactId,
+            report.version,
+            report.reporterPrincipalId,
+            report.reason,
+            report.filedAt,
+          ]
+        );
+        return true;
+      });
+      if (!filed) return Err(reportQuotaExceeded(quota.limit));
+      return Ok(openReport(report));
+    } catch (error: unknown) {
+      if (sqlState(error) === '23505') {
+        const constraint = (error as { constraint?: unknown }).constraint;
+        return Err(
+          constraint === 'artifact_reports_pkey'
+            ? failure(
+                'DUPLICATE',
+                `Report "${report.id}" already exists`,
+                error
+              )
+            : duplicateReport()
+        );
+      }
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to file a report: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async readReport(id: string): Promise<Result<ArtifactReport | null>> {
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    // A string that is not a UUID names no row.
+    if (!isUuid(id)) return Ok(null);
+    try {
+      const result = await this.run((db) =>
+        db.query(
+          `SELECT ${REPORT_COLUMNS} FROM artifact_reports WHERE id = $1`,
+          [id]
+        )
+      );
+      const row = result.rows[0] as ReportRow | undefined;
+      return Ok(row ? rowToReport(row) : null);
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to read a report: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async listReports(query: ReportQuery): Promise<Result<ArtifactReport[]>> {
+    const problem = reportQueryProblem(query);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const { where, params } = reportWhere(query);
+    params.push(query.limit, query.offset);
+    try {
+      const result = await this.run((db) =>
+        db.query(
+          `SELECT ${REPORT_COLUMNS} FROM artifact_reports ${where}
+           ORDER BY filed_at DESC, id DESC
+           LIMIT $${params.length - 1} OFFSET $${params.length}`,
+          params
+        )
+      );
+      return Ok((result.rows as ReportRow[]).map(rowToReport));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to list reports: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async countReports(
+    query: Omit<ReportQuery, 'offset' | 'limit'>
+  ): Promise<Result<number>> {
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const { where, params } = reportWhere(query);
+    try {
+      const result = await this.run((db) =>
+        db.query(
+          `SELECT COUNT(*) AS total FROM artifact_reports ${where}`,
+          params
+        )
+      );
+      return Ok(Number((result.rows[0] as { total: unknown }).total));
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to count reports: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  /**
+   * One conditional `UPDATE … RETURNING`: of two resolutions, one finds the
+   * report open. Nothing returned is told apart by reading the row.
+   */
+  async resolveReport(
+    id: string,
+    resolution: ReportResolution
+  ): Promise<Result<ArtifactReport>> {
+    const problem = reportResolutionRecordProblem(resolution);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    if (!isUuid(id)) return Err(reportNotFound(id));
+    try {
+      const updated = await this.run((db) =>
+        db.query(
+          `UPDATE artifact_reports
+              SET status = 'resolved', resolved_by = $1, resolved_at = $2, resolution = $3
+            WHERE id = $4 AND status = 'open'
+          RETURNING ${REPORT_COLUMNS}`,
+          [
+            resolution.resolvedBy,
+            resolution.resolvedAt,
+            resolution.resolution,
+            id,
+          ]
+        )
+      );
+      const row = updated.rows[0] as ReportRow | undefined;
+      if (row) return Ok(rowToReport(row));
+      const existing = await this.readReport(id);
+      if (!existing.ok) return existing;
+      return Err(
+        existing.value === null ? reportNotFound(id) : alreadyResolved(id)
+      );
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to resolve a report: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async forgetReporters(before: Date): Promise<Result<number>> {
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const result = await this.run((db) =>
+        db.query(
+          'UPDATE artifact_reports SET reporter = NULL WHERE reporter IS NOT NULL AND resolved_at < $1',
+          [before]
+        )
+      );
+      return Ok(result.rowCount ?? 0);
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to forget reporters: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              AUDIT TRAIL (ADR-075)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async appendAudit(
+    entry: AuditEntry,
+    sweep: AuditRetentionSweep
+  ): Promise<Result<void>> {
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      // The pool, never `run`: an entry stays when a transaction rolls back.
+      await this.pool.query(
+        `WITH swept AS (
+           DELETE FROM audit_log WHERE id IN
+             (SELECT id FROM audit_log WHERE at < $10 ORDER BY at LIMIT $11)
+         )
+         INSERT INTO audit_log
+           (id, at, principal, action, outcome, artifact_id, details, ip_address, user_agent)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
+        [
+          entry.id,
+          entry.at,
+          entry.principal,
+          entry.action,
+          entry.outcome,
+          entry.artifactId,
+          JSON.stringify(entry.details),
+          entry.ipAddress,
+          entry.userAgent,
+          sweep.before,
+          sweep.limit,
+        ]
+      );
+      return Ok(undefined);
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to write the audit entry: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async queryAudit(query: AuditQuery): Promise<Result<AuditEntry[]>> {
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const where: string[] = [];
+    const params: unknown[] = [];
+    const bind = (clause: string, value: unknown): void => {
+      params.push(value);
+      where.push(clause.replace('?', `$${params.length}`));
+    };
+    if (query.artifactId !== undefined)
+      bind('artifact_id = ?', query.artifactId);
+    if (query.principal !== undefined) bind('principal = ?', query.principal);
+    if (query.action !== undefined) bind('action = ?', query.action);
+    if (query.since !== undefined) bind('at >= ?', query.since);
+    if (query.until !== undefined) bind('at < ?', query.until);
+    params.push(query.limit, query.offset);
+    try {
+      const result = await this.pool.query(
+        `SELECT id, at, principal, action, outcome, artifact_id, details,
+                host(ip_address) AS ip_address, user_agent
+           FROM audit_log
+           ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
+           ORDER BY at DESC, id DESC
+           LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        params
+      );
+      return Ok(
+        (result.rows as Record<string, unknown>[]).map((row) =>
+          auditEntryFrom({
+            id: row.id,
+            at: row.at,
+            principal: row.principal,
+            action: row.action,
+            outcome: row.outcome,
+            artifactId: row.artifact_id ?? null,
+            details:
+              typeof row.details === 'string'
+                ? JSON.parse(row.details)
+                : row.details,
+            ipAddress: row.ip_address ?? null,
+            userAgent: row.user_agent ?? null,
+          })
+        )
+      );
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to read the audit trail: ${messageOf(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async purgeAudit(before: Date): Promise<Result<number>> {
+    if (!this.pool) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const result = await this.pool.query(
+        'DELETE FROM audit_log WHERE at < $1',
+        [before]
+      );
+      return Ok(result.rowCount ?? 0);
+    } catch (error: unknown) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to purge the audit trail: ${messageOf(error)}`,
           error
         )
       );
@@ -2106,6 +3191,7 @@ export class PostgreSQLBackend implements IBackend {
     keywords?: string[]
   ): Artifact {
     const files = storedArtifactFiles(row.files);
+    const manifest = storedManifest(row.manifest);
     return {
       id: row.id,
       type: row.type as ArtifactType,
@@ -2127,6 +3213,7 @@ export class PostgreSQLBackend implements IBackend {
       },
       source: row.source,
       ...(files !== undefined && { files }),
+      ...(manifest !== undefined && { manifest }),
       stats: {
         downloads: Number(row.downloads),
         stars: Number(row.stars),
@@ -2144,11 +3231,13 @@ export class PostgreSQLBackend implements IBackend {
   private rowToVersion(row: VersionRow): Version {
     const yanked = row.yanked === true;
     const files = storedArtifactFiles(row.files);
+    const manifest = storedRecordedManifest(row.manifest);
     return {
       artifactId: row.artifact_id,
       version: row.version,
       source: row.source,
       ...(files !== undefined && { files }),
+      ...(manifest !== undefined && { manifest }),
       createdAt: new Date(row.created_at),
       ...(row.changelog != null ? { changelog: row.changelog } : {}),
       published: row.published === true,

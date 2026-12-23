@@ -37,6 +37,7 @@ import {
 } from '../../compose/setting-comparisons';
 import { describeDecider, type ApprovalPolicy } from '../../compose/approval';
 import type { RetrievalSettings } from '../../compose/retrieval';
+import { describePersonaMeta } from '../../compose/persona-meta';
 import type { PersonaSessionSettings } from '../../runtime/session/binding';
 import type { CapabilityProvenance, PersonaInstance } from '../../runtime';
 import { CAPABILITY_IMPLEMENTATION_DIR, SLOT_LIMITS } from '../../types';
@@ -506,6 +507,13 @@ function explain(
           `  locked:      ${lock.reason ?? '(no reason given)'}${lock.from !== null ? ` [inherited from ${lock.from}]` : ''} — every change is refused; a different file lifts it`,
         ]
       : []),
+    // Provenance (ADR-085): each key with what PCL does with it — published
+    // or carried — so a date the author wrote never reads as one PCL keeps.
+    ...(config.meta
+      ? describePersonaMeta(config.meta).map(
+          (line, index) => `${index === 0 ? '  meta:' : ''}`.padEnd(15) + line
+        )
+      : []),
     // Named values (ADR-042 D9): applied — each constant this persona sees
     // and each property folded from one, with what it read.
     ...((config.constants ?? []).length > 0
@@ -546,6 +554,11 @@ function explain(
     ...(config.composedFrom.length > 0
       ? [`  composed of: ${config.composedFrom.join(', ')}`]
       : []),
+    // Each skill read from a SKILL.md, by the reference written (ADR-081
+    // D10): where its text came from — by identity first when the file does
+    // not say it (a remote skill's file is its cache, RA2) — and the digest
+    // that pins it.
+    ...(config.composedSources ?? []).map(composedSourceLine),
     ...(config.fragmentInstructions.length > 0
       ? [
           '  instructions from fragments:',
@@ -649,6 +662,27 @@ function explain(
  * held, and no `configure`, carried session setting or restore may break one.
  * None reaches the prompt — a precondition is not model guidance.
  */
+/**
+ * One `composed from` line of `explain` (ADR-081 D10, RA2): the identity read
+ * first when the file does not say it — `x → applied: composed from
+ * @acme/skills/x@1.2.0 (.pcl/skills/<sha256>.md, sha256 1a2b…)` — and the
+ * file alone when it does.
+ */
+function composedSourceLine(source: {
+  readonly specifier: string;
+  readonly file: string;
+  readonly digest: string | null;
+  readonly skillProvenance?: string;
+}): string {
+  const digest =
+    source.digest !== null ? `sha256 ${source.digest.slice(0, 12)}…` : null;
+  const identity = source.skillProvenance;
+  if (identity !== undefined && identity !== source.file) {
+    return `    ${source.specifier} → applied: composed from ${identity} (${[source.file, digest].filter((part) => part !== null).join(', ')})`;
+  }
+  return `    ${source.specifier} → applied: composed from ${source.file}${digest !== null ? ` (${digest})` : ''}`;
+}
+
 function comparisonLines(
   comparisons: readonly ComparisonConstraint[],
   config: object

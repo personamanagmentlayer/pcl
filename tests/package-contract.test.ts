@@ -341,6 +341,8 @@ describe('what a consumer installs', () => {
       'better-sqlite3',
       'redis',
       '@elastic/elasticsearch',
+      '@opensearch-project/opensearch',
+      'meilisearch',
     ]) {
       expect(optionalPeers.has(name), name).toBe(true);
       expect(dependencies.has(name), name).toBe(false);

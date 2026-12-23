@@ -507,6 +507,47 @@ describe('an artifact written before object authorization (no access list)', () 
   });
 });
 
+describe('search suggestions show published artifacts only', () => {
+  it('suggest no name, tag or keyword of a draft — to anyone — until it is published', async () => {
+    const response = await as('owner', 'post', '/api/v1/artifacts').send({
+      type: 'persona',
+      metadata: {
+        name: 'Zqxdraftname Persona',
+        description: 'A draft whose every field carries a unique term',
+        version: '1.0.0',
+        tags: ['zqxdrafttag'],
+        keywords: ['zqxdraftkeyword'],
+      },
+      source: 'persona Zqx { name: "zqx" }',
+      published: false,
+    });
+    expect(response.status).toBe(201);
+    const id = response.body.data.id as string;
+
+    const suggestionsFor = async (who: Who | null) =>
+      JSON.stringify(
+        (await as(who, 'get', '/api/v1/search/suggestions?q=zqx')).body
+      );
+
+    // The owner holds every role on it; suggestions still ignore drafts.
+    for (const who of [null, 'stranger', 'viewer', 'owner'] as const) {
+      const body = await suggestionsFor(who);
+      expect(body).not.toContain('zqxdraft');
+      expect(body).not.toContain('Zqxdraftname');
+    }
+
+    const published = await as('owner', 'put', `/api/v1/artifacts/${id}`).send({
+      published: true,
+    });
+    expect(published.status).toBe(200);
+
+    const after = await suggestionsFor(null);
+    expect(after).toContain('Zqxdraftname Persona');
+    expect(after).toContain('zqxdrafttag');
+    expect(after).toContain('zqxdraftkeyword');
+  });
+});
+
 describe('fail closed', () => {
   it('refuses a list when the backend returns what the filter excludes, rather than leaking it', async () => {
     const unpublished = await stored(privateId);

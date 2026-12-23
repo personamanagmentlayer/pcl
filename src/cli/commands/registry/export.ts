@@ -10,6 +10,7 @@
 
 import { resolve } from 'node:path';
 import type { IBackend } from '../../../registry/interfaces';
+import { redactedDriverMessage } from '../../config/registry';
 import { exportRegistryToFile } from '../../../registry/transfer';
 
 export interface ExportOptions {
@@ -34,7 +35,7 @@ export const exportCommand = {
       if (!connectResult.ok) {
         console.error(
           '❌ Failed to connect to registry:',
-          connectResult.error.message
+          redactedDriverMessage(connectResult.error.message)
         );
         process.exit(1);
       }

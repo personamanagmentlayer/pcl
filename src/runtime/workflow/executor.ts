@@ -44,7 +44,7 @@ import type {
   WorkflowStatus,
   WorkflowStepState,
 } from '../index';
-import { dispatchRuntimeEvent } from '../events/dispatch';
+import { dispatchRuntimeEvent, requireHandler } from '../events/dispatch';
 import { runVerifier, type VerifierRegistry } from '../gates';
 import { computeBackoffDelay } from './backoff';
 import {
@@ -70,7 +70,7 @@ import {
 } from './errors';
 import { ExpressionEvaluator } from './expression-evaluator';
 import { buildFailureReport } from './failure-report';
-import type { CheckpointJournal } from './checkpoint';
+import type { CheckpointJournal, CheckpointMemoryRecord } from './checkpoint';
 import {
   overlayRequestMetadata,
   type RequestMetadata,
@@ -191,6 +191,35 @@ export interface WorkflowExecutorOptions {
     ) => AgentDecider | null;
     readonly audit: ApprovalAudit | null;
     readonly defaultWithinMs: number | null;
+  };
+  /**
+   * The memory operations each step's personas committed (ADR-020 A1.9):
+   * taken into the step's `completed` record, and re-applied when a resume
+   * replays it. Absent: nothing is recorded or re-applied.
+   */
+  readonly memoryOps?: {
+    /**
+     * Takes a completed step's records, sealed where a persona asks it
+     * (ADR-020 A1.7) under the run and the step's occurrence key.
+     */
+    readonly take: (
+      stepId: string,
+      at: { readonly runId: string; readonly stepKey: string }
+    ) => readonly CheckpointMemoryRecord[];
+    /**
+     * Re-applies a replayed step's records; refuses — the resume fails — a
+     * record of a persona the step cannot reach. `name` is what the step
+     * ran: the persona, the team, or the target a route or an arm chose.
+     */
+    readonly replay: (
+      records: readonly CheckpointMemoryRecord[],
+      step: {
+        readonly kind: StepKind;
+        readonly name: string;
+        readonly runId: string;
+        readonly stepKey: string;
+      }
+    ) => void;
   };
 }
 
@@ -424,10 +453,13 @@ export class WorkflowExecutor {
     this.sleepFn = options.sleep ?? abortableSleep;
     this.now = options.now ?? Date.now;
     this.approvals = options.approvals;
+    this.memoryOps = options.memoryOps;
   }
 
   /** See {@link WorkflowExecutorOptions.approvals}. */
   private readonly approvals: WorkflowExecutorOptions['approvals'];
+  /** See {@link WorkflowExecutorOptions.memoryOps}. */
+  private readonly memoryOps: WorkflowExecutorOptions['memoryOps'];
 
   /**
    * Execute a workflow. Always resolves: failures are returned as `Err` with
@@ -816,7 +848,7 @@ export class WorkflowExecutor {
   }
 
   on(handler: RuntimeEventHandler): () => void {
-    this.eventHandlers.add(handler);
+    this.eventHandlers.add(requireHandler(handler, 'executor.on()'));
     return () => this.eventHandlers.delete(handler);
   }
 
@@ -2060,6 +2092,16 @@ export class WorkflowExecutor {
     if (journal !== null) {
       const recorded = journal.replay(key, kind, name, input, workflowKey);
       if (recorded !== null) {
+        // Its personas' views are put back as the step left them, or the
+        // resume fails, named (ADR-020 A1.9).
+        if (recorded.memory !== undefined) {
+          this.memoryOps?.replay(recorded.memory, {
+            kind,
+            name,
+            runId: this.state!.id,
+            stepKey: key,
+          });
+        }
         return this.replayStep(
           kind,
           name,
@@ -2144,8 +2186,14 @@ export class WorkflowExecutor {
             ? await this.raceAbort(attempt(current, stepId))
             : await this.withRetry(stepId, () => attempt(current, stepId));
         // Before the step is reported completed — and before any `onStep`
-        // hook that report triggers.
-        journal?.completed(key, kind, name, input, output);
+        // hook that report triggers. With it, what its personas committed
+        // to their own views (ADR-020 A1.9).
+        const memory =
+          this.memoryOps?.take(stepId, {
+            runId: this.state!.id,
+            stepKey: key,
+          }) ?? [];
+        journal?.completed(key, kind, name, input, output, memory);
         this.recordStep({
           id: stepId,
           index,

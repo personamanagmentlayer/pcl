@@ -1,0 +1,134 @@
+{
+  "format": "pcl.engine.v1.conformance",
+  "name": "program text with an import and no root opens no file",
+  "description": "P11: text without a root is in no project, so its import is refused before any file is read — the loader’s own E_SEMANTIC_111 refusal (probed on 2026-12-19 with no project). Nothing is loaded; a later runtime/send would find no persona.",
+  "conditions": ["P11", "T19"],
+  "exchange": [
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "engine/initialize",
+        "params": {
+          "protocol": "pcl.engine.v1",
+          "extensions": {
+            "providers": [
+              {
+                "kind": "host",
+                "key": "py",
+                "name": "python-host",
+                "capabilities": {
+                  "streaming": false,
+                  "toolCalling": true,
+                  "vision": false,
+                  "maxTokens": 1024,
+                  "maxContextWindow": 8192,
+                  "models": ["m1"],
+                  "modelNamespace": {
+                    "kind": "unconstrained",
+                    "why": "conformance test double"
+                  },
+                  "tokenEstimate": {
+                    "charsPerToken": 4
+                  }
+                }
+              }
+            ],
+            "capabilities": [],
+            "verifiers": [],
+            "resolvers": [],
+            "approvals": false,
+            "knowledgeStore": false,
+            "sharedBudget": false
+          },
+          "options": {},
+          "registries": {},
+          "bridge": {
+            "callbackTimeoutMs": {
+              "provider": 30000,
+              "capability": 30000,
+              "verifier": 120000,
+              "approval": 900000,
+              "knowledge": 5000,
+              "resolver": 5000,
+              "budget": 5000
+            },
+            "maxCallbacksInFlight": 8,
+            "maxRequestsInFlight": 8,
+            "maxReentrancyDepth": 2
+          },
+          "subscriptions": {
+            "events": "none",
+            "observations": false
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocol": "pcl.engine.v1",
+          "engine": {
+            "version": "26.2.2",
+            "node": "v26.8.1",
+            "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      },
+      "ignore": ["/result/engine"]
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "program/load",
+        "params": {
+          "source": {
+            "text": "import { Critic } from \"./lib/roles.pcl\"\npersona Analyst {\n  intent: \"Summarize incidents\"\n  provider: py\n}\n",
+            "display": "app.pcl"
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+          "ok": false,
+          "files": [
+            {
+              "file": "app.pcl",
+              "errors": [
+                {
+                  "code": "E_SEMANTIC_111",
+                  "message": "\"./lib/roles.pcl\" cannot be imported: the file naming it is in no project",
+                  "span": {
+                    "start": {
+                      "line": 1,
+                      "column": 24,
+                      "offset": 23
+                    },
+                    "end": {
+                      "line": 1,
+                      "column": 41,
+                      "offset": 40
+                    }
+                  }
+                }
+              ],
+              "warnings": []
+            }
+          ]
+        }
+      },
+      "ignore": ["/result/files/0/errors/0/message"]
+    }
+  ]
+}

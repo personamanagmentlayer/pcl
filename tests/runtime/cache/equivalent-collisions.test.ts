@@ -19,7 +19,6 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { parse } from '../../../src/parser';
 import { createRuntime, type RuntimeEvent } from '../../../src/runtime';
 import { MockProvider } from '../../../src/runtime/providers/mock';
 import type {
@@ -33,6 +32,7 @@ import {
   DEFAULT_MEMORY_SETTINGS,
   type EquivalenceSettings,
 } from '../../../src/compose/session-settings';
+import { parseAnalysed } from '../../helpers/analysed';
 
 const EVERY_FOLD: EquivalenceSettings = {
   fold: ['case', 'space', 'politeness', 'terminal', 'width'],
@@ -223,14 +223,14 @@ describe('the cache, measured', () => {
 
 describe('through a persona', () => {
   it('replays an equivalent request without a provider call, and announces how it matched', async () => {
-    const parsed = parse(
+    const parsed = parseAnalysed(
       'persona A {\n' +
         '  intent: "x"\n' +
         '  memory { dedupe: exact }\n' +
         '  cache: equivalent(ttl: 10m, fold: [case, space, politeness, terminal], ignore: ["the"])\n' +
         '}'
     );
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     expect(parsed.value.errors).toEqual([]);
     const provider = new MockProvider();
     const sent: GenerationRequest[] = [];

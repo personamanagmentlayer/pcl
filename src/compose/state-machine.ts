@@ -646,6 +646,9 @@ export function admitsEveryText(type: InputType): boolean {
         return node.name === 'String';
       case 'union':
         return node.members.some(admits);
+      // `Option<String>` admits every text, and `null` besides.
+      case 'option':
+        return admits(node.inner);
       case 'intersection':
         return node.members.every(admits);
       case 'alias':

@@ -36,9 +36,9 @@ import {
   WorkflowCancelledError,
   WorkflowConfigurationError,
 } from '../../../src/runtime/workflow/errors';
-import { parse } from '../../../src/parser';
 import { MockProvider } from '../../../src/runtime/providers/mock';
 import { parseCommand } from '../../../src/commands';
+import { parseAnalysed, itByHost, hostVouched } from '../../helpers/analysed';
 
 const MESSAGE: Message = {
   id: 'm1',
@@ -546,7 +546,7 @@ team Panel {
 `;
 
 function programOf(source: string) {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   return parsed.value.program;
@@ -592,30 +592,37 @@ describe('Runtime.load', () => {
     );
   });
 
-  it('refuses a strategy that is also a declared capability', () => {
+  itByHost('refuses a strategy that is also a declared capability', () => {
     const source = `capability Synthesize { output { x: String } }\n${FILE}`;
     const runtime = createRuntime({
       capabilities: new Map([['Synthesize', async () => ({})]]),
     });
-    expect(() => runtime.load(programOf(source))).toThrow(
+    expect(() => runtime.load(programOf(source), hostVouched())).toThrow(
       /also a declared capability/
     );
   });
 
-  it('refuses custom naming no strategy, which only an unanalysed AST can carry', () => {
-    const runtime = createRuntime({
-      capabilities: new Map([['Synthesize', async () => ({})]]),
-    });
-    expect(() =>
-      runtime.load(programOf(FILE.replace('custom(Synthesize)', 'custom')))
-    ).toThrow(/names no single strategy/);
-  });
+  itByHost(
+    'refuses custom naming no strategy, which only an unanalysed AST can carry',
+    () => {
+      const runtime = createRuntime({
+        capabilities: new Map([['Synthesize', async () => ({})]]),
+      });
+      expect(() =>
+        runtime.load(
+          programOf(FILE.replace('custom(Synthesize)', 'custom')),
+          hostVouched()
+        )
+      ).toThrow(/names no single strategy/);
+    }
+  );
 
-  it('refuses the merge configuration block it used to ignore', () => {
+  itByHost('refuses the merge configuration block it used to ignore', () => {
     // Before ADR-028 this loaded, and the team merged by primary.
     expect(() =>
       createRuntime().load(
-        programOf(FILE.replace('custom(Synthesize)', '{ mode: debate }'))
+        programOf(FILE.replace('custom(Synthesize)', '{ mode: debate }')),
+        hostVouched()
       )
     ).toThrow(/merge configuration block, which this runtime does not apply/);
   });

@@ -17,7 +17,6 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import {
   appendText,
@@ -27,6 +26,7 @@ import {
 import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
 import { analyze } from '../../src/semantic';
 import { ErrorCode } from '../../src/types';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const CAST = `persona A { intent: "a" }
 persona B { intent: "b" }
@@ -35,8 +35,8 @@ persona Next { intent: "next" }
 `;
 
 function program(source: string) {
-  const parsed = parse(`${CAST}\n${source}`);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(`${CAST}\n${source}`);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -45,14 +45,14 @@ async function run(source: string, script: Script) {
   const runtime = createRuntime();
   const provider = new ScriptedProvider({ script });
   runtime.setDefaultProvider(provider);
-  runtime.load(program(source));
+  runtime.load(program(source), hostVouched());
   const result = await runtime.runWorkflow('W', 'task');
   return { result, provider };
 }
 
 function diagnostics(source: string) {
-  const ast = parse(`${CAST}\n${source}`);
-  if (!ast.ok) throw new Error('parse() is expected to return Ok');
+  const ast = parseAnalysed(`${CAST}\n${source}`);
+  if (!ast.ok) throw new Error('parseAnalysed() is expected to return Ok');
   const result = analyze(ast.value.program);
   if (!result.ok) throw new Error('analyze() is expected to return Ok');
   return result.value.errors.map((e) => ({
@@ -216,28 +216,34 @@ describe('a merge step that cannot apply is refused at compile time', () => {
 });
 
 describe('the runtime refuses the same, for an AST that skipped analysis', () => {
-  it('refuses a team-only mode before any output is passed on', async () => {
-    const { result } = await run(
-      `workflow W { steps: (A || B) -> merge(primary) -> Next }`,
-      ANSWERS
-    );
-    expect(!result.ok && result.error).toBeInstanceOf(
-      WorkflowConfigurationError
-    );
-    expect(!result.ok && result.error.message).toContain(
-      'a workflow step applies consensus, append, compare, vote, random'
-    );
-  });
+  itByHost(
+    'refuses a team-only mode before any output is passed on',
+    async () => {
+      const { result } = await run(
+        `workflow W { steps: (A || B) -> merge(primary) -> Next }`,
+        ANSWERS
+      );
+      expect(!result.ok && result.error).toBeInstanceOf(
+        WorkflowConfigurationError
+      );
+      expect(!result.ok && result.error.message).toContain(
+        'a workflow step applies consensus, append, compare, vote, random'
+      );
+    }
+  );
 
-  it('refuses a merge with nothing to merge instead of passing its input through', async () => {
-    const { result } = await run(
-      `workflow W { steps: A -> merge(consensus) }`,
-      {
-        A: [{ content: 'yes' }],
-      }
-    );
-    expect(!result.ok && result.error.message).toContain(
-      'has nothing to merge'
-    );
-  });
+  itByHost(
+    'refuses a merge with nothing to merge instead of passing its input through',
+    async () => {
+      const { result } = await run(
+        `workflow W { steps: A -> merge(consensus) }`,
+        {
+          A: [{ content: 'yes' }],
+        }
+      );
+      expect(!result.ok && result.error.message).toContain(
+        'has nothing to merge'
+      );
+    }
+  );
 });

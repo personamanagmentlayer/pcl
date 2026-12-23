@@ -150,7 +150,7 @@ describe('Enum.Member is the member’s literal', () => {
     expect(findings(source)).toEqual([
       {
         code: ErrorCode.TYPE_NOT_ASSIGNABLE,
-        message: `'c' is declared "Email" | "text", and its value is "Zed"`,
+        message: `'c' is declared Channel, and its value is "Zed"`,
         at: 'Other.Zed',
       },
     ]);
@@ -194,7 +194,7 @@ describe('Enum.Member in a runtime condition', () => {
     expect(findings(source)).toEqual([
       {
         code: ErrorCode.TYPE_NOT_ASSIGNABLE,
-        message: `"Zed" is not assignable to "Email" | "text": the comparison never holds`,
+        message: `"Zed" is not assignable to Channel: the comparison never holds`,
         at: 'Other.Zed',
       },
     ]);

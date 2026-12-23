@@ -7,7 +7,7 @@
 import { createAuditLog, type AuditLog } from '../../../src/audit';
 import { ROLE_EXECUTOR } from '../../../src/http/services/auth.service.js';
 import type { ExecuteRouteConfig } from '../../../src/http/routes/execute.js';
-import { parse } from '../../../src/parser';
+import { parseAnalysed } from '../../helpers/analysed';
 import { VerifierRegistry } from '../../../src/runtime/gates';
 import type {
   GenerationRequest,
@@ -48,7 +48,9 @@ workflow Flow {
 `;
 
 export function program(source = EXECUTE_PROGRAM) {
-  const parsed = parse(source);
+  // Parsed and analysed: the route loads only a program analyze() accepted
+  // (ADR-080 D4); one the analysis refuses is returned unmarked.
+  const parsed = parseAnalysed(source);
   if (!parsed.ok || parsed.value.errors.length > 0) {
     throw new Error(
       `the execute fixture does not parse: ${JSON.stringify(parsed.ok ? parsed.value.errors : parsed.error)}`

@@ -480,9 +480,12 @@ describe('pcl serve http', () => {
       );
 
       expect(code).toBe(SERVE_EXIT.FAILED);
+      // ADR-081 R7.1: the cause is named by its backend, never by what the
+      // driver said.
       expect(lines.join('\n')).toContain(
-        'the default registry backend could not be opened: The registry backend did not connect: database is locked'
+        'the default registry backend could not be opened: The registry backend (default) is unreachable: it did not connect'
       );
+      expect(lines.join('\n')).not.toContain('database is locked');
     });
   });
 

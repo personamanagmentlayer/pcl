@@ -18,7 +18,6 @@ import {
   generatePrompt,
 } from '../../src/codegen';
 import * as AST from '../../src/ast';
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import {
   createRuntime,
@@ -30,6 +29,7 @@ import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { resolveEffectivePersona } from '../../src/compose/persona-inheritance';
 import { lookupsFromProgram } from '../../src/compose/capability-desugar';
 import type { CapabilityHandler } from '../../src/runtime/capabilities';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = `
 capability ReadFile {
@@ -65,7 +65,7 @@ persona Worker extends Base {
 `;
 
 function program(): AST.Program {
-  const parsed = parse(SOURCE);
+  const parsed = parseAnalysed(SOURCE);
   if (!parsed.ok) throw new Error('unreachable');
   expect(parsed.value.errors).toEqual([]);
   const analysis = analyze(parsed.value.program);

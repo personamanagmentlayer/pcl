@@ -18,7 +18,6 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   DirectoryCheckpointStore,
@@ -35,6 +34,7 @@ import type {
 import type { ImageInput } from '../../src/runtime/providers/images';
 import { MockProvider } from '../../src/runtime/providers/mock';
 import { jpeg, png } from './providers/image-fixtures';
+import { parseAnalysed } from '../helpers/analysed';
 
 /** A provider that declares vision (or not) and records every request. */
 function provider(
@@ -77,8 +77,8 @@ function load(
   defaultProvider: AIProvider,
   config: Parameters<typeof createRuntime>[0] = {}
 ) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   const runtime = createRuntime(config);
   runtime.setDefaultProvider(defaultProvider);
@@ -151,7 +151,7 @@ persona Doctor { intent: "diagnose" }
 persona Desk { intent: "answer" }
 persona Spare { intent: "fallback" }
 router Front {
-  rules: [ { topic: "x", route: Desk } ]
+  rules: [ { topic: "x", route: Desk }, { topic: "spare", route: Spare } ]
   fallback: Desk
 }
 workflow Inner {

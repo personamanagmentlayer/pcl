@@ -124,6 +124,10 @@ describe('loadOptionalDependency', () => {
     ],
     ['the wording alone', new Error("Cannot find package 'pg'")],
     [
+      "Vite's resolution",
+      new Error('Could not resolve "pg" imported by "@pcl/sdk".'),
+    ],
+    [
       'a wrapped resolution error',
       new Error('loader failed', {
         cause: coded("Cannot find package 'pg'", 'ERR_MODULE_NOT_FOUND'),
@@ -147,6 +151,10 @@ describe('loadOptionalDependency', () => {
         "Cannot find package 'bindings' imported from /node_modules/better-sqlite3/lib/database.js",
         'ERR_MODULE_NOT_FOUND'
       ),
+    ],
+    [
+      'a package the driver lacks, under Vite',
+      new Error('Could not resolve "bindings" imported by "better-sqlite3".'),
     ],
     [
       'a native binding that fails',

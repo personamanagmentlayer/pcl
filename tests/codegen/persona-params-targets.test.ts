@@ -213,8 +213,9 @@ describe('the JSON and YAML targets write the parameters as declared', () => {
       rigor: { type: 'Rigor' },
       region: { type: 'Region', default: 'Region.Eu' },
     });
+    // The bound argument's type is the enum's member names (F-U4).
     expect(document.capabilities.search!.input.region).toBe(
-      '"eu" | "us" = region'
+      '"Eu" | "Us" = region'
     );
   });
 
@@ -223,6 +224,6 @@ describe('the JSON and YAML targets write the parameters as declared', () => {
     expect(text).toContain(
       '    params:\n      language:\n        type: Language\n        default: Language.TypeScript'
     );
-    expect(text).toContain(`region: '"eu" | "us" = region'`);
+    expect(text).toContain(`region: '"Eu" | "Us" = region'`);
   });
 });

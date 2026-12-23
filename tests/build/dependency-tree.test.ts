@@ -55,7 +55,7 @@ function tree(root: DependencyNode): DependencyTree {
     }
   };
   walk(root);
-  return { root, flattened };
+  return { root, flattened, unknownManifests: [], manifestsUnread: false };
 }
 
 describe('checkDependencyConflicts', () => {
@@ -303,5 +303,126 @@ describe('resolveDependencies', () => {
 
     expect(tree.root.devDependencies.size).toBe(0);
     expect(tree.root.dependencies.size).toBe(1);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                     TRANSITIVE RESOLUTION (ADR-077 D5)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/** A version source whose versions declare manifests, keyed `name@version`. */
+function manifested(
+  published: Readonly<Record<string, readonly string[]>>,
+  manifests: Readonly<
+    Record<
+      string,
+      {
+        dependencies?: Record<string, string>;
+        peerDependencies?: Record<string, string>;
+      } | null
+    >
+  >
+) {
+  return {
+    versions: (name: string) => Promise.resolve(published[name] ?? []),
+    manifestOf: (name: string, version: string) =>
+      Promise.resolve(
+        `${name}@${version}` in manifests
+          ? manifests[`${name}@${version}`]!
+          : {}
+      ),
+  };
+}
+
+describe('resolveDependencies across published manifests', () => {
+  it('resolves what a dependency needs, and installs it once', async () => {
+    const tree = await resolveDependencies(pkg({ a: '^1.0.0', b: '^1.0.0' }), {
+      source: manifested(
+        { a: ['1.0.0'], b: ['1.0.0'], shared: ['1.2.0', '1.5.0'] },
+        {
+          'a@1.0.0': { dependencies: { shared: '^1.0.0' } },
+          'b@1.0.0': { dependencies: { shared: '>=1.2.0' } },
+        }
+      ),
+    });
+
+    expect([...tree.flattened.keys()].sort()).toEqual(['a', 'b', 'shared']);
+    // b's range accepts the version a's already chose: no second resolution.
+    expect(tree.flattened.get('shared')?.version).toBe('1.5.0');
+    expect(tree.unknownManifests).toEqual([]);
+  });
+
+  it('refuses a cycle even when the ranges differ', async () => {
+    await expect(
+      resolveDependencies(pkg({ a: '^1.0.0' }), {
+        source: manifested(
+          { a: ['1.0.0'], b: ['1.0.0'] },
+          {
+            'a@1.0.0': { dependencies: { b: '^1.0.0' } },
+            'b@1.0.0': { dependencies: { a: '~1.0.0' } },
+          }
+        ),
+      })
+    ).rejects.toThrow('Circular dependency: a -> b -> a');
+  });
+
+  it('refuses a dependency that leads back to the project itself', async () => {
+    await expect(
+      resolveDependencies(pkg({ a: '^1.0.0' }), {
+        source: manifested(
+          { a: ['1.0.0'], root: ['1.0.0'] },
+          { 'a@1.0.0': { dependencies: { Root: '^1.0.0' } } }
+        ),
+      })
+    ).rejects.toThrow('Circular dependency: root -> a -> Root');
+  });
+
+  it('refuses two requirements of one name no version satisfies', async () => {
+    await expect(
+      resolveDependencies(pkg({ a: '^1.0.0', b: '^1.0.0' }), {
+        source: manifested(
+          { a: ['1.0.0'], b: ['1.0.0'], shared: ['1.0.0', '2.0.0'] },
+          {
+            'a@1.0.0': { dependencies: { shared: '^1.0.0' } },
+            'b@1.0.0': { dependencies: { shared: '^2.0.0' } },
+          }
+        ),
+      })
+    ).rejects.toThrow(
+      '"shared" is required at ^2.0.0 by b, but a already needs shared@1.0.0'
+    );
+  });
+
+  it('refuses a peer the project does not install, and one it installs out of range', async () => {
+    const published = { plugin: ['1.0.0'], host: ['1.0.0', '2.0.0'] };
+    const manifests = {
+      'plugin@1.0.0': { peerDependencies: { host: '^2.0.0' } },
+    };
+    await expect(
+      resolveDependencies(pkg({ plugin: '1.0.0' }), {
+        source: manifested(published, manifests),
+      })
+    ).rejects.toThrow(
+      'plugin needs the peer host@^2.0.0, which nothing in this project installs'
+    );
+    await expect(
+      resolveDependencies(pkg({ host: '1.0.0', plugin: '1.0.0' }), {
+        source: manifested(published, manifests),
+      })
+    ).rejects.toThrow(
+      'plugin needs the peer host@^2.0.0, and this project installs host@1.0.0'
+    );
+    const satisfied = await resolveDependencies(
+      pkg({ host: '^2.0.0', plugin: '1.0.0' }),
+      { source: manifested(published, manifests) }
+    );
+    expect(satisfied.flattened.get('host')?.version).toBe('2.0.0');
+  });
+
+  it('lists a version whose manifest is unknown instead of treating it as empty', async () => {
+    const tree = await resolveDependencies(pkg({ old: '1.0.0' }), {
+      source: manifested({ old: ['1.0.0'] }, { 'old@1.0.0': null }),
+    });
+    expect(tree.unknownManifests).toEqual(['old@1.0.0']);
   });
 });

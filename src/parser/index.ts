@@ -39,6 +39,7 @@ import {
   PCLError as createError,
   RISK_SPELLINGS,
   SLOT_LIMITS,
+  isSkillName,
 } from '../types';
 import {
   constFormRefusal,
@@ -50,6 +51,7 @@ import {
   qualifiedModuleRefusal,
   skillReferenceRefusal,
   skillReferenceTextRefusal,
+  skillBareNameRefusal,
   type RefusedForm,
 } from '../compose/refused-forms';
 import {
@@ -61,6 +63,36 @@ import {
  * What is left of a compound token once its leading `>` has closed a type
  * argument list (see `expectClosingAngle`).
  */
+/**
+ * The pieces a bare `skills: [ … ]` item may be spelled with (ADR-081 D1):
+ * identifiers, keywords, integers and hyphens — and `true`/`null`, which the
+ * lexer types apart, so `null-safety` reads as the name it is. The source
+ * text they cover is what is judged, never the concatenated token values.
+ */
+const NAME_PIECES: ReadonlySet<TokenType> = new Set([
+  TokenType.IDENTIFIER,
+  TokenType.KEYWORD,
+  TokenType.NUMBER_INT,
+  TokenType.MINUS,
+  TokenType.BOOLEAN,
+  TokenType.NULL,
+]);
+
+/**
+ * What a bare item is read up to, to refuse it whole with its own
+ * correction — a capitalised name, a doubled hyphen, a decimal — rather than
+ * stop at its first odd token with an "unexpected token".
+ */
+const BARE_SKILL_PIECES: ReadonlySet<TokenType> = new Set([
+  ...NAME_PIECES,
+  TokenType.PERSONA_ID,
+  TokenType.MINUS_MINUS,
+  TokenType.NUMBER_FLOAT,
+  TokenType.NUMBER_HEX,
+  TokenType.NUMBER_BINARY,
+  TokenType.NUMBER_OCTAL,
+]);
+
 const ANGLE_REMAINDER: ReadonlyMap<TokenType, TokenType> = new Map([
   [TokenType.GT_GT, TokenType.GT],
   [TokenType.GT_GT_GT, TokenType.GT_GT],
@@ -314,6 +346,57 @@ const CONTEXTUAL_DECLARATION_WORDS: ReadonlySet<string> = new Set([
   'state_machine',
 ]);
 
+/**
+ * Marks a statement read past an error (ADR-076 C1). The node is the
+ * parser's own, built a moment ago and not yet shared; `export` carries the
+ * mark onto what it wraps, so a declaration taken out of its wrapper keeps it.
+ */
+function markRecovered(statement: AST.Statement): void {
+  (statement as { recovered?: true }).recovered = true;
+  if (statement.kind === 'ExportDeclaration' && statement.declaration) {
+    markRecovered(statement.declaration);
+  }
+}
+
+const NUMBER_TOKENS: ReadonlySet<TokenType> = new Set([
+  TokenType.NUMBER_INT,
+  TokenType.NUMBER_FLOAT,
+  TokenType.NUMBER_HEX,
+  TokenType.NUMBER_BINARY,
+  TokenType.NUMBER_OCTAL,
+]);
+
+/**
+ * What a skipped router value is, from its tokens alone — never from its
+ * text (ADR-076 C4): one number (signed or not), one boolean, `null`, one
+ * bracketed mapping or list, or an expression.
+ */
+function routerValueNature(tokens: readonly Token[]): AST.RouterValueNature {
+  const [first, second] = tokens;
+  if (first === undefined) return 'expression';
+  if (tokens.length === 1) {
+    if (NUMBER_TOKENS.has(first.type)) return 'number';
+    if (first.type === TokenType.BOOLEAN) return 'boolean';
+    if (first.type === TokenType.NULL) return 'null';
+    return 'expression';
+  }
+  if (
+    tokens.length === 2 &&
+    first.type === TokenType.MINUS &&
+    NUMBER_TOKENS.has(second!.type)
+  ) {
+    return 'number';
+  }
+  const open: TokenType[] = [];
+  for (const [index, token] of tokens.entries()) {
+    nestingAfter(token.type, open);
+    if (open.length === 0 && index < tokens.length - 1) return 'expression';
+  }
+  if (first.type === TokenType.LBRACE) return 'mapping';
+  if (first.type === TokenType.LBRACKET) return 'list';
+  return 'expression';
+}
+
 /** Where a declaration whose `{` is never closed must stop being read. */
 interface DeclarationStop {
   readonly index: number;
@@ -459,6 +542,11 @@ export class Parser {
       throw thrown;
     }
 
+    // An error the recovery dropped together with its statement — a persona
+    // with `with`, `context X { }`, tokens at the head of the file — left
+    // no declaration to mark: the program itself is marked, so that no
+    // error of the parse can be loaded past (ADR-076 C1, closure). A
+    // warning marks nothing. The key is absent on a clean parse.
     const program: AST.Program = {
       kind: 'Program',
       statements,
@@ -467,6 +555,7 @@ export class Parser {
         statements.length > 0
           ? this.makeSpan(statements[0].span.start, this.previous().span.end)
           : this.makeSpan(this.position(), this.position()),
+      ...(this.errors.length > 0 && { recovered: true as const }),
     };
 
     return Ok({
@@ -525,7 +614,24 @@ export class Parser {
     };
   }
 
+  /**
+   * One statement, marked `recovered` when an error was reported while it
+   * was read (ADR-076 C1). Recovery inside a block keeps the declaration and
+   * drops the item that failed — a router rule kept its `route:` and lost
+   * its predicate, and matched every request. The mark is what tells every
+   * consumer past the parser that this is not the declaration the file
+   * wrote: `Runtime.load` and the targets refuse it (`assertNoRefusedForms`).
+   */
   private parseStatement(): AST.Statement | null {
+    const errorsBefore = this.errors.length;
+    const statement = this.parseStatementForm();
+    if (statement !== null && this.errors.length > errorsBefore) {
+      markRecovered(statement);
+    }
+    return statement;
+  }
+
+  private parseStatementForm(): AST.Statement | null {
     // Skip empty statements
     while (this.match(TokenType.SEMICOLON)) {
       // Empty statement
@@ -550,9 +656,22 @@ export class Parser {
       return this.parseCommandStatement();
     }
 
-    // `retrieval { }` at the top of a file or in a module (ADR-066 D6).
-    if (this.misplacedRetrieval(decorators, modifiers) !== null) {
-      return null;
+    // `retrieval { }` or `meta { }` at the top of a file or in a module
+    // (ADR-066 D6, ADR-085).
+    if (this.misplacedPersonaBlock()) return null;
+
+    // `context Session { … }`: a collision, not a gap. `context` is a
+    // persona setting with a closed vocabulary, and a declaration of it
+    // would declare state, which the boundary refuses (ADR-025, ADR-076 D5).
+    if (
+      this.peek().value === 'context' &&
+      (this.check(TokenType.KEYWORD) || this.check(TokenType.IDENTIFIER))
+    ) {
+      this.refuseWithFix(
+        '`context` is a persona setting, not a declaration',
+        'Write `context: standard` in the persona; what a persona sees of a session is `memory { }`, what it shares `share { }`',
+        this.peek().span
+      );
     }
 
     // `capability Search { … }` is contextual: the word is not reserved, so a
@@ -1335,6 +1454,20 @@ export class Parser {
       this.expect(TokenType.RPAREN, 'Expected ")" after the required skills');
     }
 
+    // `with B` — a mixin: multiple inheritance of values (who wins when two
+    // set `tone`?), which `requires` and `implements` avoid by design
+    // (ADR-010, ADR-076 D6). Refused wherever the header writes it.
+    if (
+      this.peek().value === 'with' &&
+      (this.check(TokenType.KEYWORD) || this.check(TokenType.IDENTIFIER))
+    ) {
+      this.refuseWithFix(
+        'PCL has no mixins',
+        'Compose skill fragments with `requires(A, B)`, check a shape with `implements I`; `extends` takes one parent (ADR-010)',
+        this.peek().span
+      );
+    }
+
     // Body. The name is kept while it is read, for a nested persona's refusal.
     const outer = this.enclosingPersona;
     this.enclosingPersona = id.name;
@@ -1561,6 +1694,11 @@ export class Parser {
     if (this.checkContextual('retrieval', TokenType.LBRACE)) {
       return this.parseSettingsBlock('retrieval');
     }
+    // `meta { }` (ADR-085): contextual — the brace decides, so a property
+    // named `meta` still parses (and is refused with this form as its fix).
+    if (this.checkContextual('meta', TokenType.LBRACE)) {
+      return this.parseSettingsBlock('meta');
+    }
     // `calibration: table(…)` and `on_low_confidence: escalate(…)`
     // (ADR-067 D10, D11): contextual — the call after the colon decides, so
     // a property of either name still parses (and is refused as one).
@@ -1656,39 +1794,41 @@ export class Parser {
   }
 
   /**
-   * `retrieval { }` belongs to a persona (ADR-066 D6); a persona body reads
-   * it before any property, so meeting it here means another body. Refused
-   * where it is written (E_SEMANTIC_190), its block skipped so the rest of
-   * the body reads; null when the next tokens are not that block.
+   * `retrieval { }` (ADR-066 D6) and `meta { }` (ADR-085) belong to a
+   * persona; a persona body reads them before any property, so meeting one
+   * here means another body. Refused where it is written (E_SEMANTIC_190,
+   * E_SEMANTIC_231), its block skipped so the rest of the body reads; true
+   * when it refused one. Nothing is left in the tree: a placeholder property
+   * reached the analyzer as a second refusal ("declares __error__").
    */
-  private misplacedRetrieval(
-    decorators: AST.Decorator[],
-    modifiers: AST.Modifier[]
-  ): AST.PropertyDeclaration | null {
-    if (!this.checkContextual('retrieval', TokenType.LBRACE)) return null;
+  private misplacedPersonaBlock(): boolean {
+    const which = this.checkContextual('retrieval', TokenType.LBRACE)
+      ? 'retrieval'
+      : this.checkContextual('meta', TokenType.LBRACE)
+        ? 'meta'
+        : null;
+    if (which === null) return false;
     const word = this.advance();
     this.advance(); // `{`
     this.skipBalancedBlock();
     this.consumeOptionalSemicolon();
     const span = this.makeSpan(word.span.start, this.previous().span.end);
     this.errors.push(
-      createError(
-        ErrorCode.SEMANTIC_RETRIEVAL_INVALID,
-        'retrieval { } is declared outside a persona\n\n' +
-          'Suggestion: Declare it in the persona that answers: persona P { retrieval { source: searchDocs } } — a team, a workflow or a skill sends nothing itself',
-        { span }
-      )
+      which === 'retrieval'
+        ? createError(
+            ErrorCode.SEMANTIC_RETRIEVAL_INVALID,
+            'retrieval { } is declared outside a persona\n\n' +
+              'Suggestion: Declare it in the persona that answers: persona P { retrieval { source: searchDocs } } — a team, a workflow or a skill sends nothing itself',
+            { span }
+          )
+        : createError(
+            ErrorCode.SEMANTIC_METADATA_INVALID,
+            'meta { } is declared outside a persona\n\n' +
+              'Suggestion: Declare it in the persona it describes: persona P { meta { author: "…" } } — a workflow states its registry metadata as properties (author: "…", license: "…"), and a team or a skill carries none of its own',
+            { span }
+          )
     );
-    return {
-      kind: 'PropertyDeclaration',
-      decorators,
-      modifiers,
-      name: { kind: 'Identifier', name: '__error__', span: word.span },
-      type: null,
-      initializer: null,
-      optional: false,
-      span,
-    };
+    return true;
   }
 
   /**
@@ -1705,8 +1845,6 @@ export class Parser {
     modifiers: AST.Modifier[],
     valueBody = false
   ): AST.PropertyDeclaration {
-    const misplaced = this.misplacedRetrieval(decorators, modifiers);
-    if (misplaced !== null) return misplaced;
     const property = this.parsePropertyDeclaration(
       decorators,
       modifiers,
@@ -2089,13 +2227,19 @@ export class Parser {
   }
 
   /**
-   * `skills: ["a", "b"]`, `constraints: [...]`, `tags: [...]` — the same node as
-   * the brace form, so the runtime applies them identically. Without this the
-   * list spelling would parse as an unread property and silently do nothing.
+   * `constraints: [...]` and `tags: [...]` — the same node as the brace form,
+   * so the runtime applies them identically. Without this the list spelling
+   * would parse as an unread property and silently do nothing.
+   *
+   * `skills: [ … ]` is **not** the brace form written inline (ADR-081 D1,
+   * D2): the brackets list references — bare skill names and quoted
+   * references — and produce only `SkillReference` items, which the loader
+   * resolves; `skills { … }` describes, and produces only prose.
    */
   private parseInlineBlock(
     keyword: string
   ): AST.SkillBlock | AST.ConstraintBlock | AST.TagBlock {
+    if (keyword === 'skills') return this.parseSkillReferenceList();
     const start = this.peek().span.start;
     this.advance(); // keyword
     this.expect(TokenType.COLON, 'Expected ":"');
@@ -2117,17 +2261,6 @@ export class Parser {
 
     const span = this.makeSpan(start, this.previous().span.end);
 
-    if (keyword === 'skills') {
-      return {
-        kind: 'SkillBlock',
-        items: values.map((v) => ({
-          kind: 'StringSkill' as const,
-          value: v.value,
-          span: v.span,
-        })),
-        span,
-      };
-    }
     if (keyword === 'constraints') {
       return {
         kind: 'ConstraintBlock',
@@ -2148,6 +2281,89 @@ export class Parser {
       })),
       span,
     };
+  }
+
+  /**
+   * `skills: [ python-basics, "stdlib/languages/python-expert", … ]`
+   * (ADR-081 D1): every item a `SkillReference`. A quoted item keeps its text
+   * as written, judged by the analyzer against the reference forms (a
+   * description is refused there, `E_SEMANTIC_222`, with its span intact for
+   * the editor's quick fix). A bare item is the longest run of **contiguous**
+   * name pieces — identifiers, keywords, integers, hyphens — whose source text
+   * must be a skill name; anything else written bare is refused here
+   * (`E_SEMANTIC_128`), with the correction its shape calls for, and dropped.
+   * No lexer change and no reserved word: `skills` `:` `[` decides.
+   */
+  private parseSkillReferenceList(): AST.SkillBlock {
+    const start = this.peek().span.start;
+    this.advance(); // skills
+    this.expect(TokenType.COLON, 'Expected ":"');
+    this.expect(TokenType.LBRACKET, 'Expected "["');
+
+    const items: AST.SkillReference[] = [];
+    while (!this.check(TokenType.RBRACKET) && !this.isAtEnd()) {
+      if (this.check(TokenType.STRING)) {
+        const token = this.advance();
+        items.push({
+          kind: 'SkillReference',
+          specifier: token.value,
+          quoted: true,
+          span: token.span,
+        });
+      } else if (BARE_SKILL_PIECES.has(this.peek().type)) {
+        const item = this.parseBareSkillReference();
+        if (item !== null) items.push(item);
+      } else {
+        this.error(
+          `Expected a skill reference in skills: [ … ], found "${this.peek().value}": write a skill name (python-basics) or a quoted reference ("stdlib/languages/python-expert", "./skills/review/SKILL.md"); a description is written skills { "…" }`
+        );
+      }
+      if (!this.match(TokenType.COMMA)) break;
+    }
+    this.expect(TokenType.RBRACKET, 'Expected "]" to close skills: [ … ]');
+    this.consumeOptionalSemicolon();
+    return {
+      kind: 'SkillBlock',
+      items,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /**
+   * One bare item of `skills: [ … ]`: the tokens up to the next `,` or `]`,
+   * read as the source text they cover. A skill name when its pieces are
+   * contiguous and the text is one (`SKILL_NAME`, 64 characters at most);
+   * refused otherwise (`E_SEMANTIC_128`), and null.
+   */
+  private parseBareSkillReference(): AST.SkillReference | null {
+    const first = this.peek();
+    let last = first;
+    let contiguous = true;
+    let pieces = true;
+    while (
+      !this.check(TokenType.COMMA) &&
+      !this.check(TokenType.RBRACKET) &&
+      !this.check(TokenType.STRING) &&
+      !this.isAtEnd() &&
+      BARE_SKILL_PIECES.has(this.peek().type)
+    ) {
+      const token = this.advance();
+      if (token !== first && token.span.start.offset !== last.span.end.offset) {
+        contiguous = false;
+      }
+      if (!NAME_PIECES.has(token.type)) pieces = false;
+      last = token;
+    }
+    const span = this.makeSpan(first.span.start, last.span.end);
+    const text = this.input.slice(
+      first.span.start.offset,
+      last.span.end.offset
+    );
+    if (contiguous && pieces && isSkillName(text)) {
+      return { kind: 'SkillReference', specifier: text, quoted: false, span };
+    }
+    this.refuse(skillBareNameRefusal(text, !contiguous, span));
+    return null;
   }
 
   private parseTagBlock(): AST.TagBlock {
@@ -2377,13 +2593,17 @@ export class Parser {
    * reaches the analyzer as the word written, with its span, rather than as an
    * "Unexpected token" the author cannot map to the rule they meant.
    */
-  /** `memory { key: value … }` / `share { … }` — raw settings (ADR-020). */
+  /**
+   * `memory { key: value … }` / `share { … }` — raw settings (ADR-020);
+   * `retrieval { }` (ADR-066) and `meta { }` (ADR-085) share the shape.
+   */
   private parseSettingsBlock(
-    which: 'memory' | 'share' | 'retrieval'
+    which: 'memory' | 'share' | 'retrieval' | 'meta'
   ):
     | AST.PersonaMemoryDeclaration
     | AST.PersonaShareDeclaration
-    | AST.PersonaRetrievalDeclaration {
+    | AST.PersonaRetrievalDeclaration
+    | AST.PersonaMetaDeclaration {
     const start = this.peek().span.start;
     this.advance(); // `memory` / `share`
     this.expect(TokenType.LBRACE, `Expected "{" after "${which}"`);
@@ -2417,7 +2637,9 @@ export class Parser {
           ? 'PersonaMemoryDeclaration'
           : which === 'share'
             ? 'PersonaShareDeclaration'
-            : 'PersonaRetrievalDeclaration',
+            : which === 'retrieval'
+              ? 'PersonaRetrievalDeclaration'
+              : 'PersonaMetaDeclaration',
       entries,
       span: this.makeSpan(start, this.previous().span.end),
     };
@@ -3509,6 +3731,15 @@ export class Parser {
       return this.parseTeamQuorumDeclaration();
     }
 
+    // `config { … }` — a block the older documentation taught. A team has no
+    // config: its settings are its clauses (ADR-076 D3). The block is passed
+    // over here, braces balanced, so the rest of the body still reads, and
+    // kept as the `config` property it stands for: the analyzer names it
+    // (E_SEMANTIC_139) and `Runtime.load` refuses a team carrying it.
+    if (this.checkRefusedSpelling('config', TokenType.LBRACE)) {
+      return this.parseTeamConfigBlock(decorators);
+    }
+
     // `topic`, `timeout` and `retry` are lexer keywords; the `:` lookahead
     // keeps any other use of the word a property, as `weights` does below.
     if (
@@ -3570,6 +3801,9 @@ export class Parser {
         span: this.makeSpan(start, this.previous().span.end),
       };
     }
+
+    // `retrieval { }` and `meta { }` are a persona's (ADR-066, ADR-085).
+    if (this.misplacedPersonaBlock()) return null;
 
     // Property
     return this.parseValuedProperty(decorators, this.parseModifiers());
@@ -3678,13 +3912,58 @@ export class Parser {
     };
   }
 
+  /**
+   * `config { … }` in a team body, passed over and kept as the property
+   * `config` with no value. Nothing inside it is read: none of it would be
+   * applied, and reading it as clauses would make the block a second
+   * spelling of the body (ADR-076 D3).
+   */
+  private parseTeamConfigBlock(
+    decorators: AST.Decorator[]
+  ): AST.PropertyDeclaration {
+    const name = this.advance(); // `config`
+    const open: TokenType[] = [];
+    nestingAfter(this.advance().type, open); // `{`
+    while (open.length > 0 && !this.isAtEnd()) {
+      nestingAfter(this.advance().type, open);
+    }
+    if (open.length > 0) this.error('Expected "}" to end the config block');
+    return {
+      kind: 'PropertyDeclaration',
+      decorators,
+      modifiers: [],
+      name: { kind: 'Identifier', name: name.value, span: name.span },
+      optional: false,
+      type: null,
+      initializer: null,
+      span: this.makeSpan(name.span.start, this.previous().span.end),
+    };
+  }
+
   private parseTeamQuorumDeclaration(): AST.TeamQuorumDeclaration {
     const start = this.peek().span.start;
     this.expectKeyword('quorum');
-    this.expect(TokenType.COLON, 'Expected ":" after "quorum"');
+    // `quorum 2` and `quorum: 2` name a count without the team it is a
+    // share of; the runtime needs both (ADR-076 D3).
+    const quorumFix = 'quorum is required/total: `quorum: 2/3`';
+    if (!this.check(TokenType.COLON)) {
+      this.refuseWithFix(
+        '`quorum` takes ":" and a share of the team',
+        quorumFix,
+        this.peek().span
+      );
+    }
+    this.advance(); // `:`
 
     const required = this.parseNumberLiteral();
-    this.expect(TokenType.SLASH, 'Expected "/" in quorum expression');
+    if (!this.check(TokenType.SLASH)) {
+      this.refuseWithFix(
+        '`quorum` is a share of the team, not a count',
+        quorumFix,
+        this.peek().span
+      );
+    }
+    this.advance(); // `/`
     const total = this.parseNumberLiteral();
 
     this.consumeOptionalSemicolon();
@@ -3902,7 +4181,16 @@ export class Parser {
           continue;
         }
 
-        if (this.misplacedRetrieval([], []) !== null) continue;
+        // A chain of backups is resilience, and it lives where a failure is
+        // seen: a workflow's `fallback:`, or `providers { }` (ADR-076 D2).
+        if (this.checkRefusedSpelling('fallback_chain', TokenType.COLON)) {
+          this.refuseWithFix(
+            '`fallback_chain` is not a router member',
+            "A router names one `fallback:`. A chain of backups is a workflow's `fallback:`, or `providers { }` for models",
+            this.peek().span
+          );
+        }
+        if (this.misplacedPersonaBlock()) continue;
         this.error('Expected "rules" or "fallback" in a router body');
       } catch (thrown) {
         this.recoverItem(thrown, itemAt);
@@ -4069,11 +4357,12 @@ export class Parser {
         } else {
           const field = this.parseIdentifier();
           this.expect(TokenType.COLON, 'Expected ":" after a router field');
-          const values = this.parseRouterPredicateValues();
+          const { values, unroutable } = this.parseRouterRuleValues();
           predicates.push({
             kind: 'RouterPredicate',
             field,
             values,
+            unroutable,
             span: this.makeSpan(memberStart, this.previous().span.end),
           });
         }
@@ -4091,6 +4380,106 @@ export class Parser {
       predicates,
       route,
       span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /**
+   * The value of a router rule field — one, or a list of them — whatever it
+   * is (ADR-076 D2, C4). A string or a bare word, followed by the end of the
+   * value, is a value a routing field may hold. Anything else — `0.8`,
+   * `true`, `{ a: 1 }`, `[[x]]`, `x > 1` — is kept by its **nature** and its
+   * place, never as the text it would print as, so the analyzer can name the
+   * field (`E_SEMANTIC_051`) instead of the parse failing on a number and the
+   * rule losing its predicate.
+   */
+  private parseRouterRuleValues(): {
+    values: AST.RouterPredicateValue[];
+    unroutable: AST.RouterUnroutableValue[];
+  } {
+    const values: AST.RouterPredicateValue[] = [];
+    const unroutable: AST.RouterUnroutableValue[] = [];
+    const read = (closers: readonly TokenType[]): void => {
+      const token = this.peek();
+      const next = this.peekNext();
+      const alone = next !== undefined && closers.includes(next.type);
+      if (alone && token.type === TokenType.STRING) {
+        const literal = this.parseStringLiteral();
+        values.push({
+          kind: 'RouterPredicateValue',
+          value: literal.value,
+          span: literal.span,
+        });
+        return;
+      }
+      if (alone && (isIdentifier(token) || token.type === TokenType.KEYWORD)) {
+        this.advance();
+        values.push({
+          kind: 'RouterPredicateValue',
+          value: token.value,
+          span: token.span,
+        });
+        return;
+      }
+      unroutable.push(this.skipRouterValue(closers));
+    };
+
+    if (!this.check(TokenType.LBRACKET)) {
+      read([TokenType.COMMA, TokenType.RBRACE]);
+      return { values, unroutable };
+    }
+    this.advance(); // `[`
+    while (!this.check(TokenType.RBRACKET) && !this.isAtEnd()) {
+      read([TokenType.COMMA, TokenType.RBRACKET]);
+      if (!this.match(TokenType.COMMA)) break;
+    }
+    this.expect(TokenType.RBRACKET, 'Expected "]" after a router value list');
+    return { values, unroutable };
+  }
+
+  /**
+   * Past one value a routing field cannot hold, and what it is. Bounded by
+   * construction: brackets balanced, stopped at a closer of the value — `,`
+   * or the rule's `}` (`]` in a list) — at depth zero, or at a closer that
+   * closes nothing open; every step consumes a token, and nothing is
+   * evaluated. A value with no token at all is a parse error.
+   */
+  private skipRouterValue(
+    closers: readonly TokenType[]
+  ): AST.RouterUnroutableValue {
+    const first = this.peek();
+    const open: TokenType[] = [];
+    const skipped: Token[] = [];
+    while (!this.isAtEnd()) {
+      const token = this.peek();
+      if (open.length === 0 && closers.includes(token.type)) break;
+      if (
+        open.length === 0 &&
+        (token.type === TokenType.RBRACE ||
+          token.type === TokenType.RBRACKET ||
+          token.type === TokenType.RPAREN)
+      ) {
+        break;
+      }
+      // `topic: "a" route: X` lacks a comma: the next key is not part of
+      // the value, and the missing `,` stays the parse error it is.
+      if (
+        open.length === 0 &&
+        skipped.length > 0 &&
+        (isIdentifier(token) || token.type === TokenType.KEYWORD) &&
+        this.peekNext()?.type === TokenType.COLON
+      ) {
+        break;
+      }
+      nestingAfter(token.type, open);
+      skipped.push(this.advance());
+    }
+    if (skipped.length === 0) {
+      this.error('Expected a value after a router field');
+    }
+    return {
+      kind: 'RouterUnroutableValue',
+      nature: routerValueNature(skipped),
+      span: this.makeSpan(first.span.start, this.previous().span.end),
     };
   }
 
@@ -4608,8 +4997,21 @@ export class Parser {
       return this.parseWorkflowImagesDeclaration();
     }
 
-    const misplaced = this.misplacedRetrieval(decorators, []);
-    if (misplaced !== null) return misplaced;
+    if (this.misplacedPersonaBlock()) return null;
+
+    // `A -> B` at the head of a member: a chain written without `steps:`. A
+    // bare chain in the body would make a lone name ambiguous with a
+    // misspelt property (ADR-076 D1).
+    if (
+      isIdentifier(this.peek()) &&
+      this.peekNext()?.type === TokenType.ARROW
+    ) {
+      this.refuseWithFix(
+        "A workflow's steps go after `steps:`",
+        'Write `steps: A -> B -> C`',
+        this.peek().span
+      );
+    }
 
     // Property
     const property = this.parsePropertyDeclaration(decorators, [], true);
@@ -4662,6 +5064,15 @@ export class Parser {
     const start = this.peek().span.start;
     this.expectKeyword('steps');
     this.expect(TokenType.COLON, 'Expected ":" after "steps"');
+    // A list would be a second spelling of `->` and `||` (ADR-023), saying
+    // nothing more (ADR-076 D1).
+    if (this.check(TokenType.LBRACKET)) {
+      this.refuseWithFix(
+        '`steps` is an expression of steps, not a list',
+        'Write `steps: A -> (B || C) -> merge(consensus)` — `->` runs in order, `( || )` in parallel',
+        this.peek().span
+      );
+    }
     const steps = this.parseWorkflowExpression();
     this.consumeOptionalSemicolon();
 
@@ -7512,7 +7923,9 @@ export class Parser {
         start,
         brace,
         indexSignature ? 'An index signature' : 'A mapped type',
-        'Write the object type out, one field per key: { name: String, size: Int }'
+        indexSignature
+          ? 'Write Map<String, V> for any key, or the object type out, one field per key: { name: String, size: Int }'
+          : 'Write the object type out, one field per key: { name: String, size: Int }, or Map<K, V> with string keys'
       );
     }
 
@@ -7751,7 +8164,7 @@ export class Parser {
           ]
         : [
             'An index signature',
-            'Name each field the shape has: `{ name: Type }`',
+            'Name each field the shape has, `{ name: Type }`, or write `Map<String, V>` for any key',
           ];
     this.errors.push(
       createError(
@@ -8686,7 +9099,7 @@ export class Parser {
           this.refuseMisplacedSlot('an interface body');
           continue;
         }
-        if (this.misplacedRetrieval([], []) !== null) continue;
+        if (this.misplacedPersonaBlock()) continue;
         const decorators = this.parseDecorators();
         const modifiers = this.parseModifiers();
         if (this.checkKeyword('fn')) {
@@ -8875,6 +9288,7 @@ export class Parser {
         file: null,
         span: this.makeSpan(from.span.start, specifier.span.end),
       };
+      const sourcedOnDemand = this.parseOnDemandClause();
       if (!this.check(TokenType.LBRACE)) {
         this.consumeOptionalSemicolon();
         const span = this.makeSpan(start, this.previous().span.end);
@@ -8886,6 +9300,7 @@ export class Parser {
           typeParameters,
           body: { kind: 'SkillBody', members: [], span: source.span },
           source,
+          ...(sourcedOnDemand ? { onDemand: true } : {}),
           span,
         };
       }
@@ -8902,6 +9317,7 @@ export class Parser {
       );
     }
 
+    const onDemand = source === null && this.parseOnDemandClause();
     this.expect(TokenType.LBRACE, 'Expected "{"');
     const members: AST.SkillMember[] = [];
 
@@ -9048,7 +9464,7 @@ export class Parser {
             dependencies,
             span: this.makeSpan(depsStart, this.previous().span.end),
           });
-        } else {
+        } else if (!this.misplacedPersonaBlock()) {
           members.push(
             this.parseValuedProperty([], this.parseModifiers(), true)
           );
@@ -9072,8 +9488,22 @@ export class Parser {
         span: this.makeSpan(start, this.previous().span.end),
       },
       source,
+      ...(onDemand ? { onDemand: true } : {}),
       span: this.makeSpan(start, this.previous().span.end),
     };
+  }
+
+  /**
+   * `on_demand` after a skill's name or its `from "…"` (ADR-053 A3 D1): a
+   * contextual word, not a reserved one. True when it was written.
+   */
+  private parseOnDemandClause(): boolean {
+    const token = this.peek();
+    if (token.type !== TokenType.IDENTIFIER || token.value !== 'on_demand') {
+      return false;
+    }
+    this.advance();
+    return true;
   }
 
   private parseImportDeclaration(): AST.ImportDeclaration {
@@ -9367,6 +9797,17 @@ export class Parser {
     );
   }
 
+  /**
+   * A spelling older documents taught and PCL refuses — `fallback_chain:`,
+   * `config {` (ADR-076) — recognised only to name the form that works. The
+   * same test as {@link checkContextual}, kept apart on purpose: a contextual
+   * word is a word of the language, which the editor grammars highlight; a
+   * refused spelling is not, and must not look like one.
+   */
+  private checkRefusedSpelling(word: string, next: TokenType): boolean {
+    return this.checkContextual(word, next);
+  }
+
   private match(...types: TokenType[]): boolean {
     for (const type of types) {
       if (this.check(type)) {
@@ -9595,6 +10036,21 @@ export class Parser {
   }
 
   /** Like `error`, but reports the given span instead of the current token. */
+  /**
+   * `E_PARSE_001` for a form PCL documents a replacement for (ADR-076): what
+   * is wrong, where, and the form that works. Both texts are fixed — nothing
+   * written in the file is copied into them (C5).
+   */
+  private refuseWithFix(message: string, fix: string, span: Span): never {
+    const error = createError(
+      ErrorCode.PARSE_UNEXPECTED_TOKEN,
+      `${message} at ${span.start.line}:${span.start.column}\n\nSuggestion: ${fix}`,
+      { span }
+    );
+    this.errors.push(error);
+    throw error;
+  }
+
   private errorAt(message: string, span: Span): never {
     const error = createError(
       ErrorCode.PARSE_UNEXPECTED_TOKEN,

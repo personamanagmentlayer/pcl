@@ -5,7 +5,17 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
+import {
+  validatePackage,
+  type PCLPackage,
+} from '../../../build/package-format';
+import { findProjectManifest } from '../../config/project-root';
+import { notAnEntryPoint } from '../../entry-points';
+import {
+  manifestProblems,
+  normalizeManifest,
+} from '../../../registry/manifest';
 import { dirname, resolve } from 'path';
 import { checkSource } from '../../../loader/checked-source';
 import { createRegistry } from '../../config/registry';
@@ -13,8 +23,13 @@ import { formatSuccess, formatError, formatWarning } from '../../utils/output';
 import { formatArtifactDetails } from '../../utils/output';
 import { ArtifactType, type Artifact } from '../../../registry/interfaces';
 import type * as AST from '../../../ast';
-import { skillItemName } from '../../../ast';
-import { ErrorCode, REGISTRY_METADATA_KEYS } from '../../../types';
+import { skillProseNames } from '../../../ast';
+import {
+  ErrorCode,
+  PERSONA_META_PUBLISHED_KEYS,
+  REGISTRY_METADATA_KEYS,
+} from '../../../types';
+import { readPersonaMeta } from '../../../compose/persona-meta';
 import { primaryDeclaration } from '../../utils/primary-declaration';
 import { readSourceText } from '../../../loader/project-file';
 import { textSourcesFor } from '../../../loader/text-source';
@@ -92,6 +107,53 @@ export async function createCommand(
 
     const metadata = extractMetadata(checked.parsed, filePath);
 
+    // A project that says what its package exposes publishes only that
+    // (ADR-078 D5); its manifest must be valid to be read at all.
+    const manifestPath = findProjectManifest(dirname(absolutePath));
+    const project =
+      manifestPath === null ? null : readProjectPackage(manifestPath);
+    if (project !== null && !project.ok) {
+      console.error(formatError(project.message));
+      process.exit(1);
+    }
+    if (project !== null) {
+      const refusal = entryPointRefusal(
+        project.pkg,
+        dirname(manifestPath!),
+        absolutePath,
+        primaryDeclaration(checked.parsed),
+        metadata.name
+      );
+      if (refusal !== null) {
+        console.error(formatError(refusal));
+        process.exit(1);
+      }
+    }
+
+    // What the published version needs (ADR-077 D1): the project's
+    // dependencies and peers, frozen with the version when it is published.
+    // A file outside any project needs nothing.
+    const manifest =
+      project === null
+        ? undefined
+        : normalizeManifest({
+            ...(project.pkg.dependencies !== undefined && {
+              dependencies: project.pkg.dependencies,
+            }),
+            ...(project.pkg.peerDependencies !== undefined && {
+              peerDependencies: project.pkg.peerDependencies,
+            }),
+          });
+    const manifestRefusal = manifestProblems(manifest ?? {}, metadata.name);
+    if (manifestRefusal.length > 0) {
+      console.error(
+        formatError(
+          `The project's dependencies cannot be published:\n  - ${manifestRefusal.join('\n  - ')}`
+        )
+      );
+      process.exit(1);
+    }
+
     // Each table the file pins goes with it (ADR-067 D12), read by the same
     // reader the check used, and checked against its pin. A table that cannot
     // be carried refuses the publication: an artifact installed without it
@@ -147,6 +209,7 @@ export async function createCommand(
         type: metadata.type,
         source,
         ...(files.length > 0 && { files }),
+        ...(manifest !== undefined && { manifest }),
         metadata: fields,
         stats: { downloads: 0, stars: 0, views: 0 },
         published: publish,
@@ -181,6 +244,8 @@ export async function createCommand(
         source,
         // The head's files are the ones this source pins, or none.
         files: files.length > 0 ? files : null,
+        // Likewise the head's manifest: the project's, or none.
+        manifest: manifest ?? null,
         metadata: fields,
         ...(publish ? { published: true } : {}),
       });
@@ -225,6 +290,48 @@ export async function createCommand(
     );
     process.exit(1);
   }
+}
+
+/**
+ * Why the file at `file` may not be published from the project whose
+ * manifest is `manifestPath`, or null (ADR-078 D1, D2, D5).
+ */
+function entryPointRefusal(
+  pkg: PCLPackage,
+  root: string,
+  file: string,
+  declaration: AST.Statement | null,
+  fallbackName: string
+): string | null {
+  const name =
+    (declaration as { id?: AST.Identifier } | null)?.id?.name ?? fallbackName;
+  return notAnEntryPoint(pkg, root, file, declaration?.kind ?? '', name);
+}
+
+/**
+ * The project's `pcl.json`, read and valid (ADR-078 D1, D2): what the file
+ * publishes from, and what its version will need (ADR-077 D1).
+ */
+function readProjectPackage(
+  manifestPath: string
+): { ok: true; pkg: PCLPackage } | { ok: false; message: string } {
+  let pkg: PCLPackage;
+  try {
+    pkg = JSON.parse(readFileSync(manifestPath, 'utf-8')) as PCLPackage;
+  } catch (error) {
+    return {
+      ok: false,
+      message: `The project's pcl.json cannot be read, so what it publishes is unknown: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  const validation = validatePackage(pkg);
+  if (!validation.valid) {
+    return {
+      ok: false,
+      message: `The project's pcl.json is invalid:\n  - ${validation.errors.join('\n  - ')}`,
+    };
+  }
+  return { ok: true, pkg };
 }
 
 /**
@@ -340,9 +447,20 @@ function tagValues(block: AST.TagBlock): string[] {
 /**
  * The skills a `skills { ... }` block names, as the runtime applies them. An
  * `@ref` item is applied by nothing, so it is not published as one.
+ *
+ * A `skills: [ … ]` reference is refused (ADR-081 D10): a registry artefact
+ * has no project to resolve it from, so publishing it would ship a skill the
+ * installer can never compose — the same rule as `skill X from "…"`.
  */
 function skillValues(block: AST.SkillBlock): string[] {
-  return block.items.map(skillItemName);
+  const reference = block.items.find((item) => item.kind === 'SkillReference');
+  if (reference !== undefined && reference.kind === 'SkillReference') {
+    throw new Error(
+      `${ErrorCode.SEMANTIC_SKILL_SOURCE_UNRESOLVED}: skills: [ ${reference.specifier} ] is a reference the project resolves, and a registry artefact has no project: ` +
+        'publish the persona with the skill declared inline (skill Name { … } + requires(Name)), or describe it with skills { "…" }'
+    );
+  }
+  return skillProseNames(block);
 }
 
 /** The artifact type a declaration kind is published as. */
@@ -462,6 +580,19 @@ function extractMetadata(
 
       if (member.kind === 'SkillBlock') {
         metadata.skills = skillValues(member as unknown as AST.SkillBlock);
+      }
+    }
+
+    // A persona's `meta { }` (ADR-085) publishes its provenance keys. No
+    // precedence is needed: `pcl check`, which this command passes first,
+    // refuses a key written both here and as a property or in metadata: { }.
+    if (declaration.kind === 'PersonaDeclaration') {
+      const meta = readPersonaMeta(
+        (declaration as AST.PersonaDeclaration).body.members
+      ).meta;
+      for (const key of PERSONA_META_PUBLISHED_KEYS) {
+        const value = meta?.[key];
+        if (value !== undefined) metadata[key] = value;
       }
     }
   }

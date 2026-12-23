@@ -170,10 +170,16 @@ describe('Parser Error Recovery', () => {
       // Until 2026-10-18 the lexer reported E_PARSE_004 at the escape and then
       // E_PARSE_005 "Unterminated string literal" at 1:42, for a string that
       // is closed: it lost its place after the bad escape.
+      // At the escape itself, and naming the form, not the characters
+      // written after it (ADR-076 C6).
       expect(
         refusalOf(`persona Test { intent: "invalid \\x escape" }`)
       ).toEqual([
-        e('E_PARSE_004', '1:24', 'Invalid hex escape sequence: \\x e'),
+        e(
+          'E_PARSE_004',
+          '1:33',
+          'Invalid hex escape sequence: \\x takes exactly two hexadecimal digits'
+        ),
       ]);
     });
   });
@@ -263,12 +269,18 @@ describe('Parser Error Recovery', () => {
   });
 
   describe('Workflow Expression Errors', () => {
-    it('refuses a bracketed list as a step, at the bracket', () => {
+    it('refuses a bracketed list as a step, at the bracket, naming the expression (ADR-076 D1)', () => {
       expect(
         refusalOf(`workflow Process {
         steps: [A, B] | [
       }`)
-      ).toEqual([e('E_PARSE_001', '2:16', 'Expected identifier at 2:16')]);
+      ).toEqual([
+        e(
+          'E_PARSE_001',
+          '2:16',
+          '`steps` is an expression of steps, not a list at 2:16'
+        ),
+      ]);
     });
 
     it('should recover from incomplete sequence', () => {
@@ -517,13 +529,13 @@ describe('Parser Edge Cases', () => {
       });
     });
 
-    it('refuses r"…" raw strings: the backslashes are escapes', () => {
+    it('refuses r"…" raw strings once, at the `r`, without copying the text (ADR-076 D4)', () => {
       const result = new Parser(
         'persona Test { path: r"C:\\\\Users\\\\test" }'
       ).parse();
 
       expect(diagnosticsOf(result)).toEqual([
-        e('E_PARSE_001', '1:23', 'Expected property name at 1:23'),
+        e('E_PARSE_004', '1:22', 'PCL has no raw strings'),
       ]);
     });
   });

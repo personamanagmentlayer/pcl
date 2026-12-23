@@ -25,7 +25,13 @@
  *   client — no cluster either.
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -72,7 +78,13 @@ vi.mock('pg', () => ({
 
 // ── Elasticsearch: a mock client ─────────────────────────────────────────────
 const esClient = {
-  indices: { exists: vi.fn(), create: vi.fn(), getMapping: vi.fn() },
+  indices: {
+    exists: vi.fn(),
+    create: vi.fn(),
+    getMapping: vi.fn(),
+    getAlias: vi.fn(),
+    updateAliases: vi.fn(),
+  },
   index: vi.fn(),
   bulk: vi.fn(),
   search: vi.fn(),
@@ -87,6 +99,32 @@ vi.mock('@elastic/elasticsearch', () => ({
 }));
 
 const MIGRATIONS = join(__dirname, '..', '..', '..', 'scripts', 'migrations');
+
+/**
+ * The schema version the last shipped forward migration of an engine records:
+ * the version a backend must reach (SQLite) or require (PostgreSQL). Read from
+ * the scripts so a later migration does not silently re-break these figures.
+ */
+function latestRecorded(engine: 'sqlite' | 'postgresql', pattern: RegExp) {
+  const recorded = readdirSync(join(MIGRATIONS, engine))
+    .filter((name) => name.endsWith('.sql') && !name.includes('rollback'))
+    .map((name) => {
+      const match = readFileSync(join(MIGRATIONS, engine, name), 'utf8').match(
+        pattern
+      );
+      return match ? Number(match[1]) : 0;
+    });
+  return Math.max(...recorded);
+}
+// Anchored to a line start: the scripts quote their rollback in comments.
+const SQLITE_LATEST = latestRecorded(
+  'sqlite',
+  /^PRAGMA user_version = (\d+);/m
+);
+const PG_LATEST = latestRecorded(
+  'postgresql',
+  /^UPDATE pcl_schema_version SET version = (\d+) WHERE version = \d+;/m
+);
 
 /** Two tables, out of alphabetical order: the order written is the order read. */
 const FILES: readonly ArtifactFile[] = [
@@ -452,7 +490,7 @@ describe('SQLite migration 005', () => {
       expect(
         (after.prepare('PRAGMA user_version').get() as { user_version: number })
           .user_version
-      ).toBe(5);
+      ).toBe(SQLITE_LATEST);
       for (const table of ['artifacts', 'versions']) {
         const columns = (
           after.prepare(`PRAGMA table_info(${table})`).all() as {
@@ -550,7 +588,7 @@ describe('PostgreSQLBackend and Artifact.files (mock pool)', () => {
     pgQuery.mockImplementation(async (sql: string) => {
       const text = String(sql);
       if (text.includes('pcl_schema_version')) {
-        return { rows: [{ version: 9 }], rowCount: 1 };
+        return { rows: [{ version: PG_LATEST }], rowCount: 1 };
       }
       const found = answers.find(([key]) => text.includes(key));
       return found ? found[1] : { rows: [], rowCount: 0 };
@@ -575,6 +613,17 @@ describe('PostgreSQLBackend and Artifact.files (mock pool)', () => {
       .filter(([sql]) => String(sql).includes(key))
       .map(([sql, params]) => [String(sql), params as unknown[]]);
 
+  /** The parameter an `INSERT INTO table (columns) VALUES ($1, …)` binds to `column`. */
+  const bound = (sql: string, params: unknown[], column: string): unknown => {
+    const columns = /INSERT INTO \w+ \(([^)]*)\)/
+      .exec(sql)![1]
+      .split(',')
+      .map((name) => name.trim());
+    expect(columns).toContain(column);
+    expect(columns).toHaveLength(params.length);
+    return params[columns.indexOf(column)];
+  };
+
   it('refuses a database at schema version 7, naming migration 009', async () => {
     await backend.disconnect();
     pgQuery.mockImplementation(async () => ({
@@ -584,7 +633,7 @@ describe('PostgreSQLBackend and Artifact.files (mock pool)', () => {
     const result = await backend.connect();
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error.message).toContain('version 9 only');
+      expect(result.error.message).toContain(`version ${PG_LATEST} only`);
       expect(result.error.message).toContain('009_artifact_files.sql');
     }
   });
@@ -598,16 +647,15 @@ describe('PostgreSQLBackend and Artifact.files (mock pool)', () => {
     expect(created.files).toEqual(FILES);
 
     const [[sql, params]] = sent('INSERT INTO artifacts');
-    expect(sql).toMatch(/access_owner, files\s*\)/);
-    expect(params[params.length - 1]).toBe(JSON.stringify(FILES));
+    expect(bound(sql, params, 'files')).toBe(JSON.stringify(FILES));
   });
 
   it('binds null for an artefact without files, and reads it without the field', async () => {
     answers.push(['INSERT INTO artifacts', { rows: [pgRow()], rowCount: 1 }]);
     const created = value(await backend.create(draft()));
     expect('files' in created).toBe(false);
-    const [[, params]] = sent('INSERT INTO artifacts');
-    expect(params[params.length - 1]).toBeNull();
+    const [[sql, params]] = sent('INSERT INTO artifacts');
+    expect(bound(sql, params, 'files')).toBeNull();
   });
 
   it('writes the files on update, and null to remove them', async () => {
@@ -721,19 +769,34 @@ describe('PostgreSQLBackend and Artifact.files (mock pool)', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('ElasticsearchBackend and Artifact.files (mock client)', () => {
+  // Only a published, live artefact is indexed (ADR-074): a draft would be
+  // removed from the index, not written to it.
   const stored: Artifact = {
-    ...draft({ files: FILES }),
+    ...draft({ files: FILES, published: true }),
     id: 'a-1',
     createdAt: new Date('2026-12-01T10:00:00.000Z'),
     updatedAt: new Date('2026-12-02T10:00:00.000Z'),
   };
+  /** The concrete index the configured name is an alias of. */
+  const CONCRETE = 'pcl-files-k1';
 
   beforeEach(() => {
     vi.clearAllMocks();
     esClient.indices.exists.mockResolvedValue(true);
-    esClient.indices.getMapping.mockResolvedValue({
-      'pcl-files': { mappings: { _meta: { pcl_mapping_version: 2 } } },
+    esClient.indices.getAlias.mockResolvedValue({
+      [CONCRETE]: { aliases: { 'pcl-files': {} } },
     });
+    esClient.indices.getMapping.mockResolvedValue({
+      [CONCRETE]: {
+        mappings: {
+          _meta: {
+            pcl_mapping_version: 3,
+            pcl_index_built: { at: '2026-12-19T00:00:00.000Z' },
+          },
+        },
+      },
+    });
+    esClient.indices.updateAliases.mockResolvedValue({ acknowledged: true });
     esClient.index.mockResolvedValue({ result: 'created' });
   });
 
@@ -741,7 +804,7 @@ describe('ElasticsearchBackend and Artifact.files (mock client)', () => {
     const engine = new ElasticsearchBackend({ indexName: 'pcl-files' });
     value(await engine.index(stored));
     const document = esClient.index.mock.calls[0][0].document;
-    // Not a top-level field: the strict mapping v2 has none, and a field
+    // Not a top-level field: the strict mapping has none, and a field
     // there would be searched.
     expect('files' in document).toBe(false);
     expect(document.artifact.files).toEqual(FILES);
@@ -772,7 +835,9 @@ describe('ElasticsearchBackend and Artifact.files (mock client)', () => {
     esClient.indices.create.mockResolvedValue({ acknowledged: true });
     const engine = new ElasticsearchBackend({ indexName: 'pcl-files' });
     value(await engine.initialize());
-    const mappings = esClient.indices.create.mock.calls[0][0].mappings;
+    const [[created]] = esClient.indices.create.mock.calls;
+    expect(created.index.startsWith('pcl-files-')).toBe(true);
+    const mappings = created.mappings;
     expect(mappings.properties.files).toBeUndefined();
     expect(mappings.properties.artifact).toEqual({
       type: 'object',

@@ -18,6 +18,7 @@ import type {
   RuntimeEventType,
   TypedEventHandler,
 } from './types.js';
+import { requireHandler } from './dispatch.js';
 
 /**
  * Event emitter with type-safe handlers and filtering
@@ -44,7 +45,7 @@ export class EventEmitter {
    * @returns Unsubscribe function
    */
   on(handler: RuntimeEventHandler): () => void {
-    this.handlers.add(handler);
+    this.handlers.add(requireHandler(handler, 'emitter.on()'));
     return () => this.off(handler);
   }
 
@@ -60,6 +61,12 @@ export class EventEmitter {
    * ```
    */
   onFiltered(filter: EventFilter, handler: RuntimeEventHandler): () => void {
+    requireHandler(
+      filter,
+      'emitter.onFiltered()',
+      'as its first argument (the filter)'
+    );
+    requireHandler(handler, 'emitter.onFiltered()', 'as its second argument');
     this.handlers.add(handler);
     this.filteredHandlers.set(handler, filter);
     return () => this.off(handler);
@@ -80,6 +87,7 @@ export class EventEmitter {
     type: T,
     handler: TypedEventHandler<T>
   ): () => void {
+    requireHandler(handler, 'emitter.onType()', 'as its second argument');
     if (!this.typedHandlers.has(type)) {
       this.typedHandlers.set(type, new Set());
     }

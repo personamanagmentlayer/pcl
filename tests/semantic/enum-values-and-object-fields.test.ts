@@ -59,7 +59,7 @@ describe('E_SEMANTIC_134 — an enum value is a literal', () => {
     ).toEqual([]);
   });
 
-  it('reads each value as written: a member is its literal, not its name', () => {
+  it('a string compared with an enum is refused, the member being the one spelling (F-U4)', () => {
     const errors = analysed(`
       enum Level { low = 1, high = -1 }
       persona P { intent: "x" }
@@ -69,11 +69,12 @@ describe('E_SEMANTIC_134 — an enum value is a literal', () => {
         steps: P
       }
     `);
-    // "high" is the member's name, and the enum's values are 1 and -1: the
-    // comparison can never hold, which the analyzer decides.
+    // "high" is a member's name written as a string: refused as a type
+    // mismatch, Level.high named as the fix (ADR-043 D7, F-U4 M2).
     expect(errors.map((error) => error.code)).toEqual([
-      ErrorCode.TYPE_NOT_ASSIGNABLE,
+      ErrorCode.TYPE_MISMATCH,
     ]);
+    expect(errors[0]!.message).toContain('Write Level.high');
   });
 });
 

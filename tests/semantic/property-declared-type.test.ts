@@ -151,13 +151,24 @@ describe('a typed property value is checked against its type', () => {
 });
 
 describe('a property annotation is resolved like any other type', () => {
-  it.each([
-    ['an unknown name', 'helper: Helperzz = 1', 'Helperzz'],
-    ['a reserved word that is not a type', 'map: Map<String, Int> = 1', 'Map'],
-  ])('reports %s (E_TYPE_002)', (_case, member, name) => {
-    expect(errorsOf(`persona T {\n ${member}\n}`)).toEqual([
-      `${ErrorCode.TYPE_UNKNOWN}:${name}`,
+  it.each([['an unknown name', 'helper: Helperzz = 1', 'Helperzz']])(
+    'reports %s (E_TYPE_002)',
+    (_case, member, name) => {
+      expect(errorsOf(`persona T {\n ${member}\n}`)).toEqual([
+        `${ErrorCode.TYPE_UNKNOWN}:${name}`,
+      ]);
+    }
+  );
+
+  it('resolves Map<String, Int> and checks the value against it (ADR-072)', () => {
+    // Map was a reserved word refused as E_TYPE_002 until ADR-072: it is a
+    // type now, so the value is what is refused.
+    expect(errorsOf('persona T {\n map: Map<String, Int> = 1\n}')).toEqual([
+      `${ErrorCode.TYPE_NOT_ASSIGNABLE}:1`,
     ]);
+    expect(
+      errorsOf('persona T {\n map: Map<String, Int> = { a: 1, b: 2 }\n}')
+    ).toEqual([]);
   });
 
   it('agrees with a type alias and a workflow input', () => {

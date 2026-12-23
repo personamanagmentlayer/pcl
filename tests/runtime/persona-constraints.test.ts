@@ -13,7 +13,6 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   VerifierRegistry,
@@ -26,6 +25,7 @@ import type {
   GenerationResponse,
 } from '../../src/runtime/providers';
 import { PersonaContractError } from '../../src/runtime/workflow/errors';
+import { parseAnalysed } from '../helpers/analysed';
 
 function subjectVerifier(
   id: string,
@@ -46,8 +46,8 @@ function build(
   script: Script,
   verifiers: readonly Verifier[] = []
 ) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
   const runtime = createRuntime({
@@ -257,8 +257,8 @@ persona Guarded {
 `;
 
   function streamingRuntime(content: string) {
-    const parsed = parse(TOOLS);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(TOOLS);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
 
     const runtime = createRuntime({});
     runtime.setDefaultProvider(new ChunkedProvider(content));

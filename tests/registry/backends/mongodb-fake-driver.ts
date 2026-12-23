@@ -7,10 +7,24 @@
  * development host, and no server is reachable. This module reproduces the
  * subset of the driver `MongoDBBackend` calls, with the query semantics it
  * relies on: equality (an array field matches when one element equals),
- * `$in`, `$or`, `$and`, `$nor`, `$exists`, `$type: 'string'`, dotted paths,
+ * `$in`, `$or`, `$and`, `$nor`, `$exists`, `$lt` and `$gte` between values of
+ * one type, `$type: 'string'`, dotted paths,
  * `$set` / `$unset`, multi-key sort, `skip` / `limit`, unique indexes with a
  * partial filter (error code 11000 with the index's `keyPattern`),
  * `findOneAndDelete`, and transactions that a rollback undoes.
+ *
+ * **Full-text search (ADR-074).** A `text` index, `$text` (at the top level or
+ * in a top-level `$and`, as the server requires), `$regex` with `$options`,
+ * `{ $meta: 'textScore' }` in a projection and a sort, `updateMany`, and the
+ * pipeline stages and expressions the backend emits (`$set`, `$unset`,
+ * `$cond`, `$and`, `$eq`, `$ne`, `$$REMOVE`, object expressions). The text
+ * model is a SIMULATION, stated: a document is in a text index when it has
+ * at least one of its fields (an index text is sparse); words are lowercased,
+ * accents removed, split on anything but letters and digits; quoted phrases
+ * must all appear (one word each here), loose words any; the score is
+ * Σ over the query words of Σ over the fields `weight × occurrences`. A real
+ * server's `textScore` differs in value; only its order is relied on, and the
+ * backend enforces the word conditions itself with `$regex`.
  *
  * **What this proves and what it does not.** It proves the backend's logic
  * and the documents and queries it emits. It does not prove a real server:
@@ -25,9 +39,14 @@ type Doc = Record<string, unknown>;
 
 interface Index {
   name: string;
-  key: Record<string, 1 | -1>;
+  key: Record<string, 1 | -1 | 'text'>;
   unique: boolean;
   partialFilterExpression?: Doc;
+  weights?: Record<string, number>;
+  default_language?: string;
+  language_override?: string;
+  /** Recorded for assertions; expiry itself is the server's, not modelled. */
+  expireAfterSeconds?: number;
 }
 
 interface CollectionState {
@@ -57,6 +76,15 @@ export function rawCollection(
   name: string
 ): Doc[] {
   return servers.get(uri)?.databases.get(database)?.get(name)?.docs ?? [];
+}
+
+/** The indexes of a collection, for assertions on what `connect()` created. */
+export function rawIndexes(
+  uri: string,
+  database: string,
+  name: string
+): Index[] {
+  return servers.get(uri)?.databases.get(database)?.get(name)?.indexes ?? [];
 }
 
 /** Writes a document directly, bypassing the backend (e.g. a foreign schema). */
@@ -155,21 +183,122 @@ function matchField(values: unknown[], condition: unknown): boolean {
         );
       case '$exists':
         return values.length > 0 === Boolean(operand);
+      // Range bounds, as the audit trail queries them: same-type values only.
+      case '$lt':
+        return values.some(
+          (value) =>
+            rank(value) === rank(operand) && compare(value, operand) < 0
+        );
+      case '$gte':
+        return values.some(
+          (value) =>
+            rank(value) === rank(operand) && compare(value, operand) >= 0
+        );
       case '$type':
         if (operand !== 'string') {
           throw new Error(`fake driver: $type ${String(operand)} unsupported`);
         }
         return values.some((value) => typeof value === 'string');
+      case '$regex': {
+        const flags = String((condition as Doc).$options ?? '');
+        if (!/^i?$/.test(flags)) {
+          throw new Error(`fake driver: $regex options ${flags} unsupported`);
+        }
+        const pattern = new RegExp(String(operand), `u${flags}`);
+        return candidates(values).some(
+          (value) => typeof value === 'string' && pattern.test(value)
+        );
+      }
+      case '$options':
+        return true;
       default:
         throw new Error(`fake driver: operator ${operator} unsupported`);
     }
   });
 }
 
-export function matches(doc: Doc, filter: Doc): boolean {
+/** The text index of a collection, for `$text`; null when it has none. */
+type TextContext = Index | null;
+
+/** Lowercased, accent-free words of a value (strings, arrays of strings). */
+function textWords(value: unknown): string[] {
+  const values = Array.isArray(value) ? value : [value];
+  return values.flatMap((item) =>
+    typeof item === 'string'
+      ? (item
+          .normalize('NFD')
+          .replace(/\p{M}/gu, '')
+          .toLowerCase()
+          .match(/[\p{L}\p{N}]+/gu) ?? [])
+      : []
+  );
+}
+
+/** The phrases (quoted) and loose words of a `$search` string. */
+function parseSearch(search: string): { phrases: string[]; words: string[] } {
+  const phrases: string[] = [];
+  const rest = search.replace(/"([^"]*)"/g, (_, phrase: string) => {
+    phrases.push(...textWords(phrase));
+    return ' ';
+  });
+  return { phrases, words: textWords(rest) };
+}
+
+/**
+ * The simulated text score of `doc` for `search`, or null when the document
+ * is not in the index or does not match.
+ */
+function textScore(
+  doc: Doc,
+  search: string,
+  index: TextContext
+): number | null {
+  if (index === null) {
+    throw new Error('fake driver: text index required for $text query');
+  }
+  const fields = Object.keys(index.key).filter(
+    (path) => index.key[path] === 'text'
+  );
+  const present = fields.filter((path) => valuesAt(doc, path).length > 0);
+  if (present.length === 0) return null;
+  const byField = present.map((path) => ({
+    weight: index.weights?.[path] ?? 1,
+    words: valuesAt(doc, path).flatMap(textWords),
+  }));
+  const { phrases, words } = parseSearch(search);
+  const occurs = (word: string): boolean =>
+    byField.some((field) => field.words.includes(word));
+  if (phrases.length > 0) {
+    if (!phrases.every(occurs)) return null;
+  } else if (!words.some(occurs)) {
+    return null;
+  }
+  let score = 0;
+  for (const word of [...phrases, ...words]) {
+    for (const field of byField) {
+      score +=
+        field.weight *
+        field.words.filter((candidate) => candidate === word).length;
+    }
+  }
+  return score;
+}
+
+export function matches(
+  doc: Doc,
+  filter: Doc,
+  text: TextContext = null
+): boolean {
   return Object.entries(filter).every(([key, condition]) => {
+    if (key === '$text') {
+      const search = (condition as Doc).$search;
+      if (typeof search !== 'string') {
+        throw new Error('fake driver: $text needs $search');
+      }
+      return textScore(doc, search, text) !== null;
+    }
     if (key === '$and') {
-      return (condition as Doc[]).every((clause) => matches(doc, clause));
+      return (condition as Doc[]).every((clause) => matches(doc, clause, text));
     }
     if (key === '$or') {
       return (condition as Doc[]).some((clause) => matches(doc, clause));
@@ -222,8 +351,8 @@ function first(doc: Doc, path: string): unknown {
  */
 class DuplicateKeyError extends Error {
   readonly code = 11000;
-  readonly keyPattern?: Record<string, 1 | -1>;
-  constructor(index: string, keyPattern: Record<string, 1 | -1>) {
+  readonly keyPattern?: Record<string, 1 | -1 | 'text'>;
+  constructor(index: string, keyPattern: Record<string, 1 | -1 | 'text'>) {
     super(`E11000 duplicate key error index: ${index}`);
     this.name = 'MongoServerError';
     // A server that does not report the pattern (older servers) is
@@ -292,8 +421,15 @@ function getPath(doc: Doc, path: string): unknown {
  * references, `$literal`, `$ifNull`, `$setUnion`, `$setDifference`, `$size`,
  * and array literals. Anything else throws, as an update operator does.
  */
+/** What `'$$REMOVE'` evaluates to: the field is not set. */
+const REMOVE = Symbol('$$REMOVE');
+
 function evaluate(expression: unknown, doc: Doc): unknown {
   if (typeof expression === 'string') {
+    if (expression === '$$REMOVE') return REMOVE;
+    if (expression.startsWith('$$')) {
+      throw new Error(`fake driver: variable ${expression} unsupported`);
+    }
     return expression.startsWith('$')
       ? structuredClone(getPath(doc, expression.slice(1)))
       : expression;
@@ -302,9 +438,19 @@ function evaluate(expression: unknown, doc: Doc): unknown {
     return expression.map((item) => evaluate(item, doc));
   }
   if (typeof expression !== 'object' || expression === null) return expression;
+  if (expression instanceof Date) return expression;
   const entries = Object.entries(expression as Doc);
-  if (entries.length !== 1 || !entries[0][0].startsWith('$')) {
-    throw new Error('fake driver: object expressions are unsupported');
+  if (entries.every(([key]) => !key.startsWith('$'))) {
+    // An object expression: each member evaluated; a `$$REMOVE` member left out.
+    const out: Doc = {};
+    for (const [key, member] of entries) {
+      const value = evaluate(member, doc);
+      if (value !== REMOVE) out[key] = value;
+    }
+    return out;
+  }
+  if (entries.length !== 1) {
+    throw new Error('fake driver: mixed object expressions are unsupported');
   }
   const [operator, argument] = entries[0];
   const list = (value: unknown): unknown[] => {
@@ -342,9 +488,54 @@ function evaluate(expression: unknown, doc: Doc): unknown {
     }
     case '$size':
       return list(evaluate(argument, doc)).length;
+    case '$cond': {
+      const [test, then, otherwise] = list(argument);
+      return evaluate(test, doc) === true
+        ? evaluate(then, doc)
+        : evaluate(otherwise, doc);
+    }
+    case '$and':
+      return list(argument).every((clause) => evaluate(clause, doc) === true);
+    case '$eq': {
+      const [a, b] = list(argument).map((value) => evaluate(value, doc));
+      return equal(a ?? null, b ?? null);
+    }
+    case '$ne': {
+      const [a, b] = list(argument).map((value) => evaluate(value, doc));
+      return !equal(a ?? null, b ?? null);
+    }
     default:
       throw new Error(`fake driver: expression ${operator} unsupported`);
   }
+}
+
+/**
+ * An aggregation pipeline update: `$set` and `$unset` stages, each evaluated
+ * against the document as the previous stage left it.
+ */
+function applyPipeline(doc: Doc, pipeline: readonly Doc[]): Doc {
+  let next = structuredClone(doc);
+  for (const stage of pipeline) {
+    const [operator, fields] = Object.entries(stage)[0] ?? [];
+    if (Object.keys(stage).length !== 1) {
+      throw new Error('fake driver: a pipeline stage has one operator');
+    }
+    const staged = structuredClone(next);
+    if (operator === '$set') {
+      for (const [path, expression] of Object.entries(fields as Doc)) {
+        const value = evaluate(expression, next);
+        if (value === REMOVE) unsetPath(staged, path);
+        else setPath(staged, path, value);
+      }
+    } else if (operator === '$unset') {
+      const paths = Array.isArray(fields) ? fields : [fields];
+      for (const path of paths) unsetPath(staged, String(path));
+    } else {
+      throw new Error(`fake driver: pipeline stage ${operator} unsupported`);
+    }
+    next = staged;
+  }
+  return next;
 }
 
 function unsetPath(doc: Doc, path: string): void {
@@ -363,11 +554,24 @@ function unsetPath(doc: Doc, path: string): void {
 // Driver surface
 // ─────────────────────────────────────────────────────────────────────────────
 
+type SortKey = 1 | -1 | { $meta: 'textScore' };
+
 interface Options {
   session?: FakeSession;
-  sort?: Record<string, 1 | -1>;
+  sort?: Record<string, SortKey>;
   skip?: number;
   limit?: number;
+  projection?: Record<string, { $meta: 'textScore' }>;
+}
+
+/** The `$search` of a filter's `$text`, top level or in a top-level `$and`. */
+function textSearchOf(filter: Doc): string | null {
+  const direct = filter.$text as Doc | undefined;
+  if (direct) return String(direct.$search);
+  for (const clause of (filter.$and as Doc[] | undefined) ?? []) {
+    if (clause.$text) return String((clause.$text as Doc).$search);
+  }
+  return null;
 }
 
 class FakeSession {
@@ -429,29 +633,66 @@ class FakeCollection {
     return found ? structuredClone(found) : null;
   }
 
+  private get textIndex(): TextContext {
+    return (
+      this.data.indexes.find((index) =>
+        Object.values(index.key).includes('text')
+      ) ?? null
+    );
+  }
+
   find(filter: Doc, options: Options = {}): { toArray(): Promise<Doc[]> } {
     return {
       toArray: async () => {
-        let docs = this.data.docs.filter((doc) => matches(doc, filter));
+        const text = this.textIndex;
+        const search = textSearchOf(filter);
+        const metaWanted =
+          Object.values(options.projection ?? {}).some(
+            (value) => value.$meta === 'textScore'
+          ) ||
+          Object.values(options.sort ?? {}).some(
+            (value) => typeof value === 'object'
+          );
+        if (metaWanted && search === null) {
+          throw new Error('fake driver: textScore needs a $text query');
+        }
+        let docs = this.data.docs
+          .filter((doc) => matches(doc, filter, text))
+          .map((doc) => ({
+            doc,
+            score: search === null ? 0 : (textScore(doc, search, text) ?? 0),
+          }));
         if (options.sort) {
           const keys = Object.entries(options.sort);
           docs = [...docs].sort((a, b) => {
             for (const [path, order] of keys) {
-              const c = compare(first(a, path), first(b, path));
-              if (c !== 0) return order * c;
+              const c =
+                typeof order === 'object'
+                  ? b.score - a.score
+                  : order * compare(first(a.doc, path), first(b.doc, path));
+              if (c !== 0) return c;
             }
             return 0;
           });
         }
         if (options.skip) docs = docs.slice(options.skip);
         if (options.limit) docs = docs.slice(0, options.limit);
-        return structuredClone(docs);
+        return docs.map(({ doc, score }) => {
+          const copy = structuredClone(doc);
+          for (const [field, value] of Object.entries(
+            options.projection ?? {}
+          )) {
+            if (value.$meta === 'textScore') copy[field] = score;
+          }
+          return copy;
+        });
       },
     };
   }
 
   async countDocuments(filter: Doc, _options?: Options): Promise<number> {
-    return this.data.docs.filter((doc) => matches(doc, filter)).length;
+    const text = this.textIndex;
+    return this.data.docs.filter((doc) => matches(doc, filter, text)).length;
   }
 
   async updateOne(
@@ -463,21 +704,7 @@ class FakeCollection {
     if (index === -1) return { matchedCount: 0, modifiedCount: 0 };
     let next = structuredClone(this.data.docs[index]);
     if (Array.isArray(update)) {
-      // An aggregation pipeline update: `$set` stages only, each evaluated
-      // against the document as the previous stage left it.
-      for (const stage of update as readonly Doc[]) {
-        const [operator, fields] = Object.entries(stage)[0] ?? [];
-        if (operator !== '$set' || Object.keys(stage).length !== 1) {
-          throw new Error(
-            `fake driver: pipeline stage ${operator} unsupported`
-          );
-        }
-        const staged = structuredClone(next);
-        for (const [path, expression] of Object.entries(fields as Doc)) {
-          setPath(staged, path, evaluate(expression, next));
-        }
-        next = staged;
-      }
+      next = applyPipeline(next, update as readonly Doc[]);
     } else {
       for (const [operator, fields] of Object.entries(update)) {
         if (operator === '$set') {
@@ -512,6 +739,25 @@ class FakeCollection {
       throw error;
     }
     return { matchedCount: 1, modifiedCount: 1 };
+  }
+
+  async updateMany(
+    filter: Doc,
+    update: readonly Doc[],
+    _options?: Options
+  ): Promise<{ matchedCount: number }> {
+    if (!Array.isArray(update)) {
+      throw new Error(
+        'fake driver: updateMany is emulated with a pipeline only'
+      );
+    }
+    let matched = 0;
+    for (let index = 0; index < this.data.docs.length; index++) {
+      if (!matches(this.data.docs[index], filter)) continue;
+      this.data.docs[index] = applyPipeline(this.data.docs[index], update);
+      matched++;
+    }
+    return { matchedCount: matched };
   }
 
   async deleteOne(
@@ -556,17 +802,46 @@ class FakeCollection {
   }
 
   async createIndex(
-    key: Record<string, 1 | -1>,
-    options: { name: string; unique?: boolean; partialFilterExpression?: Doc }
+    key: Record<string, 1 | -1 | 'text'>,
+    options: {
+      name: string;
+      unique?: boolean;
+      partialFilterExpression?: Doc;
+      weights?: Record<string, number>;
+      default_language?: string;
+      language_override?: string;
+      expireAfterSeconds?: number;
+    }
   ): Promise<string> {
     const existing = this.data.indexes.find(
       (index) => index.name === options.name
     );
+    const isText = Object.values(key).includes('text');
+    if (
+      isText &&
+      this.data.indexes.some(
+        (index) =>
+          index.name !== options.name &&
+          Object.values(index.key).includes('text')
+      )
+    ) {
+      throw new Error('fake driver: a collection has at most one text index');
+    }
     const index: Index = {
       name: options.name,
       key,
       unique: options.unique === true,
       partialFilterExpression: options.partialFilterExpression,
+      ...(options.expireAfterSeconds !== undefined && {
+        expireAfterSeconds: options.expireAfterSeconds,
+      }),
+      ...(isText
+        ? {
+            weights: options.weights,
+            default_language: options.default_language,
+            language_override: options.language_override,
+          }
+        : {}),
     };
     if (existing) {
       if (JSON.stringify(existing) !== JSON.stringify(index)) {

@@ -21,6 +21,7 @@ import type * as AST from '../ast';
 import type { TextSourceResolver } from '../semantic';
 import type { PinnedTableKind } from './pinned-table';
 import { ErrorCode, type ErrorCodeType, type Span } from '../types';
+import { derivedProgram } from './analysed';
 
 export interface TextSourceProblem {
   readonly code: ErrorCodeType;
@@ -66,7 +67,7 @@ export function expandTextSources(
       });
       return decl;
     }
-    const resolution = resolver.resolve(specifier);
+    const resolution = resolver.resolve(specifier, 'text', decl.span.source);
     if (!resolution.ok) {
       problems.push({
         code: resolution.code,
@@ -124,7 +125,7 @@ export function expandTextSources(
       });
       return reference;
     }
-    const resolution = resolver.resolve(path, 'table');
+    const resolution = resolver.resolve(path, 'table', reference.span.source);
     if (!resolution.ok) {
       problems.push({
         code: resolution.code,
@@ -239,7 +240,8 @@ export function expandTextSources(
     program:
       next === program.statements
         ? program
-        : { ...program, statements: next as AST.Statement[] },
+        : // Each text the analysis's resolver read (ADR-080 C3).
+          derivedProgram(program, next as AST.Statement[]),
     problems,
     any,
   };

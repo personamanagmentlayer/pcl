@@ -27,7 +27,6 @@ import {
   verifyCommand,
   SIGN_EXIT,
 } from '../../src/cli/commands/sign';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { MockProvider } from '../../src/runtime/providers/mock';
 import {
@@ -36,6 +35,7 @@ import {
   type DetachedSignature,
   type TrustedSigner,
 } from '../../src/security/signature';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = `persona WelcomeV1 { intent: "Welcome a new user, briefly" }
 persona WelcomeV2 { intent: "Welcome a new user, warmly" }
@@ -92,7 +92,7 @@ function trusted(): TrustedSigner[] {
 }
 
 function load(source: string, sigs = signatures()): void {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse');
   expect(parsed.value.errors).toEqual([]);
   const runtime = createRuntime({
@@ -196,7 +196,7 @@ describe('a runtime that requires signatures', () => {
   });
 
   it('is not required for a team when the runtime does not require signatures', () => {
-    const parsed = parse(SOURCE);
+    const parsed = parseAnalysed(SOURCE);
     if (!parsed.ok) throw new Error('parse');
     const runtime = createRuntime({});
     runtime.setDefaultProvider(new MockProvider());
@@ -205,7 +205,7 @@ describe('a runtime that requires signatures', () => {
 
   it('reports a team’s and an experiment’s signature through verifySignatureOf', () => {
     sign();
-    const parsed = parse(SOURCE);
+    const parsed = parseAnalysed(SOURCE);
     if (!parsed.ok) throw new Error('parse');
     const runtime = createRuntime({
       signatures: signatures(),

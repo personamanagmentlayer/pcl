@@ -381,5 +381,7 @@ git mv scripts/parser-test.mjs tests/parser.test.ts
 
 ---
 
-**Last Updated:** 2026-01-17
+**Last Updated:** 2026-12-20 (every file path and npm script named above
+re-verified to exist and `node scripts/run-all-tests.mjs` re-run to completion
+on this date — 5 passed, 0 failed)
 **Maintained by:** PCL Core Team

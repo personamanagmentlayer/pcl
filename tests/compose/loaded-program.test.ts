@@ -16,13 +16,13 @@ import {
   programAsLoaded,
   unwrapExports,
 } from '../../src/compose/loaded-program';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { analyze } from '../../src/semantic';
+import { parseAnalysed } from '../helpers/analysed';
 
 function programOf(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }

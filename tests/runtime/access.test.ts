@@ -16,7 +16,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import {
   createRuntime,
@@ -34,6 +33,7 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 function message(content: string): Message {
   return {
@@ -62,8 +62,8 @@ function build(options: {
   readonly verifiers?: readonly Verifier[];
   readonly analyzed?: boolean;
 }): Harness {
-  const parsed = parse(options.source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(options.source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   if (options.analyzed !== false) {
     const analysis = analyze(parsed.value.program);
@@ -96,7 +96,7 @@ function build(options: {
     events,
     calls,
     runtime,
-    load: () => runtime.load(parsed.value.program),
+    load: () => runtime.load(parsed.value.program, hostVouched()),
   };
 }
 
@@ -627,7 +627,7 @@ describe('persona:access carries a digest, never the value', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('an AST that skipped the analyzer is refused at load', () => {
-  it('a policy that does not compile', () => {
+  itByHost('a policy that does not compile', () => {
     const harness = build({
       source:
         capability('target: Path<read>') +
@@ -640,7 +640,7 @@ describe('an AST that skipped the analyzer is refused at load', () => {
     );
   });
 
-  it('a resource argument no block governs (E_SEMANTIC_066)', () => {
+  itByHost('a resource argument no block governs (E_SEMANTIC_066)', () => {
     const harness = build({
       source:
         capability('target: Url') +
@@ -653,7 +653,7 @@ describe('an AST that skipped the analyzer is refused at load', () => {
     );
   });
 
-  it('a child widening its parent (E_SEMANTIC_072)', () => {
+  itByHost('a child widening its parent (E_SEMANTIC_072)', () => {
     const source =
       capability('target: Path<read>') +
       `persona Base {

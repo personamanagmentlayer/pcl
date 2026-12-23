@@ -11,6 +11,7 @@
  * what to write instead where an equivalent exists.
  */
 
+import type * as AST from '../../src/ast';
 import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import {
@@ -249,16 +250,22 @@ describe('ARAL persona manifest', () => {
   });
 
   describe('the block keywords beside the sections', () => {
-    it('reads a skills list as the skills block', () => {
-      const parsed = parse('persona P { skills: ["a", "b"] }');
+    it('reads a skills list as a block of skill references (ADR-081 D1)', () => {
+      const parsed = parse('persona P { skills: ["a", b] }');
       if (!parsed.ok) throw new Error('parse failed');
       const member = (parsed.value.program.statements[0] as any).body
         .members[0];
 
       expect(member.kind).toBe('SkillBlock');
-      expect(member.items.map((i: { value: string }) => i.value)).toEqual([
-        'a',
-        'b',
+      expect(
+        member.items.map((i: AST.SkillReference) => [
+          i.kind,
+          i.specifier,
+          i.quoted,
+        ])
+      ).toEqual([
+        ['SkillReference', 'a', true],
+        ['SkillReference', 'b', false],
       ]);
     });
 
@@ -299,8 +306,8 @@ describe('ARAL persona manifest', () => {
       expect(member.initializer.kind).toBe('ObjectExpression');
     });
 
-    it('rejects a non-string in an inline list', () => {
-      const parsed = parse('persona P { skills: [42] }');
+    it('rejects what is neither a string nor a name in an inline list', () => {
+      const parsed = parse('persona P { skills: [{ }] }');
       if (!parsed.ok) throw new Error('parse() is expected to return Ok');
 
       expect(parsed.value.errors).not.toEqual([]);

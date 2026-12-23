@@ -666,7 +666,7 @@ persona R {
   ],
   [
     'inline lists',
-    'persona L { intent: "l"\n skills: ["a", "b"]\n constraints: ["c"]\n tags: ["t"] }',
+    'persona L { intent: "l"\n skills { "a", "b" }\n constraints: ["c"]\n tags: ["t"] }',
   ],
   [
     'skill',

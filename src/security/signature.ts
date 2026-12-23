@@ -66,6 +66,10 @@ import type * as AST from '../ast';
  * is null (`digestDeclaration`) — every field signed before hashes as it did
  * — and a parameter, a bound argument and the `parameters` component exist
  * only in declarations no earlier version could sign.
+ *
+ * ADR-085 leaves it standing for the same reason: `meta { }` is a member
+ * kind of its own, present only in declarations that write it, and digested
+ * with the rest of the declaration it describes.
  */
 export const AST_DIGEST_VERSION = '2';
 
@@ -242,7 +246,17 @@ export function digestDeclaration(node: object): string {
         // A capability field that binds no parameter (ADR-043 D3) is the
         // field every earlier signature hashed: the key it gained is left
         // out, so no signature changes for a declaration that did not.
-        (key === 'bound' && value === null)
+        (key === 'bound' && value === null) ||
+        // A fragment composed immediately (ADR-053 A3): the key it gained is
+        // left out, so no signature of a fragment that is not `on_demand`
+        // changes. An on-demand one is digested whole — its tier-2 text and
+        // each tier-3 file's path, size, SHA-256 and text (R1 D2).
+        (key === 'onDemand' && value === null) ||
+        // The SHA-256 and the identity of a SKILL.md the loader read
+        // (ADR-081): derived from the text that is signed, as the fragment's
+        // body, and added after signatures existed — left out so none changes.
+        key === 'skillDigest' ||
+        key === 'skillProvenance'
           ? undefined
           : value
       )
@@ -374,6 +388,29 @@ export function buildDeclarationManifest(input: {
     components: [
       { kind: 'own', name: input.name, digest: digestDeclaration(input.own) },
     ],
+  };
+}
+
+/**
+ * Builds the manifest of one signed text identified by name, not by an AST
+ * declaration (ADR-081, reinforced signatures): a remote skill version,
+ * `@org/package/name@version`, and the canonical SHA-256 of the text fetched
+ * under it (`canonicalSkillDigest`, `src/loader/skill-source.ts`). A skill is
+ * Markdown, not a `PersonaDeclaration`, so `buildManifest` and
+ * `buildDeclarationManifest` do not apply — this is the one other shape a
+ * signature may cover, named here once so `pcl skill publish --sign` and
+ * `pinnedSignatureProblem`'s `signatureCovering` agree on it without a second
+ * manifest format.
+ */
+export function buildTextManifest(
+  name: string,
+  digest: string
+): SignatureManifest {
+  return {
+    schema: SIGNATURE_SCHEMA,
+    astVersion: AST_DIGEST_VERSION,
+    persona: name,
+    components: [{ kind: 'own', name, digest }],
   };
 }
 
@@ -877,4 +914,52 @@ export function describeFailure(failure: VerificationFailure): string {
 
 function describe(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
+ * The shape `pcl sign` writes, checked before any field of a signature read
+ * from a file or a registry is trusted: a signer label, a map of algorithm
+ * to signature text, a manifest of named, digested components. One check for
+ * every reader — a run's `--signatures`, `pcl sign --migrate`, and a remote
+ * skill's cached signature (ADR-081).
+ */
+export function isDetachedSignature(
+  value: unknown
+): value is DetachedSignature {
+  if (value === null || typeof value !== 'object') return false;
+  const entry = value as Record<string, unknown>;
+  return (
+    typeof entry.signer === 'string' &&
+    isStringRecord(entry.signatures) &&
+    isManifest(entry.manifest)
+  );
+}
+
+function isStringRecord(value: unknown): boolean {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.values(value).every((entry) => typeof entry === 'string')
+  );
+}
+
+function isManifest(value: unknown): boolean {
+  if (value === null || typeof value !== 'object') return false;
+  const manifest = value as Record<string, unknown>;
+  return (
+    typeof manifest.schema === 'string' &&
+    typeof manifest.astVersion === 'string' &&
+    typeof manifest.persona === 'string' &&
+    Array.isArray(manifest.components) &&
+    manifest.components.every((component: unknown) => {
+      if (component === null || typeof component !== 'object') return false;
+      const { kind, name, digest } = component as Record<string, unknown>;
+      return (
+        typeof kind === 'string' &&
+        typeof name === 'string' &&
+        typeof digest === 'string'
+      );
+    })
+  );
 }

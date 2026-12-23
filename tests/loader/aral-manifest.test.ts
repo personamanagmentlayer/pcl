@@ -9,12 +9,12 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parseSource } from '../../src/loader';
 import { analyze } from '../../src/semantic';
 import { createRuntime } from '../../src/runtime';
 import { PersonaContractError } from '../../src/runtime/workflow/errors';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { ErrorCode, type PCLError } from '../../src/types';
+import { parseSourceAnalysed } from '../helpers/analysed';
 
 const MANIFEST = `
 aral_version: "1.0"
@@ -60,7 +60,7 @@ tone: rigorous
 // at invocation — correct, and it would mask what these tests are about.
 
 function read(source: string, file: string) {
-  const result = parseSource(source, { file });
+  const result = parseSourceAnalysed(source, { file });
   if (!result.ok) throw new Error('parseSource is expected to return Ok');
   expect(result.value.errors.map((e) => e.message)).toEqual([]);
   return result.value.program;
@@ -122,7 +122,7 @@ describe('the schema is discriminated, never guessed', () => {
     // Nor is there guesswork to protect against: the ARAL section names are a
     // fixed closed set, so a key either is one of them or is refused — the same
     // rule in both directions, which is the test below.
-    const result = parseSource(
+    const result = parseSourceAnalysed(
       'name: A\nintent: "x"\ntools: { allowlist: [] }\n',
       {
         file: 'a.yaml',
@@ -139,7 +139,7 @@ describe('the schema is discriminated, never guessed', () => {
     // of ARAL sections is not accepting anything. A mistyped section name is
     // still an error, which is what keeps the schema from depending on
     // guesswork — the concern the old assertion was protecting.
-    const result = parseSource('name: A\nintent: "x"\ntoolz: { }\n', {
+    const result = parseSourceAnalysed('name: A\nintent: "x"\ntoolz: { }\n', {
       file: 'a.yaml',
     });
     if (!result.ok) throw new Error('parseSource is expected to return Ok');
@@ -152,7 +152,7 @@ describe('the schema is discriminated, never guessed', () => {
     // The discriminator is not inert after the reversal: it is what makes
     // `metadata.name` and `identity.canonical_name` name a standalone
     // document, where a native one is named by `name:` alone.
-    const named = parseSource(
+    const named = parseSourceAnalysed(
       [
         'schema: "aral.persona.v1"',
         'metadata: { id: "x", name: "FromMetadata", version: "1.0.0" }',
@@ -160,7 +160,7 @@ describe('the schema is discriminated, never guessed', () => {
       ].join('\n'),
       { file: 'a.yaml' }
     );
-    const unnamed = parseSource(
+    const unnamed = parseSourceAnalysed(
       [
         'metadata: { id: "x", name: "FromMetadata", version: "1.0.0" }',
         'intent: "x"',

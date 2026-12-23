@@ -7,7 +7,10 @@ endpoint for end users — it spends your model budget on every call.
 
 This guide covers what the route needs, what it refuses, what it records, and
 what to watch. The decision behind it, and the twelve conditions it is held
-to, are ADR-049; the threat model is section 3.7 of the runtime threat model.
+to, are ADR-049 (the ADRs and the runtime threat model are internal records,
+not published in this repository). How this route compares with the MCP
+server and the agent route is in
+[Connecting PCL to other software](../AI_PLATFORM_INTEGRATION.md).
 
 ## What it needs
 
@@ -28,16 +31,17 @@ is missing — never a value.
 
 Optional bounds, each with a finite default:
 
-| Option                              | Default           | What it bounds                                          |
-| ----------------------------------- | ----------------- | ------------------------------------------------------- |
-| `--caller-token-budget <n>`         | the server budget | Tokens one caller may spend per window                  |
-| `--caller-budget-window <duration>` | `1h`              | That window (sliding)                                   |
-| `--caller-rate <n>`                 | 30                | Executions one caller may start per minute              |
-| `--timeout <duration>`              | `60s`             | Deadline of one execution; the provider call is aborted |
-| `--max-concurrent <n>`              | 8                 | Executions in flight, all callers                       |
-| `--max-concurrent-per-caller <n>`   | 2                 | Executions in flight for one caller                     |
-| `--max-image-bytes <n>`             | images refused    | Opens images: decoded bytes of every image of one call  |
-| `--max-images <n>`                  | 20                | Images in one call, with `--max-image-bytes`            |
+| Option                                | Default           | What it bounds                                                                                                  |
+| ------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------- |
+| `--caller-token-budget <n>`           | the server budget | Tokens one caller may spend per window                                                                          |
+| `--caller-budget-window <duration>`   | `1h`              | That window (sliding)                                                                                           |
+| `--caller-rate <n>`                   | 30                | Executions one caller may start per minute                                                                      |
+| `--timeout <duration>`                | `60s`             | Deadline of one execution; the provider call is aborted                                                         |
+| `--max-concurrent <n>`                | 8                 | Executions in flight, all callers                                                                               |
+| `--max-concurrent-per-caller <n>`     | 2                 | Executions in flight for one caller                                                                             |
+| `--max-concurrent-provider-calls <n>` | 16                | Provider calls in flight, every execution together; a call waits for a free slot, reported as `pcl_scheduler_*` |
+| `--max-image-bytes <n>`               | images refused    | Opens images: decoded bytes of every image of one call                                                          |
+| `--max-images <n>`                    | 20                | Images in one call, with `--max-image-bytes`                                                                    |
 
 A duration is `<n>ms`, `<n>s`, `<n>m` or `<n>h`. The input of one call is at
 most 32 768 characters, and the body at most 64 KiB — plus, once images are

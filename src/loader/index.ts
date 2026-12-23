@@ -143,16 +143,20 @@ export function parseSource(
       file: options.file,
     });
     errors.push(...built.errors);
-    statements = built.persona ? [built.persona] : [];
+    statements = built.persona ? [kept(built.persona, built.errors)] : [];
   }
 
   if (statements.length === 0) return Ok(emptyResult(errors));
 
+  // A refusal no kept declaration carries — a constant, a section or a
+  // module the reader set aside, a builder that returned nothing — marks the
+  // program itself (ADR-076 C1, closure): no error of the read is loaded past.
   const program: AST.Program = {
     kind: 'Program',
     statements,
     comments: [],
     span: statements[0].span,
+    ...(errors.length > 0 && { recovered: true as const }),
   };
 
   return Ok({ program, errors, warnings: [] });
@@ -179,12 +183,14 @@ function readProgram(
   for (const item of section(map, 'types')?.entries ?? []) {
     const built = buildTypeAlias(item.key, item.value, item.keySpan);
     errors.push(...built.errors);
-    if (built.declaration) statements.push(built.declaration);
+    if (built.declaration)
+      statements.push(kept(built.declaration, built.errors));
   }
   for (const item of section(map, 'enums')?.entries ?? []) {
     const built = buildEnum(item.key, item.value, item.keySpan);
     errors.push(...built.errors);
-    if (built.declaration) statements.push(built.declaration);
+    if (built.declaration)
+      statements.push(kept(built.declaration, built.errors));
   }
   // Constants after the enums a constant may read (ADR-042 D8). Resolution
   // does not depend on the order; the order fixes the AST a document reads as.
@@ -206,7 +212,8 @@ function readProgram(
     for (const item of mappings(capabilities, 'capabilities', errors)) {
       const built = buildCapability(item.key, item.value, item.keySpan, owners);
       errors.push(...built.errors);
-      if (built.capability) statements.push(built.capability);
+      if (built.capability)
+        statements.push(kept(built.capability, built.errors));
     }
   }
 
@@ -220,7 +227,8 @@ function readProgram(
   )) {
     const built = buildInterface(item.key, item.value, item.keySpan);
     errors.push(...built.errors);
-    if (built.declaration) statements.push(built.declaration);
+    if (built.declaration)
+      statements.push(kept(built.declaration, built.errors));
   }
 
   // Skill fragments next, for the same reason and before the personas that
@@ -232,7 +240,7 @@ function readProgram(
   for (const item of mappings(section(map, 'skills'), 'skills', errors)) {
     const built = buildSkill(item.key, item.value, item.keySpan);
     errors.push(...built.errors);
-    if (built.skill) statements.push(built.skill);
+    if (built.skill) statements.push(kept(built.skill, built.errors));
   }
 
   // Modules after the skills and before the personas (ADR-041 D10): each
@@ -263,7 +271,7 @@ function readProgram(
       nameIsFromKey: true,
     });
     errors.push(...built.errors);
-    if (built.persona) statements.push(built.persona);
+    if (built.persona) statements.push(kept(built.persona, built.errors));
   }
 
   // Teams last: they arrange the personas above. `teams` was a program key
@@ -271,7 +279,7 @@ function readProgram(
   for (const item of mappings(section(map, 'teams'), 'teams', errors)) {
     const built = buildTeam(item.key, item.value, item.keySpan);
     errors.push(...built.errors);
-    if (built.team) statements.push(built.team);
+    if (built.team) statements.push(kept(built.team, built.errors));
   }
 
   // Routers after the personas and teams they dispatch to. `routers` was
@@ -280,7 +288,7 @@ function readProgram(
   for (const item of mappings(section(map, 'routers'), 'routers', errors)) {
     const built = buildRouter(item.key, item.value, item.keySpan);
     errors.push(...built.errors);
-    if (built.router) statements.push(built.router);
+    if (built.router) statements.push(kept(built.router, built.errors));
   }
 
   // Experiments beside the routers (ADR-067 D6): a router may target one,
@@ -292,7 +300,7 @@ function readProgram(
   )) {
     const built = buildExperiment(item.key, item.value, item.keySpan);
     errors.push(...built.errors);
-    if (built.experiment) statements.push(built.experiment);
+    if (built.experiment) statements.push(kept(built.experiment, built.errors));
   }
 
   // Workflows after the personas and teams their steps name. `workflows` was
@@ -301,7 +309,7 @@ function readProgram(
   for (const item of mappings(section(map, 'workflows'), 'workflows', errors)) {
     const built = buildWorkflow(item.key, item.value, item.keySpan);
     errors.push(...built.errors);
-    if (built.workflow) statements.push(built.workflow);
+    if (built.workflow) statements.push(kept(built.workflow, built.errors));
   }
 
   // State machines last: their states run the personas and workflows above
@@ -314,10 +322,25 @@ function readProgram(
   )) {
     const built = buildStateMachine(item.key, item.value, item.keySpan);
     errors.push(...built.errors);
-    if (built.machine) statements.push(built.machine);
+    if (built.machine) statements.push(kept(built.machine, built.errors));
   }
 
   return statements;
+}
+
+/**
+ * A declaration as a builder returned it, marked `recovered` when the
+ * builder refused part of it (ADR-076 C1): what it holds is what was left
+ * once the refused field was set aside — a router rule without its refused
+ * value, a team without its refused clause. `Runtime.load` and the targets
+ * refuse a marked declaration, as they do one the parser read past an error.
+ */
+function kept<T extends AST.Statement>(
+  statement: T,
+  errors: readonly PCLError[]
+): T {
+  if (errors.length > 0) (statement as { recovered?: true }).recovered = true;
+  return statement;
 }
 
 /** A section of a program mapping that is itself a mapping, or null. */
@@ -567,6 +590,7 @@ function emptyResult(errors: readonly PCLError[]): ParseResult {
         start: { line: 1, column: 1, offset: 0 },
         end: { line: 1, column: 1, offset: 0 },
       },
+      ...(errors.length > 0 && { recovered: true as const }),
     },
     errors: [...errors],
     warnings: [],
@@ -628,3 +652,22 @@ export {
   type HotReloadOutcome,
   type HotReloadRefusal,
 } from './hot-reload';
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              PROGRAM LOADING
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// What the runtime's own refusals tell a library host to call: a program
+// loaded with its imports and `skill X from` references resolved.
+export {
+  loadProgramFile,
+  type LoadedFile,
+  type LoadedProgram,
+  type LoadOptions,
+} from './program-loader';
+
+export {
+  skillSourcesFor,
+  type SkillSourceHost,
+  type SkillSourceOptions,
+} from './skill-source';

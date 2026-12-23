@@ -1021,6 +1021,71 @@ describe('JSONFileBackend', () => {
   });
 
   // ═════════════════════════════════════════════════════════════════════════════
+  //                              ORGANISATIONS (ADR-079)
+  // ═════════════════════════════════════════════════════════════════════════════
+
+  describe('Organisations (ADR-079)', () => {
+    it('keeps a claim and its members across closing and reopening the file', async () => {
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+      expect((await backend.claimOrg('acme', 'user_ada')).ok).toBe(true);
+      expect(
+        (await backend.setOrgMembers('acme', ['user_ada', 'user_bob'])).ok
+      ).toBe(true);
+      await backend.disconnect();
+
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+      const read = await backend.readOrg('acme');
+      expect(read.ok && read.value?.members).toEqual(['user_ada', 'user_bob']);
+      expect(read.ok && read.value?.createdAt).toBeInstanceOf(Date);
+      const again = await backend.claimOrg('acme', 'user_eve');
+      expect(again.ok && again.value.claimed).toBe(false);
+    });
+
+    it('lets one of two instances on one file claim a name', async () => {
+      const first = new JSONFileBackend({ filePath });
+      const second = new JSONFileBackend({ filePath });
+      expect((await first.connect()).ok).toBe(true);
+      expect((await second.connect()).ok).toBe(true);
+      const results = await Promise.all([
+        first.claimOrg('race', 'user_a'),
+        second.claimOrg('race', 'user_b'),
+      ]);
+      expect(results.filter((r) => r.ok && r.value.claimed)).toHaveLength(1);
+      await first.disconnect();
+      await second.disconnect();
+    });
+
+    it('restores the organisations on rollback', async () => {
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+      const begun = await backend.beginTransaction();
+      if (!begun.ok) throw new Error(begun.error.message);
+      expect((await backend.claimOrg('acme', 'user_ada')).ok).toBe(true);
+      expect((await begun.value.rollback()).ok).toBe(true);
+      const read = await backend.readOrg('acme');
+      expect(read.ok && read.value).toBeNull();
+    });
+
+    it('loads a file written before organisations existed as having none', async () => {
+      mkdirSync(testDir, { recursive: true });
+      writeFileSync(
+        filePath,
+        JSON.stringify({
+          artifacts: {},
+          versions: {},
+          lastModified: '2026-01-01T00:00:00.000Z',
+        })
+      );
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+      const none = await backend.readOrg('acme');
+      expect(none.ok && none.value).toBeNull();
+    });
+  });
+
+  // ═════════════════════════════════════════════════════════════════════════════
   //                              ACCOUNTS AND YANK (ADR-065)
   // ═════════════════════════════════════════════════════════════════════════════
 

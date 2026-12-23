@@ -73,6 +73,45 @@ export interface MemorySettings {
     readonly retainMs: number;
     readonly plaintext: boolean;
   } | null;
+  /**
+   * `manage: [merge, split, rules]` — what the persona may reshape in its
+   * own view through the governed memory tools (ADR-020 A1). Empty: nothing.
+   */
+  readonly manage: readonly MemoryManagement[];
+}
+
+/** One right `manage:` grants (ADR-020 A1.2). */
+export type MemoryManagement = 'merge' | 'split' | 'rules';
+
+const MEMORY_MANAGEMENT: readonly MemoryManagement[] = [
+  'merge',
+  'split',
+  'rules',
+];
+
+/** The governed memory tools (ADR-020 A1.3), reserved whatever is declared. */
+export const MEMORY_MERGE_TOOL = 'memory_merge_threads';
+export const MEMORY_SPLIT_TOOL = 'memory_split_thread';
+export const MEMORY_PRIORITY_TOOL = 'memory_add_priority';
+export const MEMORY_TOOL_NAMES: readonly string[] = [
+  MEMORY_MERGE_TOOL,
+  MEMORY_SPLIT_TOOL,
+  MEMORY_PRIORITY_TOOL,
+];
+
+/** The tool each right offers. */
+export const MEMORY_TOOL_OF: Readonly<Record<MemoryManagement, string>> = {
+  merge: MEMORY_MERGE_TOOL,
+  split: MEMORY_SPLIT_TOOL,
+  rules: MEMORY_PRIORITY_TOOL,
+};
+
+/** The memory tools a memory declaration offers, in a fixed order. */
+export function offeredMemoryTools(memory: MemorySettings | null): string[] {
+  if (memory === null) return [];
+  return MEMORY_MANAGEMENT.filter((right) => memory.manage.includes(right)).map(
+    (right) => MEMORY_TOOL_OF[right]
+  );
 }
 
 /** `share { }` — a declared, two-sided, topic-scoped channel (ADR-020 D7). */
@@ -162,6 +201,7 @@ export const DEFAULT_MEMORY_SETTINGS: MemorySettings = {
   compress: null,
   threads: null,
   store: null,
+  manage: [],
 };
 
 const TOPIC = /^[A-Za-z_][A-Za-z0-9_-]*$/;
@@ -235,6 +275,8 @@ function readMemory(
   let compress: MemorySettings['compress'] = null;
   let threads: MemorySettings['threads'] = null;
   let store: MemorySettings['store'] = null;
+  let manage: MemoryManagement[] = [];
+  let manageSpan: Span | null = null;
   let excludeSpan: Span | null = null;
 
   for (const entry of uniqueEntries(decl.entries, 'memory', problems)) {
@@ -448,12 +490,72 @@ function readMemory(
         break;
       }
 
+      case 'manage': {
+        const rights = wordList(value);
+        if (
+          rights === null ||
+          rights.length === 0 ||
+          rights.some(
+            (right) => !MEMORY_MANAGEMENT.includes(right as MemoryManagement)
+          )
+        ) {
+          bad(
+            value.span,
+            'memory "manage" is a list of merge, split and rules',
+            'manage: [merge, split, rules] — the rights the persona has over its own view (ADR-020 A1)'
+          );
+          break;
+        }
+        const duplicate = rights.find((r, i) => rights.indexOf(r) !== i);
+        if (duplicate !== undefined) {
+          bad(
+            value.span,
+            `memory "manage" names "${duplicate}" twice`,
+            'List each right once'
+          );
+          break;
+        }
+        manage = rights as MemoryManagement[];
+        manageSpan = value.span;
+        break;
+      }
+
       default:
         bad(
           entry.key.span,
           `memory reads no "${entry.key.name}"`,
-          'memory reads see, exclude, dedupe, prioritize, compress, threads and store'
+          'memory reads see, exclude, dedupe, prioritize, compress, threads, store and manage'
         );
+    }
+  }
+
+  // What each right acts on must be declared (ADR-020 A1.2).
+  if (manageSpan !== null) {
+    if (
+      (manage.includes('merge') || manage.includes('split')) &&
+      threads !== 'topic'
+    ) {
+      bad(
+        manageSpan,
+        'memory "manage: [merge | split]" needs threads: topic',
+        'Declare threads: topic — merge and split act on the threads of the view'
+      );
+    }
+    if (manage.includes('rules') && prioritize?.kind !== 'keywords') {
+      bad(
+        manageSpan,
+        prioritize?.kind === 'recency'
+          ? 'memory "manage: [rules]" cannot rank under prioritize: recency, which reads the wall clock: the view would not be reproducible'
+          : 'memory "manage: [rules]" needs prioritize: keywords("…")',
+        'Declare prioritize: keywords("…") — a rule weighs the declared ranking'
+      );
+    }
+    if (compress !== null) {
+      bad(
+        manageSpan,
+        'memory "manage" cannot be declared with compress: a fabricated summary could replace an entry the floor keeps',
+        'Remove compress, or remove manage'
+      );
     }
   }
 
@@ -461,12 +563,21 @@ function readMemory(
     bad(
       excludeSpan,
       'memory "exclude" only narrows a see: session view',
-      'Write see: session, or remove exclude — an own view holds no other persona’s entries'
+      'Write see: session, or remove exclude — an own view holds this persona’s exchanges and its handover lineage, which exclude does not narrow'
     );
   }
 
   if (problems.slice(before).some((p) => p.kind === 'memory')) return null;
-  return { see, exclude, dedupe, prioritize, compress, threads, store };
+  return {
+    see,
+    exclude,
+    dedupe,
+    prioritize,
+    compress,
+    threads,
+    store,
+    manage,
+  };
 }
 
 function readShare(
@@ -879,6 +990,17 @@ export function wideningOf(
       found.push({
         kind: 'memory',
         message: `stops excluding ${dropped.join(', ')}, which its parent excludes`,
+      });
+    }
+    // A right over the view is granted by the file, never gained through
+    // inheritance (ADR-020 A1.2, C15).
+    const gained = child.memory.manage.filter(
+      (right) => !parentMemory.manage.includes(right)
+    );
+    if (gained.length > 0) {
+      found.push({
+        kind: 'memory',
+        message: `manages ${gained.join(', ')}, which its parent does not grant`,
       });
     }
   }

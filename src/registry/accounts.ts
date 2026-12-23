@@ -24,9 +24,10 @@ export const YANK_REASON_MAX = 500;
  * terminal escape sequence printed by `pcl install` on another person's
  * machine) or a bidirectional override that makes printed text read
  * otherwise than it is. Compared by code point, so this source file carries
- * none of those characters itself.
+ * none of those characters itself. Also the rule of report reasons
+ * (`./reports.ts`).
  */
-function unprintable(text: string): boolean {
+export function unprintable(text: string): boolean {
   for (const char of text) {
     const code = char.codePointAt(0)!;
     if (

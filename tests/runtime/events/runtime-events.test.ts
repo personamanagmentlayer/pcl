@@ -5,10 +5,10 @@
  */
 
 import { ScriptedProvider } from '../../../src/eval/scripted-provider';
-import { parse } from '../../../src/parser';
 import { createRuntime, type RuntimeEvent } from '../../../src/runtime';
 import { createStructuredLogger } from '../../../src/runtime/events/handlers/structured-logger';
 import { dispatchRuntimeEvent } from '../../../src/runtime/events/dispatch';
+import { parseAnalysed } from '../../helpers/analysed';
 
 const SOURCE = `
 persona Writer { intent: "Write" }
@@ -22,7 +22,7 @@ workflow Draft {
 `;
 
 function load(runtime = createRuntime()) {
-  const parsed = parse(SOURCE);
+  const parsed = parseAnalysed(SOURCE);
   if (!parsed.ok) throw new Error('parse failed');
   expect(parsed.value.errors).toEqual([]);
   runtime.load(parsed.value.program);

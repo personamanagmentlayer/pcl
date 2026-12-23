@@ -1,0 +1,79 @@
+// The program `test_generated_module_typing.py` generates a Python module
+// from (`pcl gen -t python`): one declaration per row of ADR-073 D5 amended's
+// table, so `mypy --strict` checks every spelling the target writes.
+
+enum Channel { Email, Sms = "text", Fax = 3, Pager = true }
+enum Rigor { Quick = "a quick pass", Audit = "a line-by-line audit" }
+
+type Priority = "low" | "high" | 1 | true
+type Counts = Map<String, Int>
+type ByChannel = Map<Channel, Int>
+type Tags = Set<String>
+type Pair = Tuple<String, Int>
+type Outcome = Result<Int, String>
+type Anything = Any
+type Box<T = Int> = { value: T }
+type Named = { name: String }
+type Aged = { age: Int }
+type Person = Named & Aged
+type Ticket = {
+  title: String,
+  "first-name"?: String,
+  "class": Int,
+  __hidden: Bool,
+  note?: String,
+  maybe: Option<Int>,
+  later?: Option<String>,
+  channel: Channel,
+  priority: Priority,
+  tags: Tags,
+  counts: Counts,
+  byChannel: ByChannel,
+  pair: Pair,
+  outcome: Outcome,
+  extra: Anything,
+  box: Box<String>,
+  meta: { size: Int, labels: Array<String> }
+}
+
+capability search {
+  description: "Search the ticket base"
+  input { query: String, channel: Channel, page: Int? }
+  output { hits: Array<{ title: String, score: Float }> }
+}
+
+module Tools {
+  export capability lookup {
+    input { key: String }
+    output { value: String }
+  }
+}
+
+persona Reviewer {
+  param rigor: Rigor
+  param channel: Channel = Channel.Email
+  intent: `Review with ${rigor}, answering by ${channel}`
+  capabilities: [search, Tools::lookup]
+}
+
+persona Concierge {
+  slot customer: Name(max: 48)
+  intent: `Assist ${customer}`
+}
+
+persona Helper {
+  intent: "help"
+}
+
+team Desk { members: [Helper] }
+
+workflow Triage {
+  input: { ticket: Ticket, person: Person, rigor: Rigor }
+  output: { accepted: Bool, channel: Channel }
+  steps: Reviewer(rigor: input.rigor)
+}
+
+workflow Echo {
+  input: String
+  steps: Helper
+}

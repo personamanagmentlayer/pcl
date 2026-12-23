@@ -5,7 +5,13 @@ one command. The server speaks MCP over **stdio**; remote MCP over HTTP is not
 provided. The protocol details (tools, resources, errors, library API) are in
 the [MCP reference](./mcp/README.md).
 
-Verified by running the launcher on 2026-10-17.
+This is the one page for wiring a client; the [MCP reference](./mcp/README.md)
+specifies what the server offers. Verified by running the launcher on
+2026-10-17, re-verified 2026-12-20 (`pcl serve mcp` exchanging the JSON-RPC
+lines of [Checking the server by hand](#checking-the-server-by-hand)). Nothing
+here was exercised against a real Claude Code, Claude Desktop, Cursor or VS Code
+session — this host has no route to any of them — so the client blocks below
+are the command form the launcher expects, not a recording of a client run.
 
 ## 1. Write a PCL file
 
@@ -40,7 +46,7 @@ pcl serve mcp team.pcl
 `pcl run` compiles it. Without a provider key, stderr says:
 
 ```
-No provider: set ANTHROPIC_API_KEY or OPENAI_API_KEY to offer persona_execute, team_execute and workflow_run. Serving discovery only.
+No provider: set ANTHROPIC_API_KEY or OPENAI_API_KEY, or name one with --provider, to offer persona_execute, team_execute and workflow_run. Serving discovery only.
 pcl serve mcp: serving team.pcl over stdio (2 persona(s), 1 team(s), 0 workflow(s))
 ```
 
@@ -116,13 +122,31 @@ against real projects):
 ```
 
 Use an absolute path for the PCL file: the client chooses the working
-directory. Omit `env` to serve discovery only. For Claude Code:
+directory. Omit `env` to serve discovery only. Do not commit a configuration
+file that contains a key. For Claude Code:
 
 ```bash
 claude mcp add pcl -- pcl serve mcp /absolute/path/to/team.pcl
 ```
 
-More on clients in [mcp/claude-code-integration.md](./mcp/claude-code-integration.md).
+and give the server its key through the client's own mechanism for an MCP
+server's environment, or the configuration form above.
+
+### Checking the server by hand
+
+The server reads one JSON-RPC message per line on stdin. This is the whole
+check, with no provider:
+
+```bash
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"team_list","arguments":{}}}' \
+  | pcl serve mcp team.pcl
+```
+
+stdout carries the JSON-RPC answers; the "No provider" notice and the
+"serving ..." line go to stderr. The server stops when stdin closes.
 
 ## 4. What the client sees
 

@@ -62,6 +62,7 @@ import {
   type ErrorCodeType,
   type Span,
 } from '../types';
+import { derivedProgram } from './analysed';
 import { slotHoleText, slotSpec, type SlotSpec } from './slot-shape';
 import {
   bareNameHint,
@@ -324,6 +325,65 @@ const TRACES = new WeakMap<object, NamedValueTrace>();
 /** What `node` was folded from, or undefined when it was written as is. */
 export function namedValueTrace(node: object): NamedValueTrace | undefined {
   return TRACES.get(node);
+}
+
+/**
+ * A folded workflow condition as a document writes it: each enum member the
+ * fold made its name goes back to the member it was (`Channel.Sms`). That is
+ * the one spelling a condition compares an enum with (ADR-043 D7, F-U4) — a
+ * name written as a string is refused — so a re-read document names the
+ * member, as its source did, and re-folds to the same condition.
+ */
+export function conditionAsWritten(expr: AST.Expression): AST.Expression {
+  const trace = TRACES.get(expr);
+  if (
+    trace !== undefined &&
+    expr.kind === 'StringLiteral' &&
+    trace.source.kind === 'MemberExpression' &&
+    trace.source.property.name === expr.value
+  ) {
+    return trace.source;
+  }
+  switch (expr.kind) {
+    case 'BinaryExpression': {
+      const left = conditionAsWritten(expr.left);
+      const right = conditionAsWritten(expr.right);
+      return left === expr.left && right === expr.right
+        ? expr
+        : { ...expr, left, right };
+    }
+    case 'UnaryExpression': {
+      const argument = conditionAsWritten(expr.argument);
+      return argument === expr.argument ? expr : { ...expr, argument };
+    }
+    case 'ParenthesizedExpression': {
+      const expression = conditionAsWritten(expr.expression);
+      return expression === expr.expression ? expr : { ...expr, expression };
+    }
+    case 'ArrayExpression': {
+      let changed = false;
+      const elements = expr.elements.map((element) => {
+        if (element === null || element.kind === 'SpreadElement')
+          return element;
+        const next = conditionAsWritten(element);
+        if (next !== element) changed = true;
+        return next;
+      });
+      return changed ? { ...expr, elements } : expr;
+    }
+    case 'CallExpression': {
+      let changed = false;
+      const args = expr.arguments.map((argument) => {
+        if (argument.kind === 'SpreadElement') return argument;
+        const next = conditionAsWritten(argument);
+        if (next !== argument) changed = true;
+        return next;
+      });
+      return changed ? { ...expr, arguments: args } : expr;
+    }
+    default:
+      return expr;
+  }
 }
 
 /** One persona constant in an effective persona's table. */
@@ -671,6 +731,11 @@ interface Env {
    * is, for E_SEMANTIC_147.
    */
   readonly personaRefusal: string | null;
+  /**
+   * Inside a workflow condition (`when:`, an `if` step, a loop bound): an
+   * enum member folds to its name, the data a run carries (F-U4).
+   */
+  readonly condition?: boolean;
 }
 
 /** A value refused in load mode: the program was never analysed. */
@@ -1380,7 +1445,13 @@ class Folder {
         );
         return null;
       }
-      const literal = literalExpressionOf(value, expr.span);
+      // In a workflow condition a member is compared with what a run carries:
+      // its name (ADR-043 D7, F-U4). Everywhere else — a setting, a text —
+      // it folds to its value, as ADR-042 has it.
+      const literal = literalExpressionOf(
+        env.condition === true ? member.name.name : value,
+        expr.span
+      );
       return {
         value: literal,
         size: literalSize(literal),
@@ -2163,6 +2234,10 @@ class ProgramFold {
       case 'WorkflowConditionDeclaration':
       case 'WorkflowConditionalExpr':
       case 'WorkflowLoopExpr':
+        return this.slots(node as Record<string, unknown>, {
+          ...env,
+          condition: true,
+        });
       case 'MergeArgument':
         return this.slots(node as Record<string, unknown>, env);
       case 'ConstraintBlock': {
@@ -2927,7 +3002,10 @@ function run(
   return {
     fold,
     program:
-      statements === program.statements ? program : { ...program, statements },
+      // Each value folded to the literal the analysis checked it names.
+      statements === program.statements
+        ? program
+        : derivedProgram(program, statements),
   };
 }
 

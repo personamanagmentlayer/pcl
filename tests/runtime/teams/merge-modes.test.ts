@@ -24,9 +24,9 @@ import {
   type TeamInstance,
 } from '../../../src/runtime';
 import { createRuntime } from '../../../src/runtime';
-import { parse } from '../../../src/parser';
 import { MockProvider } from '../../../src/runtime/providers/mock';
 import { analyze } from '../../../src/semantic';
+import { parse } from '../../../src/parser';
 import { ErrorCode, type MergeMode } from '../../../src/types';
 import { MERGE_MODE_SET } from '../../../src/runtime/cognitive';
 import { ScriptedProvider } from '../../../src/eval/scripted-provider';
@@ -34,6 +34,7 @@ import {
   ProviderInvocationError,
   WorkflowConfigurationError,
 } from '../../../src/runtime/workflow/errors';
+import { parseAnalysed, itByHost, hostVouched } from '../../helpers/analysed';
 
 const MESSAGE: Message = {
   id: 'm1',
@@ -289,8 +290,8 @@ describe('an unknown merge mode', () => {
 team T { members: [P] merge: ${mode} }`;
 
   function analyzed(mode: string) {
-    const parsed = parse(team(mode));
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(team(mode));
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
     const result = analyze(parsed.value.program);
     if (!result.ok) throw new Error('analyze() is expected to return Ok');
@@ -313,11 +314,11 @@ team T { members: [P] merge: ${mode} }`;
     expect(diagnostics[0]!.message).toContain('merge: debate');
   });
 
-  it('is refused by the runtime too, which never defaults', () => {
+  itByHost('is refused by the runtime too, which never defaults', () => {
     // An AST can be built programmatically or loaded without analysis, so the
     // guarantee may not live in the analyzer alone (ADR-002 A1).
     const { program } = analyzed('bogus');
-    expect(() => createRuntime({}).load(program)).toThrow(
+    expect(() => createRuntime({}).load(program, hostVouched())).toThrow(
       /declares merge mode "bogus"/
     );
   });
@@ -330,9 +331,10 @@ team T { members: [P] merge: ${mode} }`;
         mode === 'weighted'
           ? `merge: weighted weights { P: 1 }`
           : `merge: ${mode}`;
-      const parsed = parse(`persona P { intent: "x" }
+      const parsed = parseAnalysed(`persona P { intent: "x" }
 team T { members: [P] ${body} }`);
-      if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+      if (!parsed.ok)
+        throw new Error('parseAnalysed() is expected to return Ok');
       const result = analyze(parsed.value.program);
       if (!result.ok) throw new Error('analyze() is expected to return Ok');
       expect(result.value.errors, mode).toEqual([]);
@@ -720,8 +722,8 @@ team Panel {
 }`;
 
   function loaded(source: string) {
-    const parsed = parse(source);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(source);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     expect(parsed.value.errors).toEqual([]);
     const analyzed = analyze(parsed.value.program);
     if (!analyzed.ok) throw new Error('analyze() is expected to return Ok');
@@ -752,8 +754,9 @@ team Panel {
 
   it('a refresh does not promote a default lead to a declared one', () => {
     const { runtime } = loaded(PANEL);
-    const replacement = parse(`persona Alpha { intent: "a, revised" }`);
-    if (!replacement.ok) throw new Error('parse() is expected to return Ok');
+    const replacement = parseAnalysed(`persona Alpha { intent: "a, revised" }`);
+    if (!replacement.ok)
+      throw new Error('parseAnalysed() is expected to return Ok');
     const decl = replacement.value.program.statements[0] as never;
 
     // The swap refreshes every team holding Alpha (`refreshTeams`).
@@ -775,8 +778,9 @@ team Panel {
         'primary: Alpha\n  conflict: Beta > Alpha'
       )
     );
-    const replacement = parse(`persona Beta { intent: "b, revised" }`);
-    if (!replacement.ok) throw new Error('parse() is expected to return Ok');
+    const replacement = parseAnalysed(`persona Beta { intent: "b, revised" }`);
+    if (!replacement.ok)
+      throw new Error('parseAnalysed() is expected to return Ok');
     expect(
       runtime.replacePersona(replacement.value.program.statements[0] as never)
         .ok
@@ -787,20 +791,44 @@ team Panel {
     expect(team.getState().primarySource).toBe('declared');
   });
 
-  it('refuses a member that is not a loaded persona instead of running a smaller team', () => {
-    // `members: [Inner, C]` with `Inner` a team loaded as a team of one, `C`:
-    // the lead, the quorum and the conflict order were then computed on
+  it('is refused by the analyzer before any member is ever counted (E_SEMANTIC_232)', () => {
+    // `members: [Inner, C]` with `Inner` a team: nesting a team inside
+    // another team's members is refused at analysis (E_SEMANTIC_232), before
+    // the runtime ever computes a lead, a quorum or a conflict order on
     // members the file never chose.
-    const parsed = parse(`
+    const source = `
 persona A { intent: "a" }
 persona B { intent: "b" }
 persona C { intent: "c" }
 team Inner { members: [A, B] }
-team Outer { members: [Inner, C] }`);
+team Outer { members: [Inner, C] }`;
+    const parsed = parse(source);
     if (!parsed.ok) throw new Error('parse() is expected to return Ok');
-    expect(parsed.value.errors).toEqual([]);
-    expect(() => createRuntime().load(parsed.value.program)).toThrow(
-      /Team "Outer" lists "Inner" \(a team: a team member is a persona\), which is not a loaded persona/
-    );
+    const result = analyze(parsed.value.program);
+    if (!result.ok) throw new Error('analyze() is expected to return Ok');
+    expect(result.value.errors.map((e) => `${e.code}: ${e.message}`)).toEqual([
+      expect.stringContaining('E_SEMANTIC_232: Inner is a team, not a persona'),
+    ]);
   });
+
+  itByHost(
+    'the runtime refuses the same member too, for an AST that skipped analysis',
+    () => {
+      // Defense in depth (ADR-002 A1): an AST built by hand, or loaded
+      // without analysis, is not protected by the analyzer alone.
+      const source = `
+persona A { intent: "a" }
+persona B { intent: "b" }
+persona C { intent: "c" }
+team Inner { members: [A, B] }
+team Outer { members: [Inner, C] }`;
+      const parsed = parse(source);
+      if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+      expect(() =>
+        createRuntime().load(parsed.value.program, hostVouched())
+      ).toThrow(
+        /Team "Outer" lists "Inner" \(a team: a team member is a persona\), which is not a loaded persona/
+      );
+    }
+  );
 });

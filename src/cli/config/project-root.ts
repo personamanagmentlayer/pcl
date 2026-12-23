@@ -22,6 +22,7 @@
  * what "this project" means.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -35,6 +36,55 @@ import { dirname, join } from 'node:path';
  */
 const PROJECT_MARKERS = ['pcl.json', '.pcl'] as const;
 
+/** True in the engine (ADR-073 E2): walks stop at the request's root. */
+let confined = false;
+
+/**
+ * The root the host named for the request in progress (a real path), carried
+ * through its synchronous and asynchronous work alike. Per request, never
+ * accumulated: what a load sees cannot depend on which roots came before.
+ */
+const ceiling = new AsyncLocalStorage<string | undefined>();
+
+/**
+ * Confines every later walk up: it examines nothing above the root of the
+ * request in progress, and nothing at all outside a request or under no root.
+ * Called once, by the engine.
+ */
+export function confineProjectDiscovery(): void {
+  confined = true;
+}
+
+/** Runs `body` with `root` (a real path, or none) as the ceiling of every walk up it makes. */
+export function withProjectCeiling<T>(
+  root: string | undefined,
+  body: () => T
+): T {
+  return ceiling.run(root, body);
+}
+
+/**
+ * The directories a walk up from `from` may examine, nearest first, when the
+ * walk is confined: up to and including the request's root, none when `from`
+ * is not under it or there is no root. Null when the walk is not confined.
+ * Every walk up the loader makes (project root, repository root) goes through
+ * it, so none looks above the root the host named.
+ */
+export function confinedAncestors(from: string): string[] | null {
+  if (!confined) return null;
+  const root = ceiling.getStore();
+  if (root === undefined) return [];
+  const chain: string[] = [];
+  let at = from;
+  for (;;) {
+    chain.push(at);
+    if (at === root) return chain;
+    const up = dirname(at);
+    if (up === at || up === '') return [];
+    at = up;
+  }
+}
+
 /**
  * The nearest ancestor of `from` that looks like a PCL project, or null.
  *
@@ -42,6 +92,10 @@ const PROJECT_MARKERS = ['pcl.json', '.pcl'] as const;
  * `~/.pcl` is the *global* configuration, never a project. Without that stop,
  * running PCL anywhere under the home directory would have found `~/.pcl` and
  * silently treated the whole home directory as one project.
+ *
+ * Confined (the engine), it stops at the root the host named for the request,
+ * and examines nothing when `from` is not under it: a project whose
+ * `pcl.json` is above that root is not seen, and its files are not read.
  */
 export function findProjectRoot(from: string = process.cwd()): string | null {
   const home = homedir();
@@ -50,6 +104,17 @@ export function findProjectRoot(from: string = process.cwd()): string | null {
   // stops moving, which is the filesystem root on every platform, and keeping
   // the dependency surface this small is what lets the module be exercised
   // with a mocked `node:path`.
+  const chain = confinedAncestors(from);
+  if (chain !== null) {
+    for (const directory of chain) {
+      if (directory === home) continue;
+      for (const marker of PROJECT_MARKERS) {
+        if (existsSync(join(directory, marker))) return directory;
+      }
+    }
+    return null;
+  }
+
   let current = from;
   for (;;) {
     if (current !== home) {

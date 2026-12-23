@@ -1,739 +1,215 @@
-# Provider Troubleshooting Guide
+# Provider Troubleshooting
 
-Solutions to common issues when using PCL providers.
+Two kinds of failure reach you. **Refusals PCL makes itself** come before any
+request leaves the process: each names its cause, and the fix is on your side
+of the configuration. **Failures at the vendor** — network, credentials, quota —
+come back from the provider's API.
 
-## Table of Contents
-
-- [Connection Issues](#connection-issues)
-- [Authentication Errors](#authentication-errors)
-- [Rate Limiting](#rate-limiting)
-- [Cost Issues](#cost-issues)
-- [Performance Problems](#performance-problems)
-- [Provider-Specific Issues](#provider-specific-issues)
+The guide to the provider surface is [README.md](./README.md); the one-page
+tables are in [quick-reference.md](./quick-reference.md).
 
 ---
 
-## Connection Issues
+## Refusals PCL makes
 
-### Error: "Failed to connect to provider"
+### `No AI provider configured`
 
-**Symptoms**: Requests timeout or connection refused
+```text
+Error: No AI provider configured: set ANTHROPIC_API_KEY or OPENAI_API_KEY, or name one of anthropic, openai, gemini, mistral, deepseek, groq, cohere, azure, bedrock or ollama with --provider (credentials are never read from arguments)
+```
 
-**Solutions**:
+The command line detects only `anthropic` and `openai` from their keys. Set one
+of the two, or name the type with `--provider <type>` and set its variables
+(table in the [quick reference](./quick-reference.md#the-ten-types)). Exit
+code `2`.
 
-1. **Check internet connection**
+### `Provider "<type>" requires the … environment variable`
 
-   ```bash
-   ping 8.8.8.8
-   ```
+```text
+Error: Provider "gemini" requires the GOOGLE_API_KEY environment variable
+```
 
-2. **Verify API endpoint is accessible**
+The type is known and a required variable is unset or blank. Gemini reads
+`GOOGLE_API_KEY`, not `GEMINI_API_KEY`; Azure needs three variables; Bedrock
+needs only `AWS_REGION`. Values are trimmed before use, and never echoed.
 
-   ```bash
-   # For Anthropic
-   curl https://api.anthropic.com/v1/messages
+### `Persona "X" declares provider "Y", which the host has not registered`
 
-   # For OpenAI
-   curl https://api.openai.com/v1/chat/completions
+```text
+Error: Persona "Assistant" declares provider "anthropic", which the host has not registered. No provider is registered: pass them as createRuntime({ providers: new Map([["anthropic", provider]]) }).
+```
 
-   # For Gemini
-   curl https://generativelanguage.googleapis.com/v1/models
-   ```
+The file says `provider: anthropic` (or names `anthropic` in a
+`providers { }` block), and no provider is registered under that **key**.
+`--provider` does not register keys — it sets the default provider only. On
+the command line, register the key:
 
-3. **Check firewall/proxy settings**
+```bash
+pcl run app.pcl --input "hello" --provider-name anthropic=anthropic
+```
 
-   ```typescript
-   // If behind a proxy
-   import { HttpsProxyAgent } from 'https-proxy-agent';
+In TypeScript, pass it in `createRuntime({ providers: new Map([['anthropic', client]]) })`.
+The refusal happens at load, so nothing has run. (The message names the
+library call even under the CLI; `--provider-name` is the CLI's way to make
+it.)
 
-   const provider = new OpenAIProvider({
-     apiKey: process.env.OPENAI_API_KEY!,
-     // Add proxy configuration if needed
-   });
-   ```
+### `Persona "X" has no AI provider configured`
 
-4. **For Ollama: Ensure server is running**
+```text
+Persona "Assistant" has no AI provider configured: the call is refused rather than answered with a placeholder. Attach one with createRuntime({ providers }), runtime.setDefaultProvider() or runtime.setPersonaProvider(), or pass it as the fourth argument of createPersona()
+```
 
-   ```bash
-   # Start Ollama server
-   ollama serve
+A library host loaded a persona and never gave it a provider. The runtime
+refuses (`WorkflowConfigurationError`, `NO_PROVIDER`) instead of inventing an
+answer. In tests, attach a `ScriptedProvider` (`@pcl/sdk/eval`).
 
-   # Verify it's running
-   curl http://localhost:11434/api/version
-   ```
+### `declares tier '…' but the host did not map it`
 
-### Error: "Request timeout"
+```text
+Persona 'Formatter' declares tier 'fast' but the host did not map it: createRuntime({ tierModels: { fast: { model: '<model id>' } } })
+```
 
-**Symptoms**: Requests hang and eventually timeout
+The persona declares `tier:` and no model is mapped for it. On the command
+line, pass `--tier fast=<model>`; in TypeScript, `createRuntime({ tierModels })`.
 
-**Solutions**:
+### `Provider "…" was asked for model "…", which is not one of its own`
 
-1. **Increase timeout**
+`ModelNotOwnedError`: the model id the persona resolved to belongs to another
+vendor's namespace — typically a `tierModels` entry with a model and no
+provider, paired with a default provider of a different vendor, or a
+`model:` pinned on a persona whose `providers { }` block crosses vendors. Give
+the tier its own provider (`{ model, provider }`), or pin a model the provider
+serves. See
+[Which provider, and which model](../reference/LANGUAGE.md#which-provider-and-which-model).
 
-   ```typescript
-   const chain = registry.createFallbackChain()
-     .withTimeout(60000) // 60 seconds instead of default 30
-     .build(...);
-   ```
+### `declares no vision … and the request carries images`
 
-2. **Reduce request size**
+```text
+Provider "deepseek" declares no vision (capabilities.vision: false), and the request carries images. They are refused rather than dropped: the model would answer about a picture it never saw. Send them through a provider that declares vision.
+```
 
-   ```typescript
-   // If sending large context
-   const response = await provider.generateResponse({
-     prompt: largeText.slice(0, 10000), // Limit context size
-     maxTokens: 500, // Limit response size
-   });
-   ```
+Images go only to a provider declaring `vision: true` (Anthropic, OpenAI,
+Gemini, Azure, Bedrock, Ollama with a vision model).
 
-3. **Use streaming for long responses**
-   ```typescript
-   // Streaming starts faster
-   for await (const chunk of provider.streamResponse({ prompt })) {
-     process.stdout.write(chunk.content);
-   }
-   ```
+### `Rate limiter configuration has unknown key(s)`
 
----
-
-## Authentication Errors
-
-### Error: "Invalid API key"
-
-**Symptoms**: 401 Unauthorized, "Invalid authentication"
-
-**Solutions**:
-
-1. **Verify API key is correct**
-
-   ```bash
-   # Check environment variable
-   echo $OPENAI_API_KEY
-
-   # Check .env file
-   cat .env | grep API_KEY
-   ```
-
-2. **Ensure no extra spaces/characters**
-
-   ```typescript
-   // ✅ Good
-   apiKey: process.env.OPENAI_API_KEY!.trim();
-
-   // ❌ Bad - may have trailing spaces
-   apiKey: process.env.OPENAI_API_KEY!;
-   ```
-
-3. **Check key has correct permissions**
-   - Anthropic: Verify at https://console.anthropic.com/
-   - OpenAI: Check at https://platform.openai.com/api-keys
-   - Google: Verify at https://makersuite.google.com/app/apikey
-
-4. **Regenerate key if needed**
-
-### Error: "API key not found"
-
-**Symptoms**: TypeError: Cannot read property of undefined
-
-**Solutions**:
-
-1. **Load environment variables**
-
-   ```typescript
-   import 'dotenv/config'; // Add this at the top
-
-   const provider = new OpenAIProvider({
-     apiKey: process.env.OPENAI_API_KEY!,
-   });
-   ```
-
-2. **Check .env file location**
-
-   ```bash
-   # .env should be in project root
-   ls -la .env
-   ```
-
-3. **Add .env to .gitignore**
-   ```gitignore
-   .env
-   .env.local
-   .env.*.local
-   ```
-
-### Azure: "Resource not found"
-
-**Solutions**:
-
-1. **Verify resource name**
-
-   ```typescript
-   // Extract from full endpoint: https://MY-RESOURCE.openai.azure.com/
-   const provider = new AzureOpenAIProvider({
-     apiKey: process.env.AZURE_OPENAI_API_KEY!,
-     resourceName: 'MY-RESOURCE', // Not the full URL!
-     deployment: 'gpt-4-deployment',
-   });
-   ```
-
-2. **Check deployment name**
-   ```bash
-   # List deployments
-   az cognitiveservices account deployment list \
-     --name MY-RESOURCE \
-     --resource-group MY-RESOURCE-GROUP
-   ```
-
-### AWS Bedrock: "Access denied"
-
-**Solutions**:
-
-1. **Verify AWS credentials**
-
-   ```bash
-   aws sts get-caller-identity
-   ```
-
-2. **Check IAM permissions**
-
-   ```json
-   {
-     "Effect": "Allow",
-     "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
-     "Resource": "*"
-   }
-   ```
-
-3. **Enable model access**
-   - Go to AWS Bedrock console
-   - Request access to models (Claude, Titan, etc.)
-   - Wait for approval (can take a few hours)
-
-4. **Check for a redirected endpoint**
-
-   `BedrockProvider` builds a stock AWS SDK v3 `BedrockRuntimeClient`, which
-   honors `AWS_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`) if either
-   is set in the environment — this is the AWS SDK's own resolution, not PCL
-   code. A stale or incorrect value there sends every request to the wrong
-   endpoint and can surface as an access-denied or connection error that
-   looks credential-related.
+`ProviderRegistry.register(provider, { rateLimiter })` accepts exactly
+`maxRequests`, `windowMs`, `maxTokens`, `queueRequests` and `maxQueueSize`.
+A spelling from another library is refused with its replacement —
+`requestsPerMinute` → `maxRequests` with `windowMs: 60000`,
+`tokensPerMinute` → `maxTokens` with `windowMs: 60000`, `enableQueuing` →
+`queueRequests`, `maxQueue` → `maxQueueSize`.
 
 ---
 
-## Rate Limiting
-
-### Error: "Rate limit exceeded"
-
-**Symptoms**: 429 Too Many Requests
-
-**Solutions**:
-
-1. **Implement rate limiting**
-
-   ```typescript
-   registry.register(provider, {
-     rateLimiter: {
-       maxRequests: 60, // Match your API tier
-       maxTokens: 100_000,
-       queueRequests: true, // Queue excess requests
-     },
-   });
-   ```
-
-2. **Use exponential backoff**
-
-   ```typescript
-   async function generateWithRetry(prompt: string, maxRetries = 3) {
-     for (let i = 0; i < maxRetries; i++) {
-       try {
-         return await provider.generateResponse({ prompt });
-       } catch (error: any) {
-         if (error.status === 429 && i < maxRetries - 1) {
-           const delay = Math.pow(2, i) * 1000; // 1s, 2s, 4s
-           console.log(`Rate limited, retrying in ${delay}ms...`);
-           await new Promise((resolve) => setTimeout(resolve, delay));
-         } else {
-           throw error;
-         }
-       }
-     }
-   }
-   ```
-
-3. **Batch requests**
-
-   ```typescript
-   // Instead of many small requests
-   const results = [];
-   for (const item of items) {
-     const result = await provider.generateResponse({ prompt: item });
-     results.push(result);
-     await new Promise((resolve) => setTimeout(resolve, 100)); // Delay
-   }
-   ```
-
-4. **Upgrade API tier**
-   - Check provider's pricing page for higher rate limits
-   - Contact support for enterprise limits
-
-### Tokens Per Minute Exceeded
-
-**Solutions**:
-
-1. **Track token usage**
-
-   ```typescript
-   const stats = registry.getRateLimitStats('openai');
-   console.log('Tokens used:', stats?.tokensInWindow);
-   console.log('Tokens remaining:', stats?.tokensRemaining);
-   ```
-
-2. **Reduce tokens per request**
-
-   ```typescript
-   const response = await provider.generateResponse({
-     prompt,
-     maxTokens: 500, // Limit output
-   });
-   ```
-
-3. **Use cheaper models**
-   ```typescript
-   // Switch from GPT-4 to GPT-3.5
-   const provider = new OpenAIProvider({
-     apiKey: process.env.OPENAI_API_KEY!,
-     defaultModel: 'gpt-3.5-turbo', // 10x more tokens/minute
-   });
-   ```
-
----
-
-## Cost Issues
-
-### Unexpected High Costs
-
-**Solutions**:
-
-1. **Monitor costs in real-time**
-
-   ```typescript
-   const stats = registry.getCostStats();
-   console.log('Total cost:', stats.global.totalCost);
-   console.log('By provider:', stats.global.byProvider);
-   console.log('By model:', stats.global.byModel);
-
-   if (stats.global.totalCost > 10.0) {
-     console.warn('⚠️  Cost threshold exceeded!');
-   }
-   ```
-
-2. **Set cost limits**
-
-   ```typescript
-   async function generateWithCostLimit(prompt: string, maxCost: number) {
-     const currentCost = registry.getCostStats().global.totalCost;
-
-     if (currentCost >= maxCost) {
-       throw new Error(`Cost limit reached: $${currentCost.toFixed(2)}`);
-     }
-
-     return await registry.generateWithTracking('openai', { prompt });
-   }
-   ```
-
-3. **Use cost-effective models**
-
-   ```typescript
-   // Gemini Flash: $0.075/$0.30 per 1M tokens
-   const geminiFlash = new GeminiProvider({
-     apiKey: process.env.GOOGLE_API_KEY!,
-     defaultModel: 'gemini-1.5-flash',
-   });
-
-   // DeepSeek: $0.14/$0.28 per 1M tokens (cheapest cloud)
-   const deepseek = new DeepSeekProvider({
-     apiKey: process.env.DEEPSEEK_API_KEY!,
-   });
-
-   // Ollama: FREE (local)
-   const ollama = new OllamaProvider({});
-   ```
-
-4. **Optimize prompts**
-
-   ```typescript
-   // ❌ Wasteful - sending large context every time
-   const response = await provider.generateResponse({
-     prompt: `${largeDocument}\n\nQuestion: ${question}`,
-   });
-
-   // ✅ Better - summarize first, then ask
-   const summary = await cheapProvider.generateResponse({
-     prompt: `Summarize: ${largeDocument}`,
-     maxTokens: 500,
-   });
-
-   const answer = await provider.generateResponse({
-     prompt: `Based on this summary: ${summary.content}\n\nQuestion: ${question}`,
-   });
-   ```
-
-5. **Export and analyze costs**
-
-   ```typescript
-   const tracker = registry.getCostTracker('openai');
-
-   // Export to CSV for analysis
-   const csv = tracker.exportCSV();
-   await fs.writeFile('costs.csv', csv);
-
-   // Or JSON
-   const json = tracker.exportJSON();
-   console.log(json);
-   ```
-
-### Wrong Cost Calculations
-
-**Solutions**:
-
-1. **Verify model pricing**
-
-   ```typescript
-   import { KNOWN_MODEL_PRICING } from '@pcl/sdk';
-
-   console.log(KNOWN_MODEL_PRICING['gpt-4-turbo']);
-   // { inputCostPer1M: 10.0, outputCostPer1M: 30.0, ... }
-   ```
-
-2. **Update pricing if outdated**
-
-   ```typescript
-   const calculator = new CostCalculator();
-
-   // Add or update pricing
-   calculator.setPricing('gpt-4-turbo', {
-     modelId: 'gpt-4-turbo',
-     provider: 'openai',
-     inputCostPer1M: 10.0, // Current price
-     outputCostPer1M: 30.0,
-   });
-   ```
-
----
-
-## Performance Problems
-
-### Slow Response Times
-
-**Solutions**:
-
-1. **Use faster models**
-
-   ```typescript
-   // ✅ Fast options
-   -gemini -
-     1.5 -
-     flash(fastest, cheap) -
-     claude -
-     3 -
-     haiku(fast, cheap) -
-     gpt -
-     3.5 -
-     turbo(fast) -
-     deepseek -
-     chat(fast, cheapest) -
-     // ❌ Slower options
-     gpt -
-     4(slower, expensive) -
-     claude -
-     3 -
-     opus(slower, expensive);
-   ```
-
-2. **Reduce maxTokens**
-
-   ```typescript
-   const response = await provider.generateResponse({
-     prompt,
-     maxTokens: 200, // Faster than 2000
-   });
-   ```
-
-3. **Use streaming**
-
-   ```typescript
-   // Shows first tokens faster
-   for await (const chunk of provider.streamResponse({ prompt })) {
-     process.stdout.write(chunk.content);
-   }
-   ```
-
-4. **Parallel requests**
-
-   ```typescript
-   // Sequential (slow)
-   const r1 = await provider.generateResponse({ prompt: 'Q1' });
-   const r2 = await provider.generateResponse({ prompt: 'Q2' });
-
-   // Parallel (fast)
-   const [r1, r2] = await Promise.all([
-     provider.generateResponse({ prompt: 'Q1' }),
-     provider.generateResponse({ prompt: 'Q2' }),
-   ]);
-   ```
-
-### Memory Issues
-
-**Solutions**:
-
-1. **Stream large responses**
-
-   ```typescript
-   // ❌ Stores entire response in memory
-   const response = await provider.generateResponse({
-     prompt: 'Write a 10,000 word essay',
-   });
-
-   // ✅ Process chunks incrementally
-   let fullResponse = '';
-   for await (const chunk of provider.streamResponse({
-     prompt: 'Write a 10,000 word essay',
-   })) {
-     // Process chunk immediately
-     processChunk(chunk.content);
-   }
-   ```
-
-2. **Limit conversation history**
-
-   ```typescript
-   // Keep only recent messages
-   const MAX_HISTORY = 10;
-   const history = conversation.messages.slice(-MAX_HISTORY);
-
-   const response = await provider.generateResponse({
-     history,
-     prompt: newMessage,
-   });
-   ```
-
-3. **Clear cost tracking periodically**
-
-   ```typescript
-   // Reset tracking daily
-   setInterval(
-     () => {
-       const stats = registry.getCostStats();
-       console.log('Daily cost:', stats.global.totalCost);
-
-       // Export and reset
-       await saveCostReport(stats);
-       registry.resetCostTracking();
-     },
-     24 * 60 * 60 * 1000
-   );
-   ```
-
----
-
-## Provider-Specific Issues
-
-### Gemini: "API key not valid"
-
-**Solutions**:
-
-1. Get API key from https://makersuite.google.com/app/apikey
-2. Ensure it's a Google AI API key (not Google Cloud)
-3. Check project has Generative Language API enabled
-
-### DeepSeek: Connection issues
-
-**Solutions**:
-
-1. Verify base URL is correct: `https://api.deepseek.com/v1`
-2. Check API key format (should start with `sk-`)
-3. Ensure you're using the correct endpoint (not OpenAI's)
-
-### Ollama: "Connection refused"
-
-**Solutions**:
-
-1. **Start Ollama server**
-
-   ```bash
-   ollama serve
-   ```
-
-2. **Check if running**
-
-   ```bash
-   curl http://localhost:11434/api/version
-   ```
-
-3. **Change port if needed**
-
-   ```typescript
-   const provider = new OllamaProvider({
-     host: 'http://localhost:11434', // Custom port
-   });
-   ```
-
-4. **Pull models**
-   ```bash
-   ollama pull llama2
-   ollama pull mistral
-   ollama list # See installed models
-   ```
-
-### Azure: "Deployment not found"
-
-**Solutions**:
-
-1. **Verify deployment name**
-
-   ```bash
-   az cognitiveservices account deployment list \
-     --name <resource-name> \
-     --resource-group <resource-group>
-   ```
-
-2. **Use exact deployment name**
-   ```typescript
-   // Use deployment name, not model name
-   const provider = new AzureOpenAIProvider({
-     deployment: 'my-gpt-4-deployment', // Deployment name
-     // NOT: deployment: 'gpt-4', ❌
-   });
-   ```
-
-### AWS Bedrock: "Model not enabled"
-
-**Solutions**:
-
-1. **Enable model access**
-   - Go to AWS Bedrock console
-   - Navigate to "Model access"
-   - Request access to models
-   - Wait for approval
-
-2. **Check region availability**
-
-   ```typescript
-   // Claude 3 available in: us-east-1, us-west-2, eu-central-1
-   const provider = new BedrockProvider({
-     region: 'us-east-1',
-   });
-   ```
-
-3. **Verify model ID**
-
-   ```typescript
-   // ✅ Correct format
-   model: 'anthropic.claude-3-haiku-20240307-v1:0';
-
-   // ❌ Wrong format
-   model: 'claude-3-haiku';
-   ```
-
----
-
-## General Debugging
-
-### Enable Debug Logging
+## Failures at the vendor
+
+None of the following could be reproduced from the host this page was written
+on, which has no network route to any provider: they describe the vendor's
+side and the PCL knobs that bear on it.
+
+### Connection errors and timeouts
+
+A connection failure reaches a run as a provider failure, for example:
+
+```text
+✗ Workflow "Answer" failed (PROVIDER_INVOCATION): Provider "anthropic" failed for persona "Assistant": fallback chain exhausted — 1 provider(s) failed: anthropic: Anthropic API error: Connection error.
+```
+
+- **Proxies.** PCL wires no HTTP proxy agent into any provider and reads no
+  `HTTP_PROXY` / `HTTPS_PROXY`. What works is repointing a provider's base URL
+  at a gateway that speaks the same API — `baseURL` on `AnthropicProvider` and
+  `OpenAIProvider`, `baseUrl` on `GeminiProvider` and the OpenAI-compatible
+  providers, `AWS_ENDPOINT_URL` for Bedrock (the AWS SDK's own resolution).
+- **Ollama.** The server must be running (`ollama serve`); `OLLAMA_BASE_URL`
+  or the `host` option points at it, and `isServerRunning()` checks it.
+- **Timeouts.** In a `.pcl` file, a workflow's `timeout:` and `retry:` and a
+  `providers { }` block's `retries:` bound the attempts (see
+  [Governed execution](../guides/GOVERNED-EXECUTION.md)). For a direct call
+  through `ProviderRegistry`, `createFallbackChain().withTimeout(ms)` bounds
+  each provider.
+
+### Authentication
+
+- **401 / invalid key**: check the variable the type actually reads (table
+  above). The command line trims the value; a library host passing
+  `process.env.X!` directly does not.
+- **Azure "resource not found"**: `AZURE_OPENAI_RESOURCE` is the `<name>` of
+  `<name>.openai.azure.com`, not the URL. **"deployment not found"**:
+  `AZURE_OPENAI_DEPLOYMENT` is the deployment's name, not a model name; on
+  Azure a request's `model` is also read as a deployment name.
+- **Bedrock "access denied" or "model not enabled"**: credentials come from
+  the AWS SDK's default chain (check with `aws sts get-caller-identity`), the
+  IAM principal needs `bedrock:InvokeModel` and
+  `bedrock:InvokeModelWithResponseStream`, model access is granted per model
+  in the Bedrock console, and Bedrock model ids are the vendor-prefixed form
+  (`anthropic.claude-…-v1:0`). A stale `AWS_ENDPOINT_URL` sends every request
+  to the wrong endpoint and can look like a credential error.
+
+### Rate limits (HTTP 429)
+
+In a `.pcl` file, `providers { … retries: N }` retries a source with
+exponential backoff and jitter before moving to the next, and a workflow's
+`retry:` retries the step; both are bounded at compile time. For direct
+calls, register the provider with a `rateLimiter` sized to your vendor tier
+and read `getRateLimitStats(name)` (`requestsInWindow`, `tokensUsed`,
+`maxTokens`, `queueSize`, `utilizationPercent`). A send that makes several
+calls — a chain, an ensemble — reserves capacity for all of them up front.
+
+### Cost figures look wrong
+
+A run's cost is priced against `KNOWN_MODEL_PRICING`
+(`src/runtime/providers/cost-tracker.ts`), a frozen list that is not kept in
+step with vendor price changes. Check it, then set your own price:
 
 ```typescript
-// Set environment variable
-process.env.DEBUG = 'pcl:*';
+import { CostCalculator, CostTracker, KNOWN_MODEL_PRICING } from '@pcl/sdk';
 
-// Or use console logging
-const response = await provider.generateResponse({ prompt });
-console.log('Request:', { prompt });
-console.log('Response:', {
-  content: response.content.slice(0, 100) + '...',
-  usage: response.usage,
-  finishReason: response.finishReason,
+console.log(KNOWN_MODEL_PRICING['gpt-4-turbo']);
+
+const calculator = new CostCalculator();
+calculator.setPricing('gpt-4-turbo', {
+  modelId: 'gpt-4-turbo',
+  provider: 'openai',
+  inputCostPer1M: 10.0,
+  outputCostPer1M: 30.0,
 });
+const tracker = new CostTracker(calculator);
 ```
 
-### Check Provider Status
+A model no price covers is counted in `tracker.getStats().unpricedRequestCount`
+and `.unpricedModels` (and `pricingKnown: false` on its records), never priced
+at zero. A provider that reports no usage is charged its reserved worst case
+and counted in `unmeteredRequestCount`.
+
+### `DEBUG=true` prints requests
+
+PCL's own code reads no `DEBUG` variable. The `openai` package that the
+`openai`, `azure`, `mistral`, `deepseek` and `groq` providers build on prints
+every request and response with `console.log` when `DEBUG` is exactly `true`,
+and 4.x offers no option to turn it off:
+
+- the URL, model, parameters and headers, with `authorization` and `api-key`
+  replaced by `REDACTED` — the key itself is never printed;
+- the response status, headers, id and token usage;
+- message contents only if the process raised Node's inspection depth
+  (`util.inspect.defaultOptions.depth`); at the default depth they show as
+  `[Object]`.
+
+The output stays on the process's console (`pcl serve mcp` sends
+`console.log` to stderr, keeping the protocol stream clean). Leave `DEBUG`
+unset where prompts are sensitive. To observe a governed run, use the event
+stream instead — see [the event system](../guides/EVENT-SYSTEM.md).
+
+### Checking a provider from code
+
+For providers called directly through `ProviderRegistry`:
 
 ```typescript
-// getHealthStatus() → Map<string, HealthCheckResult>: status, timestamp,
-// latency?, error?. No `available`, `circuitState`, `failureCount` or
-// `lastCheck` field here — those live on the monitor itself.
-const status = registry.getHealthStatus();
-for (const [name, health] of status) {
-  console.log(`${name}: ${health.status} (checked ${health.timestamp})`);
-}
-
-// Circuit-breaker / failure detail, one provider at a time
-for (const name of registry.list()) {
+for (const [name, health] of registry.getHealthStatus()) {
   const stats = registry.getHealthMonitor(name)?.getStats();
-  if (!stats) continue;
-  console.log(`${name}:`);
-  console.log(`  Available: ${registry.isProviderHealthy(name)}`);
-  console.log(`  Circuit: ${stats.circuitState}`);
-  console.log(
-    `  Failures: ${stats.failureCount}  Successes: ${stats.successCount}`
-  );
-  console.log(`  Last check: ${stats.lastCheck}`);
+  console.log(name, health.status, stats?.circuitState, stats?.failureCount);
 }
 ```
 
-### Test Individual Providers
-
-```typescript
-async function testProvider(provider: AIProvider) {
-  console.log(`Testing ${provider.name}...`);
-
-  try {
-    const start = Date.now();
-    const response = await provider.generateResponse({
-      prompt: 'Say "hello" in one word',
-      maxTokens: 10,
-    });
-    const duration = Date.now() - start;
-
-    console.log(`✓ ${provider.name} works!`);
-    console.log(`  Response: ${response.content}`);
-    console.log(`  Duration: ${duration}ms`);
-    console.log(`  Tokens: ${response.usage.totalTokens}`);
-  } catch (error: any) {
-    console.error(`✗ ${provider.name} failed:`, error.message);
-  }
-}
-
-// Test all providers
-for (const name of registry.list()) {
-  const provider = registry.get(name);
-  if (provider) await testProvider(provider);
-}
-```
-
----
-
-## Getting Help
-
-**Still having issues?**
-
-1. **Check documentation**
-   - [Provider Guide](./README.md)
-   - [Examples](./examples.md)
-   - API Reference _(not written)_
-
-2. **Search existing issues**
-   - [GitHub Issues](https://github.com/personalayer/pcl/issues)
-
-3. **Ask the community**
-   - [Discord Server](https://discord.gg/pcl)
-   - [GitHub Discussions](https://github.com/personalayer/pcl/discussions)
-
-4. **Report a bug**
-   - Include PCL version, provider, error message
-   - Provide minimal reproduction code
-   - Attach relevant logs (remove API keys!)
-
----
-
-**Common Issues Not Listed?**
-Open an issue or PR to help improve this guide!
+Health probes (`startHealthMonitoring`) are real, billed one-token requests.

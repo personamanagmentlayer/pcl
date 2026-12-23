@@ -25,7 +25,6 @@ export interface SearchOptions {
   type?: ArtifactType;
   tags?: string;
   author?: string;
-  published?: boolean;
   limit?: number;
   offset?: number;
   format?: CliOutputFormat;
@@ -47,7 +46,6 @@ export async function searchCommand(
     type,
     tags,
     author,
-    published,
     limit = 10,
     offset = 0,
     format = 'table',
@@ -56,21 +54,27 @@ export async function searchCommand(
   } = options;
 
   try {
+    // A search needs words (ADR-074); browsing is what list is for.
+    if (!query || query.trim() === '') {
+      console.error(
+        formatError(
+          'Give the words to search for; to see every artifact, use pcl registry list.'
+        )
+      );
+      process.exit(1);
+    }
+
     const registry = await createRegistry(backend);
 
-    // A deleted artefact is not a search result.
-    const filter: QueryFilter = {
-      deleted: false,
-      // Nor is one whose current version is yanked, unless asked for.
-      ...(includeYanked ? {} : { yanked: false }),
-    };
+    // Only published, live artefacts are searched (ADR-074); one whose
+    // current version is yanked is left out too, unless asked for.
+    const filter: QueryFilter = includeYanked ? {} : { yanked: false };
     if (type) filter.type = type;
     if (tags) filter.tags = tags.split(',').map((t) => t.trim());
     if (author) filter.author = author;
-    if (published !== undefined) filter.published = published;
 
     const searchCriteria: SearchCriteria = {
-      query: query || '',
+      query,
       filter,
       pagination: { limit, offset },
       ...(fields ? { fields } : {}),
@@ -78,7 +82,7 @@ export async function searchCommand(
 
     const structured = format === 'json' || format === 'yaml';
     if (!structured) {
-      console.error(`Searching registry: "${query || '(all)'}"`);
+      console.error(`Searching registry: "${query}"`);
     }
     const result = await registry.search(searchCriteria);
 
@@ -95,7 +99,12 @@ export async function searchCommand(
     }
 
     if (!structured) {
-      console.error(`Found ${searchResults.length} artifact(s):`);
+      const total = await registry.searchCount(searchCriteria);
+      console.error(
+        total.ok
+          ? `Found ${total.value} published artifact(s); showing ${searchResults.length}:`
+          : `Found ${searchResults.length} published artifact(s):`
+      );
     }
     console.log(
       formatOutput(
@@ -104,7 +113,7 @@ export async function searchCommand(
       )
     );
 
-    if (format === 'table' && query) {
+    if (format === 'table') {
       console.log('\nRelevance scores:');
       searchResults.forEach((r, i) => {
         if (r.artifact) {

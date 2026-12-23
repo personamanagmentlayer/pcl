@@ -5,9 +5,9 @@
 
 import { createAuditLog } from '../../../src/audit';
 import { ScriptedProvider } from '../../../src/eval/scripted-provider';
-import { parse } from '../../../src/parser';
 import { createRuntime, type Runtime } from '../../../src/runtime';
 import { MemorySink } from '../../audit/helpers';
+import { parseAnalysed } from '../../helpers/analysed';
 
 export const CONCIERGE = `persona Concierge {
   slot customer: Name(max: 48)
@@ -46,7 +46,7 @@ export function agentRuntime(
     }),
   });
   runtime.setDefaultProvider(provider);
-  const parsed = parse(CONCIERGE);
+  const parsed = parseAnalysed(CONCIERGE);
   if (!parsed.ok || parsed.value.errors.length > 0) {
     throw new Error('the agent fixture does not parse');
   }

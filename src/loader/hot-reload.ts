@@ -20,7 +20,7 @@
  * @module @pcl/loader/hot-reload
  */
 
-import { watch, type FSWatcher } from 'node:fs';
+import { existsSync, watch, type FSWatcher } from 'node:fs';
 import type * as AST from '../ast';
 import type { InterfaceReplacement, PersonaSwap, Runtime } from '../runtime';
 import { lookupsFromProgram } from '../compose/capability-desugar';
@@ -114,6 +114,11 @@ export function createHotReloader(options: HotReloadOptions): HotReloader {
         .map((loadedFile) => loadedFile.file),
       ...loaded.files.flatMap((loadedFile) => loadedFile.skillFiles),
       ...loaded.files.flatMap((loadedFile) => loadedFile.textFiles),
+      // The lock whose pins the load read (ADR-081 D11): a pin changed by a
+      // typed command reloads what it pins. A reload never fetches (R2).
+      ...(loaded.skillLock !== null && existsSync(loaded.skillLock)
+        ? [loaded.skillLock]
+        : []),
     ]);
 
     const unread = loaded.files.flatMap((loadedFile) =>

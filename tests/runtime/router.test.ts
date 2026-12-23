@@ -26,11 +26,11 @@
  */
 
 import { generateMarkdown } from '../../src/codegen';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { analyze } from '../../src/semantic';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { ErrorCode } from '../../src/types';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const PERSONAS = `persona DEV { intent: "code" provider: anthropic }
 persona ANALYST { intent: "data" provider: anthropic }
@@ -39,8 +39,8 @@ team Panel { members: [DEV, ANALYST] merge: consensus }
 `;
 
 function program(source: string) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -451,18 +451,18 @@ describe('the analyzer', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('the runtime re-checks what the analyzer checked', () => {
-  it('refuses to load a router with no fallback', () => {
+  itByHost('refuses to load a router with no fallback', () => {
     // An AST can be built programmatically or loaded without analysis
     // (ADR-002 A1): a guarantee that lives only in the analyzer is a
     // guarantee the runtime does not have.
-    const parsed = parse(
+    const parsed = parseAnalysed(
       'persona DEV { intent: "code" }\n' +
         'router R {\n  rules: [ { topic: "a", route: DEV } ]\n}'
     );
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
 
-    expect(() => createRuntime({}).load(parsed.value.program)).toThrow(
-      /declares no fallback/
-    );
+    expect(() =>
+      createRuntime({}).load(parsed.value.program, hostVouched())
+    ).toThrow(/declares no fallback/);
   });
 });

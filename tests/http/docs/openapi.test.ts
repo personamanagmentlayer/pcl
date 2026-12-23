@@ -55,6 +55,8 @@ const API: readonly [method: string, path: string, access: Access][] = [
   ['post', '/artifacts/{id}/star', 'token'],
   ['delete', '/artifacts/{id}/star', 'token'],
   ['post', '/artifacts/{id}/download', 'optional'],
+  ['post', '/artifacts/{id}/reports', 'token'],
+  ['get', '/reports', 'token'],
   ['get', '/artifacts/{artifactId}/versions', 'optional'],
   ['post', '/artifacts/{artifactId}/versions', 'token'],
   ['get', '/artifacts/{artifactId}/versions/latest', 'optional'],

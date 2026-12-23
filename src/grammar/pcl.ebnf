@@ -143,8 +143,10 @@ reserved_word        = "class" | "struct" | "trait" | "impl" | "macro" | "unsafe
 
 (* A quoted string stays on one line.  A triple-quoted string spans lines   *)
 (* and is taken literally: no escape is processed inside it.  There is no   *)
-(* raw string prefix.  An unknown escape is an error (E_PARSE_004), never   *)
-(* kept as its bare character; an unterminated string is E_PARSE_005.       *)
+(* raw string prefix: "r" touching a quote is E_PARSE_004 (ADR-076 D4).    *)
+(* An unknown escape is an error (E_PARSE_004), never kept as its bare     *)
+(* character; neither message copies the string.  An unterminated string  *)
+(* is E_PARSE_005.                                                          *)
 string_token         = '"' , { string_character | escape_sequence } , '"'
                      | "'" , { string_character | escape_sequence } , "'"
                      | '"""' , { source_character } , '"""' ;
@@ -388,6 +390,7 @@ persona_member       = hook_declaration
                        | memory_block
                        | share_block
                        | retrieval_block
+                       | meta_block
                        | cache_declaration
                        | calibration_declaration
                        | low_confidence_declaration
@@ -463,10 +466,28 @@ property_tail        = [ "?" ] ,
 
 (* --- 4.2 Skills, constraints, tags --- *)
 
+(* Two constructions, two roles (ADR-081 D2): braces DESCRIBE, brackets  *)
+(* REFERENCE.  A brace item is prose or a name; "@lib::x" is refused        *)
+(* (E_SEMANTIC_128).  A brace string spelled like a path ("stdlib/c/n",    *)
+(* "./x/SKILL.md") composes the SKILL.md it names when the loader reads    *)
+(* it, else warns (E_SEMANTIC_201).                                         *)
 skills_member        = "skills" , "{" , { skill_item , [ "," ] } , "}"
-                     | "skills" , ":" , string_list ;
-(* An item is prose or a name; "@lib::x" is refused (E_SEMANTIC_128).       *)
+                     | "skills" , ":" , skill_reference_list ;
 skill_item           = string_literal | name ;
+(* A bracket item is a reference the loader resolves: a quoted reference  *)
+(* (a name, "stdlib/<category>/<name>", a relative "./x/SKILL.md", or     *)
+(* "@org/package/name[@1.2.0]") or a bare skill name.  A bare name is the  *)
+(* longest run of CONTIGUOUS name pieces (no space between tokens) whose  *)
+(* source text is a skill name, ^[a-z0-9]+(-[a-z0-9]+)*$, at most 64      *)
+(* characters — a lexical condition this grammar cannot state, checked by *)
+(* the parser (E_SEMANTIC_128 otherwise).  A quoted description is refused *)
+(* by the analyzer (E_SEMANTIC_222): write it skills { "…" }.             *)
+skill_reference_list = "[" , [ skill_reference , { "," , skill_reference } , [ "," ] ] ,
+                       "]" , [ ";" ] ;
+skill_reference      = string_literal | skill_name ;
+skill_name           = skill_name_piece , { skill_name_piece } ;
+skill_name_piece     = identifier | keyword_token | integer_literal | "-"
+                     | boolean_literal | null_literal ;
 
 (* An expression constraint is checked by the compiler against the literal *)
 (* value of the field; one it cannot check is reported as not enforced.     *)
@@ -593,6 +614,20 @@ share_block          = "share" , "{" , { setting_entry } , "}" , [ ";" ] ;
 retrieval_block      = "retrieval" , "{" , { setting_entry } , "}" , [ ";" ] ;
 setting_entry        = name , ":" , setting_value , [ "," ] , [ ";" ] ;
 
+(* --- 4.8c Metadata (ADR-085) --- *)
+
+(* "meta" is contextual: a block only before "{" in a persona body.        *)
+(* Keys: author, authorEmail, organization, license (published by          *)
+(* pcl registry create, the same keys as their flat spelling) and created, *)
+(* modified (RFC 3339 dates the author states; carried, never computed or  *)
+(* updated by PCL).  The analyzer reads string literals only: any other    *)
+(* value, any other key, a key twice, a key also written as a property or  *)
+(* in metadata: { }, a date that is not RFC 3339, modified before created, *)
+(* execution data, a signature field, or the block in any other body is    *)
+(* E_SEMANTIC_231.                                                          *)
+(* Never inherited, never in the system prompt.                            *)
+meta_block           = "meta" , "{" , { setting_entry } , "}" , [ ";" ] ;
+
 (* cache: is this declaration only when a call follows the colon; any       *)
 (* other cache: is a plain property, which the analyzer refuses with the    *)
 (* call form as its fix.                                                    *)
@@ -656,6 +691,7 @@ team_member          = hook_declaration
                        | "delegate" , "{" , { ( string_literal | name ) , ":" , persona_reference , [ separator ] } , "}" , [ ";" ]
                        | "weights" , "{" , { name , ":" , number_literal , [ separator ] } , "}" , [ ";" ]
                        | "weights" , ":" , pinned_table , [ ";" ]
+                       | "config" , object_value , [ ";" ]
                        | ( name - team_word ) , property_tail ) ;
 
 (* "topic", "timeout" and "retry" are team members only before ":",        *)
@@ -663,7 +699,12 @@ team_member          = hook_declaration
 (* plain property.  weights { } and weights: table(…) are one clause        *)
 (* (ADR-067 D5): both together are E_SEMANTIC_001.                          *)
 (* A property parses and is refused (E_SEMANTIC_139): a team has none, and *)
-(* each clause above is written once (E_SEMANTIC_001).                     *)
+(* each clause above is written once (E_SEMANTIC_001).  "config" before "{" *)
+(* is passed over, braces balanced, whatever the block holds ("object_value"*)
+(* is the part of that this grammar states), and kept as the property      *)
+(* config: the same refusal, and Runtime.load refuses a team carrying a    *)
+(* property (ADR-076 D3).  "quorum 2" and "quorum: 2" are E_PARSE_001,     *)
+(* naming quorum: 2/3.                                                      *)
 team_word            = "members" | "primary" | "merge" | "quorum" | "conflict"
                      | "delegate" | "topic" | "timeout" | "retry" ;
 
@@ -715,7 +756,18 @@ router_rule_entry    = "route" , ":" , persona_reference
                      | name , ":" , routing_values ;
 routing_values       = routing_value
                      | "[" , [ routing_value , { "," , routing_value } , [ "," ] ] , "]" ;
-routing_value        = string_literal | name ;
+routing_value        = string_literal | name | expression ;
+
+(* ADR-076 D2, C4: a value other than a string or a name alone — a number, *)
+(* a boolean, null, a mapping, a nested list, an expression — is read too, *)
+(* and kept by its nature, never as text: the analyzer names it            *)
+(* (E_SEMANTIC_051) and Runtime.load refuses it.  So do condition,         *)
+(* confidence_threshold and any other field the router does not read.  The *)
+(* parser reads such a value as any tokens, brackets balanced, up to the   *)
+(* "," or the closer of the rule (or of the list) at depth zero, or the    *)
+(* next "name :"; "expression" above is the part of that this grammar      *)
+(* states.  "fallback_chain" in a router body is E_PARSE_001, naming a     *)
+(* workflow's fallback: and providers { }.                                  *)
 
 
 (* ========================================================================= *)
@@ -946,9 +998,11 @@ condition_function   = "length" | "isEmpty" | "isNull" | "isDefined" ;
 (* reads no decorator, hook or risk.                                        *)
 (* skill X from "name" names a SKILL.md the loader reads (ADR-053): it has *)
 (* no body — the SKILL.md is the body — and is the only way a text outside *)
-(* the file becomes a fragment (ADR-053 A1).                                *)
-skill_declaration    = "skill" , name , ( "from" , string_literal
-                                        | "{" , { skill_member } , "}" ) ;
+(* the file becomes a fragment (ADR-053 A1). "on_demand" after the         *)
+(* reference, or after the name of a skill with a body, loads it in three  *)
+(* tiers instead (ADR-053 A3): a contextual word, not reserved.            *)
+skill_declaration    = "skill" , name , ( "from" , string_literal , [ "on_demand" ]
+                                        | [ "on_demand" ] , "{" , { skill_member } , "}" ) ;
 skill_member         = "instructions" , ":" , ( string_literal | template_literal ) , [ ";" ]
                      | "category" , ":" , string_literal , [ ";" ]
                      | "items" , ":" , string_list
@@ -1051,6 +1105,13 @@ literal_type         = string_literal | integer_literal | boolean_literal ;
 
 (* The closing ">" may be the first character of a ">>", ">>>" or ">="    *)
 (* token, which the parser splits.                                          *)
+(* Six names are built-in types applied to arguments (ADR-072), with the   *)
+(* arity and rules the analyzer holds: Array<T>, Set<T> (T a string, int,  *)
+(* bool, literal or enum: E_SEMANTIC_211), Map<K, V> (K a string, string   *)
+(* literals or an enum of strings: E_SEMANTIC_210), Tuple<A, B, ...> (2 to *)
+(* 16, as [A, B, ...]: E_SEMANTIC_212), Option<T> (the only spelling of    *)
+(* null: E_SEMANTIC_213), Result<T, E> (both written).  No declaration may *)
+(* take one of the six names (E_SEMANTIC_104).                              *)
 type_reference       = qualified_name , [ "<" , type , { "," , type } , ">" ] ;
 
 (* An object type lists fields; name: T? and name?: T are both optional.   *)
@@ -1363,8 +1424,8 @@ parsed_workflow_term = workflow_step
                      | identifier , "(" , [ full_expression , { "," , full_expression } ] , ")" ;
 
 (* Type parameters: E_SEMANTIC_125.                                         *)
-skill_declaration_parsed = "skill" , name , "from" , string_literal
-                     | "skill" , name , [ type_parameters ] , "{" ,
+skill_declaration_parsed = "skill" , name , "from" , string_literal , [ "on_demand" ]
+                     | "skill" , name , [ type_parameters ] , [ "on_demand" ] , "{" ,
                        { skill_member | variable_declaration | control_statement
                        | { modifier } , property_declaration_parsed } , "}" ;
 

@@ -1,13 +1,14 @@
 // Python Expert Skill
 // Provides expert-level Python programming knowledge and best practices.
 //
-// Exported as python-expert. Version 1.0.0, by the PCL Standard Library, MIT:
-// a version, an author and a license are SKILL.md frontmatter, which a .pcl
-// skill has no spelling for (E_SEMANTIC_140).
+// Exported as python-expert. Its version, author and license are SKILL.md
+// frontmatter: carried by `frontmatter: { … }`, written to the SKILL.md on
+// export, never applied by PCL.
 
 skill python_expert {
   category: "technical"
   description: "Expert-level Python programming with PEP 8 standards and modern best practices"
+  frontmatter: { version: "1.0.0", author: "PCL Standard Library", license: "MIT" }
   items: ["python", "programming", "code-quality", "best-practices"]
 
   instructions: """

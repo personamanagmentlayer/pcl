@@ -32,7 +32,6 @@ import {
   shareText,
 } from '../../src/compose/experiment';
 import { runEvalCase, type EvalCase } from '../../src/eval';
-import { parse } from '../../src/parser';
 import { createRuntime, type RuntimeEvent } from '../../src/runtime';
 import {
   assignArm,
@@ -45,6 +44,7 @@ import type {
 } from '../../src/runtime/providers';
 import { MockProvider } from '../../src/runtime/providers/mock';
 import { analyze } from '../../src/semantic';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const PERSONAS = `
 persona WelcomeV1 { intent: "Welcome a new user, briefly" }
@@ -57,8 +57,8 @@ const EXPERIMENT = `experiment Onboarding {
 }`;
 
 function experimentOf(source: string): AST.ExperimentDeclaration {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   return parsed.value.program.statements.find(
     (s): s is AST.ExperimentDeclaration => s.kind === 'ExperimentDeclaration'
@@ -72,8 +72,8 @@ function planOf(source: string) {
 }
 
 function build(source = PERSONAS + EXPERIMENT) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   const analysis = analyze(parsed.value.program);
   expect(analysis.ok && analysis.value.errors).toEqual([]);
@@ -353,18 +353,23 @@ workflow Welcome { input: String  steps: WelcomeV1 -> route(Desk) }`
     expect(sent).toHaveLength(0);
   });
 
-  it('refuses at load a hand-built experiment whose shares do not add up', () => {
-    const parsed = parse(
-      PERSONAS +
-        EXPERIMENT.replace(
-          'treatment: WelcomeV2 10%',
-          'treatment: WelcomeV2 20%'
-        )
-    );
-    if (!parsed.ok) throw new Error('parse');
-    const runtime = createRuntime({});
-    expect(() => runtime.load(parsed.value.program)).toThrow(/E_SEMANTIC_197/);
-  });
+  itByHost(
+    'refuses at load a hand-built experiment whose shares do not add up',
+    () => {
+      const parsed = parseAnalysed(
+        PERSONAS +
+          EXPERIMENT.replace(
+            'treatment: WelcomeV2 10%',
+            'treatment: WelcomeV2 20%'
+          )
+      );
+      if (!parsed.ok) throw new Error('parse');
+      const runtime = createRuntime({});
+      expect(() => runtime.load(parsed.value.program, hostVouched())).toThrow(
+        /E_SEMANTIC_197/
+      );
+    }
+  );
 
   it('names every reachable arm for the routers and workflows that dispatch through it', () => {
     const { runtime } = build(

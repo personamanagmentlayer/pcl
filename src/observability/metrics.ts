@@ -74,6 +74,11 @@ export class MetricsCollector {
   private readonly providerRequests;
   private readonly providerErrors;
   private readonly retrievalFailures;
+  private readonly skillPathsNotListed;
+  private readonly memoryManageCapReached;
+  private readonly memoryManageFloorTouched;
+  private readonly memoryManageRefusalBursts;
+  private readonly memoryManageFloorFull;
   private readonly providerLatency;
   private readonly providerTokens;
   private readonly providerCost;
@@ -228,6 +233,54 @@ export class MetricsCollector {
       {
         description:
           'Sends refused because the persona’s declared retrieval failed',
+        valueType: ValueType.INT,
+      }
+    );
+
+    // ADR-053 A3 R1 D9: a model asking a skill for a file the skill does not
+    // list is either confused or steered by its input — counted by persona,
+    // the alert the review named, never with the path it asked for.
+    // ADR-020 A1.8: a persona reshaping its own view is watched where it
+    // could hide something — its cap reached, an operation reaching an entry
+    // the floor keeps, three or more refusals in one send. By persona only.
+    this.memoryManageCapReached = this.meter.createCounter(
+      `${this.prefix}_memory_manage_cap_reached_total`,
+      {
+        description:
+          'Memory tool calls refused because the persona reached its operation cap',
+        valueType: ValueType.INT,
+      }
+    );
+    this.memoryManageFloorTouched = this.meter.createCounter(
+      `${this.prefix}_memory_manage_floor_touched_total`,
+      {
+        description:
+          'Memory operations applied that reach an entry the floor keeps',
+        valueType: ValueType.INT,
+      }
+    );
+    this.memoryManageRefusalBursts = this.meter.createCounter(
+      `${this.prefix}_memory_manage_refusal_bursts_total`,
+      {
+        description:
+          'Sends in which three or more memory tool calls were refused',
+        valueType: ValueType.INT,
+      }
+    );
+    this.memoryManageFloorFull = this.meter.createCounter(
+      `${this.prefix}_memory_manage_floor_full_total`,
+      {
+        description:
+          'Memory tool calls refused, or entries not kept, because the floor reached its bound',
+        valueType: ValueType.INT,
+      }
+    );
+
+    this.skillPathsNotListed = this.meter.createCounter(
+      `${this.prefix}_skill_file_not_listed_total`,
+      {
+        description:
+          'load_skill_file calls refused because the path is not listed by the skill',
         valueType: ValueType.INT,
       }
     );
@@ -430,6 +483,31 @@ export class MetricsCollector {
   /** A retrieval that failed, so its send did not answer (ADR-066 D6). */
   recordRetrievalFailure(persona: string, outcome: string): void {
     this.retrievalFailures.add(1, { persona_id: persona, outcome });
+  }
+
+  /** A `load_skill_file` refused as `not-listed` (ADR-053 A3 R1 D9). */
+  /** A memory tool refused at its cap (ADR-020 A1.8). */
+  recordMemoryManageCapReached(persona: string): void {
+    this.memoryManageCapReached.add(1, { persona_id: persona });
+  }
+
+  /** A memory operation applied that reaches a floor entry (ADR-020 A1.8). */
+  recordMemoryManageFloorTouched(persona: string): void {
+    this.memoryManageFloorTouched.add(1, { persona_id: persona });
+  }
+
+  /** A send with three or more refused memory calls (ADR-020 A1.8). */
+  recordMemoryManageRefusalBurst(persona: string): void {
+    this.memoryManageRefusalBursts.add(1, { persona_id: persona });
+  }
+
+  /** The floor at its bound: a call refused or an entry not kept (ADR-020 A1.7). */
+  recordMemoryManageFloorFull(persona: string): void {
+    this.memoryManageFloorFull.add(1, { persona_id: persona });
+  }
+
+  recordSkillFileNotListed(persona: string): void {
+    this.skillPathsNotListed.add(1, { persona_id: persona });
   }
 
   recordProviderTokens(

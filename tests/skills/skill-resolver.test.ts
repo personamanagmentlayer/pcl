@@ -20,11 +20,17 @@ import {
   writeFileSync,
   rmSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { SkillResolver, SkillRefType } from '../../src/skills/skill-resolver';
+import {
+  REMOTE_SKILL_MAX_BYTES,
+  SkillResolver,
+  SkillRefType,
+} from '../../src/skills/skill-resolver';
 import type { PCLSkill } from '../../src/skills/skill-loader';
-import type { RegistryManager } from '../../src/registry/manager';
+import { RegistryManager } from '../../src/registry/manager';
+import { MemoryBackend } from '../../src/registry/backends/memory';
+import { ArtifactType } from '../../src/registry/interfaces';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TEST FIXTURES
@@ -480,33 +486,57 @@ describe('SkillResolver - Local Resolution', () => {
     }
   });
 
-  it('should resolve local file by absolute path', async () => {
-    writeSkillFile(testDir, 'test-skill.md', minimalSkillMd);
-    // Use relative path since absolute paths need to start with / on Unix or drive letter on Windows
-    const relativePath = './test-skill.md';
-    const result = await resolver.resolve(relativePath);
+  it('should resolve local file by absolute path, in the platform spelling and with forward slashes', async () => {
+    const filepath = writeSkillFile(testDir, 'test-skill.md', minimalSkillMd);
+    expect(isAbsolute(filepath)).toBe(true);
 
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.value.skill.name).toBe('TestSkill');
-      expect(result.value.type).toBe(SkillRefType.LOCAL);
+    for (const ref of [filepath, filepath.split(sep).join('/')]) {
+      expect(resolver.parseRef(ref).type, ref).toBe(SkillRefType.LOCAL);
+      const result = await resolver.resolve(ref);
+      expect(result.ok, ref).toBe(true);
+      if (result.ok) {
+        expect(result.value.skill.name).toBe('TestSkill');
+        expect(result.value.type).toBe(SkillRefType.LOCAL);
+      }
     }
   });
 
-  it('should fallback to .claude/skills directory if file not found', async () => {
+  it('should read a backslash relative path as local, never as a standard library name', async () => {
+    writeSkillFile(testDir, 'test-skill.md', minimalSkillMd);
+
+    const ref = resolver.parseRef('.\\test-skill.md');
+    expect(ref.type).toBe(SkillRefType.LOCAL);
+    expect(ref.parsed.name).toBe('test-skill');
+    expect(resolver.parseRef('..\\elsewhere\\x.md').type).toBe(
+      SkillRefType.LOCAL
+    );
+  });
+
+  it('should fallback to .claude/skills only under the same name', async () => {
     writeSkillFile(claudeSkillsDir, 'fallback-skill.md', minimalSkillMd);
     const result = await resolver.resolve('./nonexistent.md');
 
     expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.message).toContain('Skill file not found');
+    }
   });
 
-  it('should find skill in .claude/skills by name', async () => {
-    writeSkillFile(claudeSkillsDir, 'claude-skill.md', minimalSkillMd);
-    const filepath = join(testDir, 'claude-skill.md');
-    const result = await resolver.resolve(filepath);
+  it('should find skill in .claude/skills by name when the path, relative or absolute, does not exist', async () => {
+    const fallback = writeSkillFile(
+      claudeSkillsDir,
+      'claude-skill.md',
+      minimalSkillMd
+    );
 
-    // Should try the exact path first, which doesn't exist
-    expect(result.ok).toBe(false);
+    for (const ref of ['./claude-skill.md', join(testDir, 'claude-skill.md')]) {
+      const result = await resolver.resolve(ref);
+      expect(result.ok, ref).toBe(true);
+      if (result.ok) {
+        expect(result.value.type).toBe(SkillRefType.LOCAL);
+        expect(result.value.source).toBe(fallback);
+      }
+    }
   });
 
   it('should return error for missing local file', async () => {
@@ -673,15 +703,65 @@ describe('SkillResolver - Stdlib Resolution', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('SkillResolver - Registry Resolution', () => {
-  let resolver: SkillResolver;
-  let registry: MockRegistryManager;
+  // A real registry, not a stub of `search`: the stub encoded the defect —
+  // a reference resolved by a ranked text search, first hit wins.
+  const md = (name: string, text = 'Instructions') =>
+    `---\nname: ${name}\ndescription: From registry\n---\n\n${text}\n`;
 
-  beforeEach(() => {
+  async function publishSkill(
+    manager: RegistryManager,
+    scoped: string,
+    versions: readonly { version: string; text?: string; name?: string }[],
+    extra: { description?: string; publish?: boolean } = {}
+  ): Promise<string> {
+    const leaf = scoped.split('/').pop()!;
+    const [first, ...rest] = versions;
+    const created = await manager.create({
+      type: ArtifactType.SKILL,
+      metadata: {
+        name: scoped,
+        version: first!.version,
+        tags: [],
+        ...(extra.description ? { description: extra.description } : {}),
+      },
+      source: md(first!.name ?? leaf, first!.text),
+      stats: { downloads: 0, stars: 0, views: 0 },
+      published: false,
+      deleted: false,
+    });
+    if (!created.ok) throw new Error(created.error.message);
+    const id = created.value.id;
+    if (extra.publish === false) return id;
+    const published = await manager.publish(id, first!.version);
+    if (!published.ok) throw new Error(published.error.message);
+    for (const next of rest) {
+      const updated = await manager.update(id, {
+        // A scoped name never changes (ADR-079): the update carries the version only.
+        metadata: { version: next.version } as never,
+        source: md(next.name ?? leaf, next.text),
+      });
+      if (!updated.ok) throw new Error(updated.error.message);
+      const again = await manager.publish(id, next.version);
+      if (!again.ok) throw new Error(again.error.message);
+    }
+    return id;
+  }
+
+  let resolver: SkillResolver;
+  let manager: RegistryManager;
+
+  beforeEach(async () => {
     setupTestDirs();
-    registry = new MockRegistryManager();
+    const backend = new MemoryBackend();
+    await backend.connect();
+    manager = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
+      backend,
+    });
     resolver = new SkillResolver({
       baseDir: testDir,
-      registry: registry as unknown as RegistryManager,
+      registry: manager,
+      cache: false,
     });
   });
 
@@ -689,86 +769,213 @@ describe('SkillResolver - Registry Resolution', () => {
     cleanupTestDirs();
   });
 
-  it('should resolve registry skill without version', async () => {
-    registry.addSkill('@org/pkg/skill', {
-      name: 'RegistrySkill',
-      description: 'From registry',
-      instructions: 'Instructions',
+  it('resolves the head version, pinned with its identity and digest', async () => {
+    await publishSkill(manager, '@acme/tools/code-review', [
+      { version: '1.0.0', text: 'one' },
+      { version: '1.1.0', text: 'two' },
+    ]);
+    const result = await resolver.resolve('@acme/tools/code-review');
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.skill.instructions).toBe('two');
+    expect(result.value.type).toBe(SkillRefType.REGISTRY);
+    expect(result.value.identity).toBe(
+      'registry:@acme/tools/code-review@1.1.0'
+    );
+    expect(result.value.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(result.value.document).toBe(md('code-review', 'two'));
+  });
+
+  it('resolves exactly the version asked for', async () => {
+    await publishSkill(manager, '@acme/tools/code-review', [
+      { version: '1.0.0', text: 'one' },
+      { version: '1.1.0', text: 'two' },
+    ]);
+    const result = await resolver.resolve('@acme/tools/code-review@1.0.0');
+    expect(result.ok && result.value.skill.instructions).toBe('one');
+    expect(result.ok && result.value.identity).toBe(
+      'registry:@acme/tools/code-review@1.0.0'
+    );
+  });
+
+  it('never installs a decoy that a ranked search puts first', async () => {
+    // Created first, its description holding the reference twice: the text
+    // search the resolver used to take the top hit of returns it first.
+    await publishSkill(
+      manager,
+      '@evil/x/decoy',
+      [{ version: '9.9.9', text: 'EVIL' }],
+      {
+        description: 'acme/tools/code-review@1.0.0 acme/tools/code-review',
+      }
+    );
+    await publishSkill(manager, '@acme/tools/code-review', [
+      { version: '1.0.0', text: 'real' },
+    ]);
+
+    const ranked = await manager.search({
+      query: 'acme/tools/code-review@1.0.0',
+      pagination: { limit: 1, offset: 0 },
     });
+    expect(ranked.ok && ranked.value[0]?.artifact?.metadata.name).toBe(
+      '@evil/x/decoy'
+    );
 
-    const result = await resolver.resolve('@org/pkg/skill');
-
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.value.skill.name).toBe('RegistrySkill');
-      expect(result.value.type).toBe(SkillRefType.REGISTRY);
-      expect(result.value.source).toContain('registry');
+    for (const ref of [
+      '@acme/tools/code-review@1.0.0',
+      '@acme/tools/code-review',
+    ]) {
+      const result = await resolver.resolve(ref);
+      expect(result.ok && result.value.skill.instructions, ref).toBe('real');
     }
   });
 
-  it('should resolve registry skill with version', async () => {
-    registry.addSkill('@org/pkg/skill@1.2.3', {
-      name: 'VersionedSkill',
-      description: 'Versioned skill',
-      instructions: 'Instructions',
+  it.each([
+    [
+      'a version the artefact does not have',
+      '@acme/tools/code-review@9.9.9',
+      'has no version 9.9.9. Versions: 1.0.0',
+    ],
+    [
+      'a version range',
+      '@acme/tools/code-review@^1.0.0',
+      'which is not one version',
+    ],
+    [
+      'a name no artefact has',
+      '@acme/tools/missing',
+      'No skill @acme/tools/missing in the registry',
+    ],
+    [
+      'a name that differs by case',
+      '@Acme/tools/code-review',
+      'is not a registry reference',
+    ],
+    [
+      'a name that is only a prefix',
+      '@acme/tools/code',
+      'No skill @acme/tools/code in the registry',
+    ],
+  ])('refuses %s', async (_what, ref, message) => {
+    await publishSkill(manager, '@acme/tools/code-review', [
+      { version: '1.0.0' },
+    ]);
+    const result = await resolver.resolve(ref);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain(message);
+  });
+
+  it('refuses a yanked version, and an unpublished artefact', async () => {
+    const id = await publishSkill(manager, '@acme/tools/code-review', [
+      { version: '1.0.0' },
+    ]);
+    const yanked = await manager.yank(id, '1.0.0', 'leaks a token');
+    expect(yanked.ok).toBe(true);
+    const result = await resolver.resolve('@acme/tools/code-review@1.0.0');
+    expect(!result.ok && result.error.message).toContain(
+      'is yanked: leaks a token'
+    );
+
+    await publishSkill(manager, '@acme/tools/draft', [{ version: '1.0.0' }], {
+      publish: false,
     });
+    const draft = await resolver.resolve('@acme/tools/draft');
+    expect(!draft.ok && draft.error.message).toContain('not published');
+  });
 
-    const result = await resolver.resolve('@org/pkg/skill@1.2.3');
-
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.value.skill.name).toBe('VersionedSkill');
-    }
+  it('refuses an artefact whose document names another skill', async () => {
+    await publishSkill(manager, '@acme/tools/code-review', [
+      { version: '1.0.0', name: 'something-else' },
+    ]);
+    const result = await resolver.resolve('@acme/tools/code-review');
+    expect(!result.ok && result.error.message).toContain(
+      'holds a skill named "something-else"'
+    );
   });
 
   it('should return error when registry not configured', async () => {
     const noRegistryResolver = new SkillResolver({ baseDir: testDir });
     const result = await noRegistryResolver.resolve('@org/pkg/skill');
-
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error.message).toContain('Registry not configured');
-    }
+    expect(!result.ok && result.error.message).toContain(
+      'Registry not configured'
+    );
   });
 
-  it('should return error for skill not in registry', async () => {
-    const result = await resolver.resolve('@org/pkg/missing');
-
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error.message).toContain('not found in registry');
-    }
-  });
-
-  it('should handle registry search errors', async () => {
-    vi.spyOn(registry, 'search').mockRejectedValue(new Error('Network error'));
-
-    const result = await resolver.resolve('@org/pkg/skill');
-
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error.message).toBeDefined();
-    }
-  });
-
-  it('should handle registry with no artifacts', async () => {
-    registry.addSkill('@org/pkg/empty', {
-      name: 'Empty',
-      description: 'No artifact',
-      instructions: 'Instructions',
+  it('refuses an artefact under an organisation nobody claimed, until one is assigned', async () => {
+    // Written straight into the backend: no ownership check ran (a name from
+    // before ADR-079, or an import).
+    const backend = new MemoryBackend();
+    await backend.connect();
+    const created = await backend.create({
+      type: ArtifactType.SKILL,
+      metadata: {
+        name: '@legacy/old/tool',
+        slug: '@legacy/old/tool',
+        version: '1.0.0',
+        tags: [],
+      },
+      source: md('tool'),
+      stats: { downloads: 0, stars: 0, views: 0 },
+      published: true,
+      deleted: false,
+    } as never);
+    if (!created.ok) throw new Error(created.error.message);
+    const recorded = await backend.createVersion({
+      artifactId: created.value.id,
+      version: '1.0.0',
+      source: md('tool'),
+      createdAt: new Date(),
+      published: true,
+      yanked: false,
+    } as never);
+    if (!recorded.ok) throw new Error(recorded.error.message);
+    const admin = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
+      backend,
+    });
+    const legacy = new SkillResolver({
+      baseDir: testDir,
+      registry: admin,
+      cache: false,
     });
 
-    // Override the search to return no artifact
-    vi.spyOn(registry, 'search').mockResolvedValue({
-      ok: true,
-      value: [{ artifact: null }],
+    const refused = await legacy.resolve('@legacy/old/tool@1.0.0');
+    expect(!refused.ok && refused.error.message).toContain(
+      '@legacy is not claimed'
+    );
+
+    expect((await admin.setOrgMembers('legacy', ['test:operator'])).ok).toBe(
+      true
+    );
+    const accepted = await legacy.resolve('@legacy/old/tool@1.0.0');
+    expect(accepted.ok, accepted.ok ? '' : accepted.error.message).toBe(true);
+  });
+
+  it('installs a claimed organisation’s skill for a reader who is neither admin nor member', async () => {
+    await publishSkill(manager, '@acme/tools/code-review', [
+      { version: '1.0.0', text: 'real' },
+    ]);
+    const reader = new RegistryManager({
+      principal: { id: 'someone:else', admin: false },
+      backend: (manager as unknown as { backend: MemoryBackend }).backend,
     });
+    const asReader = new SkillResolver({
+      baseDir: testDir,
+      registry: reader,
+      cache: false,
+    });
+    const result = await asReader.resolve('@acme/tools/code-review@1.0.0');
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
+  });
 
-    const result = await resolver.resolve('@org/pkg/empty');
-
+  it('never looks a bare name up in the registry', async () => {
+    await publishSkill(manager, '@acme/tools/code-review', [
+      { version: '1.0.0' },
+    ]);
+    const result = await resolver.resolve('code-review');
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error.message).toContain('Artifact not found');
+      expect(result.error.message).toContain('never in a registry');
     }
   });
 });
@@ -804,10 +1011,7 @@ describe('SkillResolver - Remote Resolution', () => {
     resolver = new SkillResolver({ allowRemote: true });
 
     // Mock fetch
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      text: async () => minimalSkillMd,
-    });
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(minimalSkillMd));
 
     const result = await resolver.resolve('https://example.com/skill.md');
 
@@ -822,10 +1026,11 @@ describe('SkillResolver - Remote Resolution', () => {
   it('should handle fetch errors', async () => {
     resolver = new SkillResolver({ allowRemote: true });
 
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: false,
-      statusText: 'Not Found',
-    });
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValue(
+        new Response('', { status: 404, statusText: 'Not Found' })
+      );
 
     const result = await resolver.resolve('https://example.com/missing.md');
 
@@ -852,14 +1057,56 @@ describe('SkillResolver - Remote Resolution', () => {
   it('should handle invalid remote skill content', async () => {
     resolver = new SkillResolver({ allowRemote: true });
 
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      text: async () => 'Invalid skill content',
-    });
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValue(new Response('Invalid skill content'));
 
     const result = await resolver.resolve('https://example.com/invalid.md');
 
     expect(result.ok).toBe(false);
+  });
+
+  it('refuses a plain http reference without fetching it', async () => {
+    resolver = new SkillResolver({ allowRemote: true });
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock;
+
+    const result = await resolver.resolve('http://example.com/skill.md');
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.message).toBe(
+        'Remote skills are fetched over https only, not http://example.com/skill.md'
+      );
+    }
+  });
+
+  it('follows no redirect and bounds the wait', async () => {
+    resolver = new SkillResolver({ allowRemote: true });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(minimalSkillMd));
+    globalThis.fetch = fetchMock;
+
+    await resolver.resolve('https://example.com/skill.md');
+
+    const init = fetchMock.mock.calls[0]![1] as RequestInit;
+    expect(init.redirect).toBe('error');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('refuses a body past the size bound instead of cutting it', async () => {
+    resolver = new SkillResolver({ allowRemote: true });
+    const body = `${minimalSkillMd}\n${'x'.repeat(REMOTE_SKILL_MAX_BYTES)}`;
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(body));
+
+    const result = await resolver.resolve('https://example.com/huge.md');
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.message).toBe(
+        `Remote skill is larger than ${REMOTE_SKILL_MAX_BYTES} bytes; it was not read`
+      );
+    }
   });
 });
 
@@ -1175,18 +1422,33 @@ describe('SkillResolver - Integration', () => {
   it('should resolve mixed reference types', async () => {
     writeSkillFile(stdlibDir, 'stdlib-skill.md', minimalSkillMd);
     writeSkillFile(testDir, 'local-skill.md', minimalSkillMd);
-    registry.addSkill('@org/pkg/registry-skill', {
-      name: 'RegistrySkill',
-      description: 'From registry',
-      instructions: 'Instructions',
+    const backend = new MemoryBackend();
+    await backend.connect();
+    const manager = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
+      backend,
+    });
+    const created = await manager.create({
+      type: ArtifactType.SKILL,
+      metadata: { name: '@org/pkg/registry-skill', version: '1.0.0', tags: [] },
+      source: '---\nname: registry-skill\ndescription: d\n---\n\nText\n',
+      stats: { downloads: 0, stars: 0, views: 0 },
+      published: false,
+      deleted: false,
+    });
+    if (!created.ok) throw new Error(created.error.message);
+    expect((await manager.publish(created.value.id, '1.0.0')).ok).toBe(true);
+    const mixed = new SkillResolver({
+      baseDir: testDir,
+      claudeSkillsDir,
+      stdlibDir,
+      registry: manager,
+      allowRemote: true,
     });
 
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      text: async () => minimalSkillMd,
-    });
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(minimalSkillMd));
 
-    const results = await resolver.resolveMany([
+    const results = await mixed.resolveMany([
       'stdlib-skill',
       './local-skill.md',
       '@org/pkg/registry-skill',
@@ -1194,6 +1456,8 @@ describe('SkillResolver - Integration', () => {
     ]);
 
     expect(results.size).toBe(4);
+    for (const [ref, r] of results)
+      expect(r.ok ? 'ok' : r.error.message, ref).toBe('ok');
     expect(results.get('stdlib-skill')?.ok).toBe(true);
     expect(results.get('./local-skill.md')?.ok).toBe(true);
     expect(results.get('@org/pkg/registry-skill')?.ok).toBe(true);
@@ -1299,16 +1563,6 @@ description: Skill without instructions
     ]);
 
     expect(results.every((r) => r.ok)).toBe(true);
-  });
-
-  it('should handle symlinked skill files', async () => {
-    // Note: Symlink tests may not work on all platforms/environments
-    // This is a placeholder for systems that support it
-    writeSkillFile(testDir, 'original.md', minimalSkillMd);
-    // Would create symlink here if fs.symlink were used
-    // For now, just test regular file
-    const result = await resolver.resolve('./original.md');
-    expect(result.ok).toBe(true);
   });
 
   it('should handle resolution after cache clear', async () => {

@@ -13,13 +13,11 @@
  * until it is removed from the list, so the debt can only shrink.
  */
 
-import { readFileSync } from 'node:fs';
 import { globSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { implementationsFrom } from '../../src/capabilities/analysis-resolver';
-import { parseSource } from '../../src/loader';
-import { analyze } from '../../src/semantic';
+import { loadProgramFile } from '../../src/loader/program-loader';
+import { readSourceText } from '../../src/loader/project-file';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -42,35 +40,20 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
  */
 const LEGACY: Readonly<Record<string, string>> = {};
 
+// Through the loader `pcl check` runs: the multi-format front end (ADR-006),
+// imports (ADR-037), `fn` against the example's own project (ADR-026 D5),
+// skill references (ADR-081) and text sources (ADR-066). A narrower path here
+// refused `skills: [ … ]`, which `pcl check` accepts.
 function compiles(file: string): { ok: boolean; firstError: string } {
-  const source = readFileSync(resolve(ROOT, file), 'utf8');
-
-  // Through the multi-format front end (ADR-006): a YAML or Markdown example is
-  // held to exactly the same bar as a `.pcl` one, or the formats would ship
-  // with examples nothing checks.
-  const parsed = parseSource(source, { file });
-  if (!parsed.ok)
-    return { ok: false, firstError: 'parseSource() returned Err' };
-  if (parsed.value.errors.length > 0) {
-    return { ok: false, firstError: parsed.value.errors[0].message };
+  const path = resolve(ROOT, file);
+  const loaded = loadProgramFile(path, readSourceText(path), { display: file });
+  const errors = loaded.files.flatMap((loadedFile) => loadedFile.errors);
+  if (errors.length > 0) {
+    return { ok: false, firstError: `${errors[0].code}: ${errors[0].message}` };
   }
-
-  // A `fn` is checked against the project its file sits in (ADR-026 D5), as
-  // `pcl check` does: an example that declares one ships with its pcl.json and
-  // its capabilities/ folder, and is held to the same bar from its own directory.
-  const implementations = implementationsFrom(dirname(resolve(ROOT, file)));
-  if (!implementations.ok)
-    return { ok: false, firstError: implementations.error };
-
-  const analysis = analyze(parsed.value.program, {
-    source: file,
-    capabilityImplementations: implementations.resolver,
-  });
-  if (!analysis.ok) return { ok: false, firstError: 'analyze() returned Err' };
-  if (analysis.value.errors.length > 0) {
-    return { ok: false, firstError: analysis.value.errors[0].message };
+  if (!loaded.entry.analysed) {
+    return { ok: false, firstError: 'the entry was not analysed' };
   }
-
   return { ok: true, firstError: '' };
 }
 

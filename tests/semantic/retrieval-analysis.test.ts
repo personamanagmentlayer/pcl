@@ -8,9 +8,8 @@
 import { compile } from '../../src';
 import { generateJSON, generateYAML } from '../../src/codegen';
 import type * as AST from '../../src/ast';
-import { parseSource } from '../../src/loader';
 import { createRuntime } from '../../src/runtime';
-import { parse } from '../../src/parser';
+import { parseAnalysed, parseSourceAnalysed } from '../helpers/analysed';
 
 const SOURCE = `capability searchDocs {
   input { query: String, limit: Int }
@@ -29,7 +28,7 @@ function errors(text: string): { code: string; message: string }[] {
 
 /** The program `text` parses to; a parse error fails the test. */
 function programOf(text: string): AST.Program {
-  const parsed = parse(text);
+  const parsed = parseAnalysed(text);
   if (!parsed.ok) throw new Error('parse failed');
   return parsed.value.program;
 }
@@ -38,7 +37,7 @@ const codes = (text: string) => errors(text).map((error) => error.code);
 
 /** A document read back into the program the grammar produces. */
 function readSourceProgram(text: string, format: 'yaml' | 'json'): AST.Program {
-  const read = parseSource(text, { file: `doc.${format}` });
+  const read = parseSourceAnalysed(text, { file: `doc.${format}` });
   if (!read.ok || read.value.errors.length > 0) {
     throw new Error(`document did not read: ${format}`);
   }
@@ -210,7 +209,7 @@ persona B extends A {
     ['a module', 'module M { retrieval { source: searchDocs } }'],
     ['the top of a file', 'retrieval { source: searchDocs }'],
   ])('refuses the block in %s', (_, body) => {
-    const parsed = parse(`${SOURCE}${body}`);
+    const parsed = parseAnalysed(`${SOURCE}${body}`);
     const all = parsed.ok ? parsed.value.errors : parsed.error;
     expect(all.map((error) => error.code)).toEqual(['E_SEMANTIC_190']);
   });

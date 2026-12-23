@@ -17,6 +17,7 @@ import type {
   RiskLevel,
   Span,
 } from '../types';
+import { SKILL_NAME } from '../types';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              BASE NODE
@@ -28,6 +29,28 @@ import type {
 export interface ASTNode {
   readonly kind: string;
   readonly span: Span;
+  /**
+   * Set on a **statement** — a declaration, at any depth of modules and
+   * `export` — inside which the reader reported an error and read on past it
+   * (ADR-076 C1): the parser on a `.pcl`, the document reader on a JSON, YAML
+   * or Markdown declaration built over a refused field. What it holds is not
+   * what the file wrote — a router rule whose predicate failed kept its
+   * `route:` and matched every request.
+   *
+   * Also set on the **`Program`** whenever the read reported any error (a
+   * warning marks nothing): an error the recovery dropped together with its
+   * statement — `persona D extends A with B`, `context X { }`, stray tokens
+   * at the head of a file, a constant or a section a document reader set
+   * aside — leaves no declaration to mark. Every rebuild of a program
+   * (`{ ...program, statements }`, the import merge) carries it. Never set
+   * on any other node.
+   *
+   * Read by `assertNoRefusedForms` (`src/compose/refused-forms.ts`), which
+   * `Runtime.load`, every swap and save entry, every target and the document
+   * writers call: a marked statement is refused whole, never loaded, emitted
+   * or exported as the part that happened to parse.
+   */
+  readonly recovered?: true;
 }
 
 /**
@@ -185,6 +208,7 @@ export type PersonaMember =
   | PersonaMemoryDeclaration
   | PersonaShareDeclaration
   | PersonaRetrievalDeclaration
+  | PersonaMetaDeclaration
   | PersonaCacheDeclaration
   | PersonaCalibrationDeclaration
   | PersonaLowConfidenceDeclaration
@@ -233,6 +257,18 @@ export interface PersonaLowConfidenceDeclaration extends ASTNode {
  */
 export interface PersonaMemoryDeclaration extends ASTNode {
   readonly kind: 'PersonaMemoryDeclaration';
+  readonly entries: readonly SettingEntry[];
+}
+
+/**
+ * `meta { author: "Ada"  license: "Apache-2.0"  created: "2026-11-02" }`
+ * (ADR-085): who wrote the persona, under which licence, and when — static
+ * declarations, read once by `readPersonaMeta` (`src/compose/persona-meta.ts`).
+ * Never inherited, never in a prompt, and no compiler, runtime or registry
+ * path ever writes into it.
+ */
+export interface PersonaMetaDeclaration extends ASTNode {
+  readonly kind: 'PersonaMetaDeclaration';
   readonly entries: readonly SettingEntry[];
 }
 
@@ -355,7 +391,13 @@ export interface SkillBlock extends ASTNode {
   readonly items: readonly SkillItem[];
 }
 
-export type SkillItem =
+export type SkillItem = SkillProseItem | SkillReference;
+
+/**
+ * A `skills { }` item: a description of an expertise — `"code review"` or
+ * `review` — that reaches the prompt as words (ADR-009 D6, ADR-081 D2).
+ */
+export type SkillProseItem =
   | {
       readonly kind: 'StringSkill';
       readonly value: string;
@@ -368,16 +410,64 @@ export type SkillItem =
     };
 
 /**
- * The skill a `skills { }` item names: `"code review"` and `review` alike.
- * (`@lib::review` and `"@org/name"` are refused, E_SEMANTIC_128: a skill
- * from a SKILL.md is `skill X from "name"`, composed by `requires(X)`.)
+ * A `skills: [ … ]` item (ADR-081 D1): a reference to a skill the loader
+ * resolves — a bare name (`python-basics`), or a quoted reference
+ * (`"python-basics"`, `"stdlib/<category>/<name>"`, `"./x/SKILL.md"`,
+ * `"@org/package/name@1.2.0"`). Never prose: the analyzer desugars a resolved
+ * one into `skill <provenance> from "<specifier>"` + `requires(<provenance>)`
+ * (D3), and refuses one it cannot resolve. `quoted` keeps the spelling for the
+ * formatter and the writer.
+ */
+export interface SkillReference {
+  readonly kind: 'SkillReference';
+  readonly specifier: string;
+  readonly quoted: boolean;
+  readonly span: Span;
+}
+
+/** True for a `skills { }` description item, false for a `skills: [ ]` reference. */
+export function isSkillProseItem(item: SkillItem): item is SkillProseItem {
+  return item.kind === 'StringSkill' || item.kind === 'IdentifierSkill';
+}
+
+/**
+ * The words a `skills { }` description item reaches the prompt with:
+ * `"code review"` and `review` alike. Restricted to prose by its type: a
+ * `SkillReference` is never a label (ADR-081 D1), so no consumer of prose can
+ * read one as one. (`@lib::review` and `"@org/name"` are refused in braces,
+ * E_SEMANTIC_128.)
  *
  * Every consumer goes through this. The runtime once kept the quoted form only,
  * so `skills { review }` was in the compiled prompt and absent from the prompt
  * the runtime applied.
  */
-export function skillItemName(item: SkillItem): string {
+export function skillItemName(item: SkillProseItem): string {
   return item.kind === 'StringSkill' ? item.value : item.name.name;
+}
+
+/**
+ * The description items of a skill block, in order — what every consumer of
+ * prose (the prompt, the writer, the runtime, the Markdown target) reads.
+ */
+export function skillProseNames(block: SkillBlock): string[] {
+  return block.items.filter(isSkillProseItem).map(skillItemName);
+}
+
+/**
+ * How a quoted `skills: [ … ]` string reads, before any file is opened
+ * (ADR-081 D2): a skill `name`, a `stdlib/…` reference, a `remote`
+ * `@org/…` reference, something spelled like a path (`path` — a relative
+ * path, an absolute one, a URL: the loader decides, with its correction), or
+ * a `description` — words, which the brackets refuse.
+ */
+export function skillReferenceShape(
+  text: string
+): 'name' | 'stdlib' | 'remote' | 'path' | 'description' {
+  if (SKILL_NAME.test(text)) return 'name';
+  if (text.startsWith('stdlib/')) return 'stdlib';
+  if (text.startsWith('@')) return 'remote';
+  if (isSkillPathText(text)) return 'path';
+  return 'description';
 }
 
 export interface ConstraintBlock extends ASTNode {
@@ -1132,12 +1222,37 @@ export interface RouterPredicate extends ASTNode {
   readonly kind: 'RouterPredicate';
   /** As written, so an unknown one can be reported by name. */
   readonly field: Identifier;
+  /** The strings and bare words written for the field, in order. */
   readonly values: readonly RouterPredicateValue[];
+  /**
+   * Every value written in a nature no routing field holds — a number, a
+   * boolean, a mapping, a nested list, an expression (ADR-076 C4). Kept by
+   * its nature and its place, **never as text**: `topic: 0.8` is not the
+   * topic `"0.8"`, and converting it would make it one. The analyzer refuses
+   * it (`E_SEMANTIC_051`), `Runtime.load` refuses it, a matcher never
+   * matches it, and no writer emits it. Absent means none.
+   */
+  readonly unroutable?: readonly RouterUnroutableValue[];
 }
 
 export interface RouterPredicateValue extends ASTNode {
   readonly kind: 'RouterPredicateValue';
   readonly value: string;
+}
+
+/** The lexical nature of a value a routing field cannot hold (ADR-076 C4). */
+export type RouterValueNature =
+  | 'number'
+  | 'boolean'
+  | 'null'
+  | 'mapping'
+  | 'list'
+  | 'expression';
+
+/** A value of a router rule a routing field cannot hold: its nature, its place. */
+export interface RouterUnroutableValue extends ASTNode {
+  readonly kind: 'RouterUnroutableValue';
+  readonly nature: RouterValueNature;
 }
 
 /**
@@ -1995,6 +2110,13 @@ export interface SkillDeclaration extends ASTNode {
    * written with a body.
    */
   readonly source: SkillSource | null;
+  /**
+   * `skill X … on_demand` (ADR-053 A3): tier 1 (name, description, file
+   * list) in the prompt; tier 2 (the text) and tier 3 (the files) served
+   * only when the model asks, through `load_skill` and `load_skill_file`.
+   * Absent or false: composed immediately (ADR-053 D4).
+   */
+  readonly onDemand?: boolean;
 }
 
 /**
@@ -2013,6 +2135,29 @@ export interface SkillSource extends ASTNode {
   readonly specifier: StringLiteral;
   /** The project-relative path the loader read; null until it has. */
   readonly file: string | null;
+  /**
+   * Tier 3 of an `on_demand` skill: its directory's files, read and
+   * confined by the loader (ADR-053 A3 D5). Absent until it has, and for a
+   * skill composed immediately.
+   */
+  readonly bundled?: readonly BundledSkillFile[];
+  /**
+   * SHA-256 of the canonical text the loader read (ADR-081 R5.1) — what
+   * `pcl explain` prints beside the file. Absent until the loader has read
+   * it. Left out of the signature digest: the text it was read from is
+   * already signed, as the fragment's description and instructions.
+   */
+  readonly skillDigest?: string;
+  /**
+   * What the loader read, by identity, when `file` does not say it (ADR-081
+   * D3, RA2): `@org/package/name@1.2.0` for a remote skill, whose file is
+   * only its cache, `.pcl/skills/<sha256>.md`. Absent for a project or
+   * standard library file, whose path names it, and until the loader has
+   * read it. What the LSP hover, `pcl explain` and the Markdown target name
+   * first. Left out of the signature digest like `skillDigest`: derived from
+   * what was read, and added after signatures existed.
+   */
+  readonly skillProvenance?: string;
 }
 
 /**
@@ -2026,6 +2171,46 @@ export interface SkillSource extends ASTNode {
  */
 export function isSkillReferenceText(text: string): boolean {
   return /^@[\w.-]+\/[\w./@-]+$/.test(text.trim());
+}
+
+/**
+ * Whether a `skills { }` text is spelled like a path to a SKILL.md —
+ * `"stdlib/languages/python-expert"`, `"./skills/review/SKILL.md"` — rather
+ * than an expertise label (ADR-053 A2).
+ *
+ * Such an item is composed as the skill it names when the host can read it,
+ * and kept as a label with a warning (E_SEMANTIC_201) when it cannot. A label
+ * with a space, a capital in a slash-separated word ("CI/CD") or no slash at
+ * all is prose, as before; so is every identifier item.
+ */
+export function isSkillPathText(text: string): boolean {
+  if (/\s/.test(text) || text === '' || isSkillReferenceText(text)) {
+    return false;
+  }
+  return (
+    text.startsWith('./') ||
+    text.startsWith('../') ||
+    text.startsWith('stdlib/') ||
+    text.startsWith('/') ||
+    text.includes('\\') ||
+    /^[A-Za-z]:/.test(text) ||
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ||
+    /\.md$/i.test(text) ||
+    /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)+$/.test(text)
+  );
+}
+
+/**
+ * A file beside an `on_demand` skill's SKILL.md (ADR-053 A3 D5), read and
+ * confined by the loader at load, served by `load_skill_file`. `path` is
+ * relative to the skill directory, `/`-separated, each segment
+ * `[A-Za-z0-9_-][A-Za-z0-9._-]*`; `size` is its UTF-8 byte length.
+ */
+export interface BundledSkillFile {
+  readonly path: string;
+  readonly size: number;
+  readonly sha256: string;
+  readonly text: string;
 }
 
 export interface SkillBody extends ASTNode {
@@ -3114,21 +3299,23 @@ export function literalExpressionOf(
 }
 
 /**
- * An enum as the literal union it denotes — `enum C { A, B = 2 }` is
- * `"A" | 2` — or null when a member has no literal value (E_SEMANTIC_134).
+ * An enum as the data it admits: the union of its member **names** —
+ * `enum C { Email, Sms = "text" }` is `"Email" | "Sms"` — or null when a
+ * member has no literal value (E_SEMANTIC_134 refused the enum).
  *
- * What lets an enum stand wherever a literal union does — a `fn` signature,
- * a capability shape — through the one reading those positions already have
- * (`literalValuesOf`), instead of a second one for enums.
+ * On the wire an enum is a closed set of names (ADR-043 D7, F-U4): a
+ * workflow's input and output, a capability's arguments and result, a
+ * `Map` key, a `Set` item. A member's value is text only — `${C.Sms}` in a
+ * prompt is `"text"`. What lets an enum stand wherever a literal union does
+ * through the one reading those positions already have (`literalValuesOf`).
  */
-export function enumLiteralType(decl: EnumDeclaration): TypeNode | null {
+export function enumNameType(decl: EnumDeclaration): TypeNode | null {
   const types: LiteralType[] = [];
   for (const member of decl.members) {
-    const value = enumMemberValue(member);
-    if (value === null) return null;
+    if (enumMemberValue(member) === null) return null;
     types.push({
       kind: 'LiteralType',
-      literal: literalExpressionOf(value, member.span),
+      literal: literalExpressionOf(member.name.name, member.span),
       span: member.span,
     });
   }
@@ -3291,3 +3478,51 @@ export const AST = {
 
   // Add more factories as needed...
 };
+
+/**
+ * A type as PCL source, read back by the document loader with the PCL parser.
+ *
+ * Exhaustive over `TypeNode`, and the only one: the JSON and YAML targets, the
+ * Markdown target and this writer all spell a type through it. It used to
+ * exist twice, and each copy lacked kinds the other had — a workflow declaring
+ * `input: { text: String }` once exported `input: Unknown`. A member with no
+ * document form throws rather than writing a placeholder.
+ */
+export function typeToSource(type: TypeNode): string {
+  switch (type.kind) {
+    case 'TypeReference': {
+      const name = type.typeName.parts.map((part) => part.name).join('::');
+      const args = type.typeArguments ?? [];
+      return args.length === 0
+        ? name
+        : `${name}<${args.map(typeToSource).join(', ')}>`;
+    }
+    case 'UnionType':
+      return type.types.map(typeToSource).join(' | ');
+    case 'IntersectionType':
+      return type.types.map(typeToSource).join(' & ');
+    case 'ArrayType':
+      return `${typeToSource(type.elementType)}[]`;
+    case 'TupleType':
+      return `[${type.elements.map(typeToSource).join(', ')}]`;
+    case 'ParenthesizedType':
+      return `(${typeToSource(type.type)})`;
+    case 'ObjectType':
+      return `{ ${type.members.map(objectMemberToSource).join(', ')} }`;
+    case 'LiteralType':
+      return literalSetSource([type.literal.value]);
+  }
+}
+
+function objectMemberToSource(member: InterfaceMember): string {
+  if (member.kind !== 'PropertySignature') {
+    throw new Error(
+      `A ${member.kind} has no document form: only properties are written for an object type`
+    );
+  }
+  const name =
+    member.name.kind === 'Identifier'
+      ? member.name.name
+      : JSON.stringify(member.name.value);
+  return `${member.readonly ? 'readonly ' : ''}${name}${member.optional ? '?' : ''}: ${typeToSource(member.type)}`;
+}

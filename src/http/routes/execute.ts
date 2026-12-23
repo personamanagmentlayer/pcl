@@ -68,6 +68,7 @@ import {
 import { z } from 'zod';
 import type * as AST from '../../ast/index.js';
 import type { AuditLog } from '../../audit/log.js';
+import { analysedClone } from '../../compose/analysed.js';
 import { recordRuntimeMetrics } from '../../observability/runtime-metrics.js';
 import { traceWorkflows } from '../../observability/workflow-tracing.js';
 import {
@@ -626,7 +627,22 @@ export function prepareExecuteRoute(
   // what the next one runs.
   let frozen: AST.Program | null = null;
   try {
-    frozen = deepFreeze(structuredClone(config.program));
+    // The program each request loads must be one analyze() accepted
+    // (ADR-080 D4, C6): checked and copied in one synchronous block, nothing
+    // awaited between, and the copy marked by PCL's own code — a request
+    // never vouches for a program.
+    const copy = analysedClone(config.program);
+    if (copy === null) {
+      problems.push(
+        problem(
+          'was given a program analyze() did not accept',
+          'each request would load a program the compiler refused, or one changed since it was accepted (ADR-080)',
+          'Pass the program the loader produced (loadProgramFile(…).program), or compile()’s.'
+        )
+      );
+    } else {
+      frozen = deepFreeze(copy);
+    }
   } catch {
     problems.push(
       problem(

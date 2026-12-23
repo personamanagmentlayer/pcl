@@ -25,10 +25,8 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { generate } from '../../src/codegen';
-import { parseSource } from '../../src/loader';
 import { createRuntime } from '../../src/runtime';
 import type {
   AIProvider,
@@ -36,10 +34,11 @@ import type {
   GenerationResponse,
 } from '../../src/runtime';
 import type * as AST from '../../src/ast';
+import { parseAnalysed, parseSourceAnalysed } from '../helpers/analysed';
 
 function checked(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   const analysis = analyze(parsed.value.program);
   if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
@@ -49,8 +48,9 @@ function checked(source: string): AST.Program {
 
 function fixedPoint(program: AST.Program, format: 'json' | 'yaml'): string {
   const first = generate(program, { target: format });
-  const read = parseSource(first, { format });
-  if (!read.ok) throw new Error('parseSource() is expected to return Ok');
+  const read = parseSourceAnalysed(first, { format });
+  if (!read.ok)
+    throw new Error('parseSourceAnalysed() is expected to return Ok');
   expect(read.value.errors).toEqual([]);
   const analysis = analyze(read.value.program);
   if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
@@ -260,24 +260,40 @@ describe('a composed skill reaches the persona it composes, in every target', ()
   });
 });
 
-describe('a skill named twice in requires(...) is composed once', () => {
-  const program = checked(`${SKILL}persona R requires(S, S) { intent: "r" }\n`);
-  const count = (text: string, needle: string): number =>
-    text.split(needle).length - 1;
+// ADR-081 D9: `requires(S, S)` was accepted and composed once in silence;
+// one skill composed twice into one persona is now refused, at the second
+// mention, so no target and no runtime is ever handed it.
+describe('a skill named twice in requires(...) is refused (ADR-081 D9)', () => {
+  const source = `${SKILL}persona R requires(S, S) { intent: "r" }\n`;
 
-  it('prompt: once, as executed', async () => {
+  it('E_SEMANTIC_227 at the second mention, naming both', () => {
+    const parsed = parseAnalysed(source);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
+    const analysis = analyze(parsed.value.program);
+    if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
+    const second = source.indexOf('requires(S, S)') + 'requires(S, '.length;
+    expect(
+      analysis.value.errors.map((error) => [
+        error.code,
+        error.span?.start.offset,
+        error.span?.end.offset,
+      ])
+    ).toEqual([['E_SEMANTIC_227', second, second + 1]]);
+    expect(analysis.value.errors[0]!.message).toContain(
+      'composes skill S twice'
+    );
+  });
+
+  it('one mention composes it once in every target', async () => {
+    const program = checked(`${SKILL}persona R requires(S) { intent: "r" }\n`);
+    const count = (text: string, needle: string): number =>
+      text.split(needle).length - 1;
     const compiled = generate(program, { target: 'prompt' });
     const executed = await executedPrompt(program, 'R');
     for (const text of [compiled, executed]) {
       expect(count(text, 'State what you verified.')).toBe(1);
-      expect(count(text, 'Never guess')).toBe(1);
-      expect(count(text, 'review')).toBe(1);
     }
-  });
-
-  it('markdown: once', () => {
     const markdown = generate(program, { target: 'markdown' });
-    expect(count(markdown, 'State what you verified.')).toBe(1);
     expect(count(markdown, '- review _(from S)_')).toBe(1);
   });
 });

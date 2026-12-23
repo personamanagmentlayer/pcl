@@ -17,6 +17,10 @@ const client = {
     exists: vi.fn(),
     create: vi.fn(),
     getMapping: vi.fn(),
+    putMapping: vi.fn(),
+    getAlias: vi.fn(),
+    updateAliases: vi.fn(),
+    delete: vi.fn(),
   },
   index: vi.fn(),
   bulk: vi.fn(),
@@ -62,8 +66,21 @@ function artifact(overrides: Partial<Artifact> = {}): Artifact {
   };
 }
 
-function v2Mapping(index = INDEX) {
-  return { [index]: { mappings: { _meta: { pcl_mapping_version: 2 } } } };
+/** The concrete index behind the alias in these tests. */
+const CONCRETE = `${INDEX}-k1`;
+
+/** An index on the current mapping (v3) that `rebuild` stamped built (ADR-074 D2). */
+function v2Mapping(index = CONCRETE) {
+  return {
+    [index]: {
+      mappings: {
+        _meta: {
+          pcl_mapping_version: 3,
+          pcl_index_built: { at: '2026-12-19T00:00:00.000Z', count: 1 },
+        },
+      },
+    },
+  };
 }
 
 function hitsOf(artifacts: Artifact[], total = artifacts.length) {
@@ -90,13 +107,20 @@ beforeEach(() => {
   vi.clearAllMocks();
   client.indices.exists.mockResolvedValue(true);
   client.indices.getMapping.mockResolvedValue(v2Mapping());
+  client.indices.getAlias.mockResolvedValue({
+    [CONCRETE]: { aliases: { [INDEX]: {} } },
+  });
+  client.indices.updateAliases.mockResolvedValue({ acknowledged: true });
+  client.indices.delete.mockResolvedValue({ acknowledged: true });
+  client.indices.create.mockResolvedValue({ acknowledged: true });
+  client.indices.putMapping.mockResolvedValue({ acknowledged: true });
   client.index.mockResolvedValue({ result: 'created' });
   client.search.mockResolvedValue(hitsOf([]));
   engine = new ElasticsearchBackend({ indexName: INDEX });
 });
 
 describe('the index and its mapping', () => {
-  it('creates an absent index with mapping v2 and the configured shards', async () => {
+  it('creates an absent index on mapping v3, behind an alias of the configured name', async () => {
     client.indices.exists.mockResolvedValue(false);
     client.indices.create.mockResolvedValue({ acknowledged: true });
     engine = new ElasticsearchBackend({
@@ -109,10 +133,14 @@ describe('the index and its mapping', () => {
 
     expect(result.ok).toBe(true);
     const request = client.indices.create.mock.calls[0][0];
-    expect(request.index).toBe(INDEX);
+    expect(request.index.startsWith(`${INDEX}-`)).toBe(true);
+    expect(client.indices.updateAliases).toHaveBeenCalledWith({
+      actions: [{ add: { index: request.index, alias: INDEX } }],
+    });
     expect(request.settings.number_of_shards).toBe(3);
     expect(request.settings.number_of_replicas).toBe(0);
-    expect(request.mappings._meta).toEqual({ pcl_mapping_version: 2 });
+    expect(request.mappings._meta).toEqual({ pcl_mapping_version: 3 });
+    expect(request.mappings.properties.keywords.type).toBe('keyword');
     expect(request.mappings.dynamic).toBe('strict');
     const properties = request.mappings.properties;
     for (const field of ['published', 'deleted']) {
@@ -155,7 +183,7 @@ describe('the index and its mapping', () => {
     ],
     [
       'another version',
-      { [INDEX]: { mappings: { _meta: { pcl_mapping_version: 1 } } } },
+      { [CONCRETE]: { mappings: { _meta: { pcl_mapping_version: 2 } } } },
     ],
     ['no mapping at all', {}],
   ])(
@@ -171,9 +199,8 @@ describe('the index and its mapping', () => {
         expect(result.ok).toBe(false);
         if (result.ok) continue;
         expect(result.error.code).toBe('REGISTRY_ERROR');
-        expect(result.error.message).toContain('mapping v2');
-        expect(result.error.message).toContain('Delete the index');
-        expect(result.error.message).toContain('re-index');
+        expect(result.error.message).toContain('mapping v3');
+        expect(result.error.message).toContain('pcl registry reindex');
       }
       expect(client.index).not.toHaveBeenCalled();
       expect(client.search).not.toHaveBeenCalled();
@@ -191,10 +218,134 @@ describe('the index and its mapping', () => {
     if (!result.ok) expect(result.error.message).toContain('pcl-b');
   });
 
-  it('checks the mapping once, then trusts it', async () => {
+  it('refuses to search an index that was never built, and names the command', async () => {
+    client.indices.getMapping.mockResolvedValue({
+      [CONCRETE]: { mappings: { _meta: { pcl_mapping_version: 3 } } },
+    });
+    const result = await engine.search({
+      query: 'audit',
+      pagination: { offset: 0, limit: 5 },
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('SEARCH_INDEX_NOT_BUILT');
+      expect(result.error.message).toContain('pcl registry reindex');
+    }
+    expect(client.search).not.toHaveBeenCalled();
+  });
+
+  it('refuses to search an index it has just created empty', async () => {
+    client.indices.exists.mockResolvedValue(false);
+    client.indices.create.mockResolvedValue({ acknowledged: true });
+    client.indices.getMapping.mockResolvedValue({
+      [CONCRETE]: { mappings: { _meta: { pcl_mapping_version: 3 } } },
+    });
+    const result = await engine.search({
+      query: 'audit',
+      pagination: { offset: 0, limit: 5 },
+    });
+    expect(!result.ok && result.error.code).toBe('SEARCH_INDEX_NOT_BUILT');
+  });
+
+  it('rebuilds in bounded batches, then stamps the index built', async () => {
+    client.indices.getMapping.mockResolvedValue({
+      [CONCRETE]: { mappings: { _meta: { pcl_mapping_version: 3 } } },
+    });
+    client.deleteByQuery.mockResolvedValue({ deleted: 0 });
+    client.bulk.mockResolvedValue({ errors: false, items: [] });
+    client.indices.putMapping.mockResolvedValue({ acknowledged: true });
+    const many = Array.from({ length: 1001 }, (_, i) =>
+      artifact({ id: `a-${i}` })
+    );
+
+    const rebuilt = await engine.rebuild(many);
+
+    expect(rebuilt).toEqual({ ok: true, value: 1001 });
+    // A fresh index, never a delete-by-query: deleted documents stay in the
+    // term statistics until a merge (security review, ADR-074).
+    expect(client.deleteByQuery).not.toHaveBeenCalled();
+    const created = client.indices.create.mock.calls[0][0].index;
+    expect(created.startsWith(`${INDEX}-`)).toBe(true);
+    expect(client.bulk).toHaveBeenCalledTimes(3);
+    for (const call of client.bulk.mock.calls) {
+      expect(call[0].operations[0].index._index).toBe(created);
+    }
+    const stamp = client.indices.putMapping.mock.calls[0][0];
+    expect(stamp.index).toBe(created);
+    expect(stamp._meta.pcl_mapping_version).toBe(3);
+    expect(stamp._meta.pcl_index_built.count).toBe(1001);
+    expect(client.indices.updateAliases).toHaveBeenCalledWith({
+      actions: [
+        { remove: { index: CONCRETE, alias: INDEX } },
+        { add: { index: created, alias: INDEX } },
+      ],
+    });
+    expect(client.indices.delete).toHaveBeenCalledWith({ index: [CONCRETE] });
+    client.indices.getMapping.mockResolvedValue(v2Mapping(created));
+
+    client.search.mockResolvedValue(hitsOf([]));
+    const searched = await engine.search({
+      query: 'audit',
+      pagination: { offset: 0, limit: 5 },
+    });
+    expect(searched.ok).toBe(true);
+  });
+
+  it('keeps serving the previous index when a batch is refused, and discards the new one', async () => {
+    client.indices.getMapping.mockResolvedValue({
+      [CONCRETE]: { mappings: { _meta: { pcl_mapping_version: 3 } } },
+    });
+    client.deleteByQuery.mockResolvedValue({ deleted: 0 });
+    client.bulk.mockResolvedValue({
+      errors: true,
+      items: [{ index: { _id: 'a-1', error: { type: 'mapper' } } }],
+    });
+    const rebuilt = await engine.rebuild([artifact()]);
+    expect(rebuilt.ok).toBe(false);
+    expect(client.indices.putMapping).not.toHaveBeenCalled();
+    expect(client.indices.updateAliases).not.toHaveBeenCalled();
+    const created = client.indices.create.mock.calls[0][0].index;
+    expect(client.indices.delete).toHaveBeenCalledWith({ index: created });
+  });
+
+  it('refuses to rebuild over a concrete index of the configured name', async () => {
+    client.indices.getAlias.mockRejectedValue(
+      Object.assign(new Error('alias missing'), { meta: { statusCode: 404 } })
+    );
+    const rebuilt = await engine.rebuild([artifact()]);
+    expect(rebuilt.ok).toBe(false);
+    if (!rebuilt.ok) expect(rebuilt.error.message).toContain('not the alias');
+    expect(client.indices.create).not.toHaveBeenCalled();
+  });
+
+  it('marks the index stale, after which every search refuses until a rebuild', async () => {
+    expect((await engine.markStale()).ok).toBe(true);
+    expect(client.indices.putMapping).toHaveBeenCalledWith({
+      index: INDEX,
+      _meta: { pcl_mapping_version: 3, pcl_index_built: null },
+    });
+    client.indices.getMapping.mockResolvedValue({
+      [CONCRETE]: {
+        mappings: { _meta: { pcl_mapping_version: 3, pcl_index_built: null } },
+      },
+    });
+    const searched = await engine.search({
+      query: 'audit',
+      pagination: { offset: 0, limit: 5 },
+    });
+    expect(!searched.ok && searched.error.code).toBe('SEARCH_INDEX_NOT_BUILT');
+    const counted = await engine.count({ query: 'audit' });
+    expect(!counted.ok && counted.error.code).toBe('SEARCH_INDEX_NOT_BUILT');
+  });
+
+  it('checks the mapping once, and re-reads only the built stamp on each search', async () => {
     await engine.index(artifact());
-    await engine.search({ query: 'x' });
+    await engine.index(artifact({ id: 'a-2' }));
     expect(client.indices.getMapping).toHaveBeenCalledTimes(1);
+    expect(client.indices.getAlias).toHaveBeenCalledTimes(1);
+    await engine.search({ query: 'x', pagination: { offset: 0, limit: 1 } });
+    // Another process may have marked the index stale since.
+    expect(client.indices.getMapping).toHaveBeenCalledTimes(2);
   });
 
   it('checks again after a failed check rather than remembering it', async () => {
@@ -277,9 +428,44 @@ describe('writes', () => {
     expect(client.index.mock.calls[0][0].document).not.toHaveProperty('access');
   });
 
-  it('update re-indexes the artefact', async () => {
-    await engine.update(artifact({ deleted: true }));
-    expect(client.index.mock.calls[0][0].document.deleted).toBe(true);
+  it('update re-indexes a published, live artefact', async () => {
+    await engine.update(
+      artifact({ stats: { downloads: 9, stars: 0, views: 0 } })
+    );
+    expect(client.index.mock.calls[0][0].document.downloads).toBe(9);
+  });
+
+  it.each([
+    ['a draft', { published: false }],
+    ['a deleted artefact', { deleted: true }],
+  ])(
+    'keeps %s out of the index and its statistics, removing any earlier copy',
+    async (_, overrides) => {
+      client.delete.mockResolvedValue({ result: 'deleted' });
+      expect((await engine.index(artifact(overrides))).ok).toBe(true);
+      expect(client.index).not.toHaveBeenCalled();
+      expect(client.delete).toHaveBeenCalledWith({
+        index: INDEX,
+        id: 'a-1',
+        refresh: 'wait_for',
+      });
+    }
+  );
+
+  it('leaves drafts out of a bulk index and of a rebuild', async () => {
+    client.bulk.mockResolvedValue({ errors: false, items: [] });
+    client.deleteByQuery.mockResolvedValue({ deleted: 0 });
+    client.indices.putMapping.mockResolvedValue({ acknowledged: true });
+    const rebuilt = await engine.rebuild([
+      artifact({ id: 'pub' }),
+      artifact({ id: 'draft', published: false }),
+      artifact({ id: 'gone', deleted: true }),
+    ]);
+    expect(rebuilt).toEqual({ ok: true, value: 1 });
+    const ids = client.bulk.mock.calls[0][0].operations
+      .filter((op: { index?: { _id: string } }) => op.index)
+      .map((op: { index: { _id: string } }) => op.index._id);
+    expect(ids).toEqual(['pub']);
   });
 
   it('a failed index is an Err with its cause, not a rejection', async () => {
@@ -376,8 +562,15 @@ describe('search', () => {
             {
               multi_match: {
                 query: 'audit',
-                fields: ['name^3', 'description', 'tags.text^2', 'skills.text'],
-                operator: 'or',
+                type: 'bool_prefix',
+                fields: [
+                  'name^10',
+                  'description^3',
+                  'tags.text^2',
+                  'skills.text^2',
+                  'keywords.text^2',
+                ],
+                operator: 'and',
               },
             },
           ],
@@ -398,14 +591,59 @@ describe('search', () => {
       pagination: { offset: 0, limit: 5 },
     });
     expect(request().query.bool.must[0].multi_match.fields).toEqual([
-      'name^3',
-      'source',
+      'name^10',
+      'source^1',
     ]);
   });
 
-  it('matches everything for an empty query', async () => {
-    await engine.search({ query: '  ', pagination: { offset: 0, limit: 5 } });
-    expect(request().query.bool.must).toEqual([{ match_all: {} }]);
+  it('refuses a query with no word, before reaching the cluster', async () => {
+    for (const query of ['  ', '!!!', 'x'.repeat(257)]) {
+      const result = await engine.search({
+        query,
+        pagination: { offset: 0, limit: 5 },
+      });
+      expect(!result.ok && result.error.code).toBe('VALIDATION_ERROR');
+    }
+    expect(client.search).not.toHaveBeenCalled();
+  });
+
+  it('sends query-language syntax as plain words', async () => {
+    await engine.search({
+      query: 'name:secret OR "x" -y',
+      pagination: { offset: 0, limit: 5 },
+    });
+    expect(request().query.bool.must[0].multi_match.query).toBe(
+      'name secret or x y'
+    );
+  });
+
+  it('counts every match with the same query and filters, size 0', async () => {
+    client.search.mockResolvedValue({
+      hits: { total: { value: 42, relation: 'eq' }, hits: [] },
+    });
+    const counted = await engine.count({
+      query: 'audit',
+      filter: { published: true, deleted: false, type: ArtifactType.SKILL },
+    });
+    expect(counted).toEqual({ ok: true, value: 42 });
+    const sent = client.search.mock.calls[0][0];
+    expect(sent.size).toBe(0);
+    expect(sent.track_total_hits).toBe(true);
+    expect(sent.query.bool.must[0].multi_match.operator).toBe('and');
+    expect(sent.query.bool.filter).toEqual([
+      { terms: { type: ['skill'] } },
+      { term: { published: true } },
+      { term: { deleted: false } },
+    ]);
+  });
+
+  it('marks each hit as ranked by elasticsearch', async () => {
+    client.search.mockResolvedValue(hitsOf([artifact()]));
+    const result = await engine.search({
+      query: 'audit',
+      pagination: { offset: 0, limit: 5 },
+    });
+    expect(result.ok && result.value[0].scoreKind).toBe('elasticsearch');
   });
 
   it('asks for typo tolerance only when fuzzy', async () => {
@@ -593,7 +831,16 @@ describe('search', () => {
       pagination: { offset: 0, limit: 5 },
     });
     expect(request().highlight).toEqual({
-      fields: { name: {}, description: {}, 'tags.text': {}, 'skills.text': {} },
+      encoder: 'html',
+      pre_tags: ['<mark>'],
+      post_tags: ['</mark>'],
+      fields: {
+        name: {},
+        description: {},
+        'tags.text': {},
+        'skills.text': {},
+        'keywords.text': {},
+      },
     });
     expect(result.ok && result.value[0].highlights).toEqual({
       name: ['<em>Audit</em>or'],

@@ -301,7 +301,7 @@ describe('Search Controller', () => {
 
     it('should return validation error for too long query', async () => {
       mockRequest = {
-        query: { q: 'x'.repeat(201) }, // Over 200 chars
+        query: { q: 'x'.repeat(257) }, // Over the registry's 256
       };
 
       await searchController.search(

@@ -85,7 +85,7 @@ const squash = (sql: unknown): string =>
   String(sql).replace(/\s+/g, ' ').trim();
 
 /** The row `pcl_schema_version` holds on a database migration 009 reached. */
-const SCHEMA_ROW = { rows: [{ version: 9 }], rowCount: 1 };
+const SCHEMA_ROW = { rows: [{ version: 19 }], rowCount: 1 };
 
 /**
  * Every statement answers no rows, except the schema-version read
@@ -165,22 +165,50 @@ describe('PostgreSQLBackend', () => {
       [{ rows: [{ version: 2 }], rowCount: 1 }, 'at version 2'],
       [
         { rows: [{ version: 3 }], rowCount: 1 },
-        'at version 3; this backend runs on version 9 only. Apply scripts/migrations/postgresql/005_artifact_stars.sql, then 007_accounts_and_yank.sql and 009_artifact_files.sql,',
+        'at version 3; this backend runs on version 19 only. Apply scripts/migrations/postgresql/005_artifact_stars.sql, then 007_accounts_and_yank.sql, 009_artifact_files.sql, 011_audit_trail.sql, 013_organizations.sql, 015_full_text.sql, 017_package_manifest.sql and 019_artifact_reports.sql,',
       ],
       [{ rows: [{ version: 4 }], rowCount: 1 }, 'at version 4'],
       [
         { rows: [{ version: 5 }], rowCount: 1 },
-        'at version 5; this backend runs on version 9 only. Apply scripts/migrations/postgresql/007_accounts_and_yank.sql, then 009_artifact_files.sql, to this database.',
+        'at version 5; this backend runs on version 19 only. Apply scripts/migrations/postgresql/007_accounts_and_yank.sql, then 009_artifact_files.sql, 011_audit_trail.sql, 013_organizations.sql, 015_full_text.sql, 017_package_manifest.sql and 019_artifact_reports.sql, to this database.',
       ],
       [{ rows: [{ version: 6 }], rowCount: 1 }, 'at version 6'],
       [
         { rows: [{ version: 7 }], rowCount: 1 },
-        'at version 7; this backend runs on version 9 only. Apply scripts/migrations/postgresql/009_artifact_files.sql to this database.',
+        'at version 7; this backend runs on version 19 only. Apply scripts/migrations/postgresql/009_artifact_files.sql, then 011_audit_trail.sql, 013_organizations.sql, 015_full_text.sql, 017_package_manifest.sql and 019_artifact_reports.sql, to this database.',
       ],
       [{ rows: [{ version: 8 }], rowCount: 1 }, 'at version 8'],
+      [
+        { rows: [{ version: 9 }], rowCount: 1 },
+        'at version 9; this backend runs on version 19 only. Apply scripts/migrations/postgresql/011_audit_trail.sql, then 013_organizations.sql, 015_full_text.sql, 017_package_manifest.sql and 019_artifact_reports.sql, to this database.',
+      ],
       [{ rows: [{ version: 10 }], rowCount: 1 }, 'at version 10'],
+      [
+        { rows: [{ version: 11 }], rowCount: 1 },
+        'at version 11; this backend runs on version 19 only. Apply scripts/migrations/postgresql/013_organizations.sql, then 015_full_text.sql, 017_package_manifest.sql and 019_artifact_reports.sql, to this database.',
+      ],
+      [{ rows: [{ version: 12 }], rowCount: 1 }, 'at version 12'],
+      [{ rows: [{ version: 14 }], rowCount: 1 }, 'at version 14'],
+      [
+        { rows: [{ version: 13 }], rowCount: 1 },
+        'at version 13; this backend runs on version 19 only. Apply scripts/migrations/postgresql/015_full_text.sql, then 017_package_manifest.sql and 019_artifact_reports.sql, to this database.',
+      ],
+      [{ rows: [{ version: 16 }], rowCount: 1 }, 'at version 16'],
+      [
+        { rows: [{ version: 15 }], rowCount: 1 },
+        'at version 15; this backend runs on version 19 only. Apply scripts/migrations/postgresql/017_package_manifest.sql, then 019_artifact_reports.sql, to this database.',
+      ],
+      [
+        { rows: [{ version: 17 }], rowCount: 1 },
+        'at version 17; this backend runs on version 19 only. Apply scripts/migrations/postgresql/019_artifact_reports.sql to this database.',
+      ],
+      [{ rows: [{ version: 18 }], rowCount: 1 }, 'at version 18'],
+      [{ rows: [{ version: 20 }], rowCount: 1 }, 'at version 20'],
       [{ rows: [], rowCount: 0 }, 'holds 0 rows'],
-      [{ rows: [{ version: 9 }, { version: 9 }], rowCount: 2 }, 'holds 2 rows'],
+      [
+        { rows: [{ version: 19 }, { version: 19 }], rowCount: 2 },
+        'holds 2 rows',
+      ],
     ])(
       'refuses a schema version it does not run on (%j)',
       async (rows, said) => {
@@ -324,6 +352,7 @@ describe('PostgreSQLBackend', () => {
       expect(statements()).toEqual([
         'BEGIN',
         expect.stringContaining('INSERT INTO artifacts'),
+        expect.stringContaining('UPDATE artifacts a SET search_document'),
         'COMMIT',
       ]);
       expect(mockRelease).toHaveBeenCalledWith(undefined);
@@ -627,6 +656,7 @@ describe('PostgreSQLBackend', () => {
         expect.stringContaining('SELECT a.*'),
         'BEGIN',
         'UPDATE artifacts SET name = $1, updated_at = NOW() WHERE id = $2',
+        expect.stringContaining('UPDATE artifacts a SET search_document'),
         'COMMIT',
         expect.stringContaining('SELECT a.*'),
       ]);
@@ -1156,7 +1186,18 @@ describe('PostgreSQLBackend', () => {
       expect(mockQuery).toHaveBeenNthCalledWith(
         2,
         expect.stringContaining('INSERT INTO versions'),
-        [ID, '1.0.0', 'persona Test {}', null, true, false, null, null, null]
+        [
+          ID,
+          '1.0.0',
+          'persona Test {}',
+          null,
+          true,
+          false,
+          null,
+          null,
+          null,
+          null,
+        ]
       );
     });
 
@@ -1181,6 +1222,7 @@ describe('PostgreSQLBackend', () => {
         'first',
         true,
         false,
+        null,
         null,
         null,
         null,

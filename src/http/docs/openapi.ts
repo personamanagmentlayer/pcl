@@ -49,6 +49,11 @@ export const openApiSpec = {
       description: 'Artifact version management',
     },
     {
+      name: 'Reports',
+      description:
+        'Abuse reports on artifacts. Filed by an account that may read the artifact and holds no write grant on it; read by their reporter, and — without the reporter — by the artifact owner and editors. Reports change nothing about the artifact. No route resolves one: administrators do, at the CLI (`pcl registry report`).',
+    },
+    {
       name: 'Search',
       description: 'Search and discovery',
     },
@@ -660,6 +665,88 @@ export const openApiSpec = {
         },
       },
     },
+    '/artifacts/{id}/reports': {
+      post: {
+        tags: ['Reports'],
+        summary: 'Report an artifact',
+        description:
+          'Files an abuse report on an artifact the caller may read and holds no write grant on. The reason is stored as sent: 10 to 2000 characters, on one line, without control, bidirectional-override or invisible characters. It changes nothing about the artifact. The store refuses a second open report by the caller on the same artifact and version (409 REPORT_ALREADY_OPEN) and more than 20 reports by the caller in 24 hours (429 REPORT_QUOTA_EXCEEDED). An artifact the caller may not read, or a deleted one, answers 404; its owner and editors answer 403 — they yank or update it instead. The reporter identity is set to null 180 days after the report is resolved, and when the account is deleted.',
+        security: [{ bearerAuth: [] }],
+        parameters: [{ $ref: '#/components/parameters/ArtifactId' }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['reason'],
+                properties: {
+                  reason: { type: 'string', minLength: 10, maxLength: 2000 },
+                  version: {
+                    type: 'string',
+                    description:
+                      'The version reported; absent, the artifact as a whole. A version the caller cannot see answers 404 VERSION_NOT_FOUND.',
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '201': {
+            description:
+              'The report, open, with `reporterId` the caller (`id`, `artifactId`, `version`, `reporterId`, `reason`, `filedAt`, `status`, `resolvedAt`, `resolution`)',
+          },
+          '400': { $ref: '#/components/responses/ValidationError' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+          '404': { $ref: '#/components/responses/NotFoundError' },
+          '409': {
+            description:
+              'REPORT_ALREADY_OPEN: the caller already has an open report on this artifact and version',
+          },
+          '429': {
+            description:
+              'REPORT_QUOTA_EXCEEDED: the caller filed 20 reports in the last 24 hours',
+          },
+        },
+      },
+    },
+    '/reports': {
+      get: {
+        tags: ['Reports'],
+        summary: 'List the reports the caller may see',
+        description:
+          'Newest first. Without `artifactId`: the reports the caller filed. With `artifactId`: every report on that artifact when the caller owns or edits it — with `reporterId` null on the reports of others — and otherwise only the reports the caller filed on it. Nobody else sees anything: a page of none, never a refusal. The administrator who resolved a report is never named.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'artifactId', in: 'query', schema: { type: 'string' } },
+          {
+            name: 'status',
+            in: 'query',
+            schema: { type: 'string', enum: ['open', 'resolved'] },
+          },
+          {
+            name: 'offset',
+            in: 'query',
+            schema: { type: 'integer', minimum: 0, default: 0 },
+          },
+          {
+            name: 'limit',
+            in: 'query',
+            schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'One page: `reports`, `offset`, `limit`',
+          },
+          '400': { $ref: '#/components/responses/ValidationError' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+        },
+      },
+    },
     '/artifacts/{artifactId}/versions': {
       get: {
         tags: ['Versions'],
@@ -849,7 +936,7 @@ export const openApiSpec = {
         tags: ['Search'],
         summary: 'Search artifacts',
         description:
-          'Full-text search with fuzzy matching and highlighting. Rate limited to 30 requests per minute.',
+          'The registry full-text search (ADR-074), the one pcl registry search uses: published, live artifacts only, for every caller — a draft is never a result, not even for its owner (ADR-056). Parameters are strict: one the search does not define (published, readableBy, …) is refused with 400. A query with no word, more than 256 characters or more than 16 words is refused with 400, as is fuzzy=true on an engine that cannot honour it. 503 SEARCH_INDEX_NOT_BUILT when the configured search engine has no usable index. Rate limited to 30 requests per minute.',
         parameters: [
           {
             name: 'q',
@@ -858,7 +945,7 @@ export const openApiSpec = {
             schema: {
               type: 'string',
               minLength: 1,
-              maxLength: 200,
+              maxLength: 256,
             },
             description: 'Search query',
             example: 'python developer',
@@ -875,18 +962,23 @@ export const openApiSpec = {
             name: 'fuzzy',
             in: 'query',
             schema: {
-              type: 'boolean',
+              type: 'string',
+              enum: ['true', 'false'],
+              default: 'false',
             },
-            description: 'Enable fuzzy matching',
+            description:
+              'Match words within one edit (five letters or more). Refused with 400 by an engine that cannot honour it.',
           },
           {
             name: 'highlight',
             in: 'query',
             schema: {
-              type: 'boolean',
-              default: true,
+              type: 'string',
+              enum: ['true', 'false'],
+              default: 'true',
             },
-            description: 'Highlight matches in results',
+            description:
+              'Return highlights: each field HTML-escaped, matched words in <mark>.',
           },
           {
             name: 'includeYanked',
@@ -944,6 +1036,20 @@ export const openApiSpec = {
                                 minimum: 0,
                                 maximum: 1,
                                 example: 0.95,
+                                description:
+                                  'In ]0, 1], relative to the best result of the same page: comparable only within one answer.',
+                              },
+                              scoreKind: {
+                                type: 'string',
+                                enum: [
+                                  'bm25',
+                                  'ts_rank_cd',
+                                  'textScore',
+                                  'elasticsearch',
+                                  'opensearch',
+                                  'meilisearch',
+                                ],
+                                description: 'The engine that ranked it.',
                               },
                               highlights: {
                                 type: 'object',
@@ -952,14 +1058,21 @@ export const openApiSpec = {
                                   items: { type: 'string' },
                                 },
                                 example: {
-                                  name: ['Expert <em>Python</em> Developer'],
-                                  tags: ['<em>python</em>'],
+                                  name: [
+                                    'Expert <mark>Python</mark> Developer',
+                                  ],
+                                  tags: ['<mark>python</mark>'],
                                 },
                               },
                             },
                           },
                         },
-                        total: { type: 'integer', example: 42 },
+                        total: {
+                          type: 'integer',
+                          example: 42,
+                          description:
+                            'Every match, whatever the page: counted by the registry with the same criteria.',
+                        },
                         query: { type: 'string', example: 'python developer' },
                         took: {
                           type: 'integer',
@@ -981,6 +1094,15 @@ export const openApiSpec = {
           },
           '429': {
             $ref: '#/components/responses/RateLimitError',
+          },
+          '503': {
+            description:
+              'SEARCH_INDEX_NOT_BUILT: the configured search engine has no usable index; an operator rebuilds it. Also REGISTRY_UNAVAILABLE when the server has no registry.',
+            content: {
+              'application/problem+json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
           },
         },
       },

@@ -24,8 +24,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateJSON } from '../../src/codegen';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
-import { parseSource } from '../../src/loader';
 import {
   loadProgramFile,
   type LoadedFile,
@@ -33,6 +31,12 @@ import {
 } from '../../src/loader/program-loader';
 import { createRuntime } from '../../src/runtime';
 import { analyze } from '../../src/semantic';
+import {
+  parseAnalysed,
+  parseSourceAnalysed,
+  itByHost,
+  hostVouched,
+} from '../helpers/analysed';
 
 let root: string;
 let outside: string;
@@ -144,11 +148,11 @@ describe('an import resolves a file of the project', () => {
     write('shared.pcl', 'export persona Shared { intent: "s" }\n');
     write(
       'left.pcl',
-      'import { Shared } from "./shared.pcl"\nexport team Left { members: [Shared] }\n'
+      'import { Shared } from "./shared.pcl"\nexport persona Left extends Shared { intent: "l" }\n'
     );
     write(
       'right.pcl',
-      'import { Shared } from "./shared.pcl"\nexport team Right { members: [Shared] }\n'
+      'import { Shared } from "./shared.pcl"\nexport persona Right extends Shared { intent: "r" }\n'
     );
     const loaded = load(
       'main.pcl',
@@ -223,8 +227,8 @@ describe('refusals, each with its code and span', () => {
   });
 
   it('E_SEMANTIC_110 — an import with no file to resolve it from', () => {
-    const parsed = parse('import { X } from "./x.pcl"\n');
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed('import { X } from "./x.pcl"\n');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     const analysis = analyze(parsed.value.program);
     if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
     expect(analysis.value.errors.map((e) => e.code)).toEqual([
@@ -406,7 +410,7 @@ describe('the loaded program is what the targets and the runtime receive', () =>
     expect(loaded.ok).toBe(true);
 
     const first = generateJSON(loaded.program);
-    const reread = parseSource(first, { format: 'json' });
+    const reread = parseSourceAnalysed(first, { format: 'json' });
     if (!reread.ok) throw new Error('the JSON export is expected to parse');
     expect(reread.value.errors).toEqual([]);
     const analysis = analyze(reread.value.program);
@@ -444,13 +448,17 @@ describe('the loaded program is what the targets and the runtime receive', () =>
     ]);
   });
 
-  it('the runtime refuses a program whose imports were never resolved', () => {
-    const parsed = parse(
-      'import { Analyst } from "./lib/roles.pcl"\nteam Review { members: [Analyst] }\n'
-    );
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
-    expect(() => createRuntime({}).load(parsed.value.program)).toThrow(
-      /still carries import "\.\/lib\/roles\.pcl"/
-    );
-  });
+  itByHost(
+    'the runtime refuses a program whose imports were never resolved',
+    () => {
+      const parsed = parseAnalysed(
+        'import { Analyst } from "./lib/roles.pcl"\nteam Review { members: [Analyst] }\n'
+      );
+      if (!parsed.ok)
+        throw new Error('parseAnalysed() is expected to return Ok');
+      expect(() =>
+        createRuntime({}).load(parsed.value.program, hostVouched())
+      ).toThrow(/still carries import "\.\/lib\/roles\.pcl"/);
+    }
+  );
 });

@@ -11,8 +11,9 @@
  * (E_PARSE_011), so the export did not re-import.
  *
  * A team is its clauses; no reader consumes a team property, so the
- * vocabulary is empty. A skill is its members and one property, `description`
- * — the one `pcl skill export` and the document targets carry.
+ * vocabulary is empty. A skill is its members and two properties,
+ * `description` and `frontmatter` — the SKILL.md fields `pcl skill export`
+ * and the document targets carry, which PCL never applies.
  *
  * Each refusal is asserted by code and span. A clause or member written twice
  * is refused too: every export kept one of the two, and the runtime the other
@@ -101,7 +102,7 @@ describe('E_SEMANTIC_139 — a property on a team', () => {
     ['conflictOrder: "A"', 'Write conflict: A > B'],
     ['delegates: "x"', 'Write a block: delegate { subject: Member }'],
     ['rounds: 3', 'Write merge: debate(rounds: 3)'],
-    ['config: 1', 'Write each setting as its own clause'],
+    ['config: 1', 'A team has no config block: write its clauses directly'],
   ])('names the clause an older spelling meant: %s', (line, fix) => {
     const error = only(team(line), ErrorCode.SEMANTIC_UNKNOWN_TEAM_PROPERTY);
     expect(error.message).toContain(fix);
@@ -212,7 +213,9 @@ describe('E_SEMANTIC_140 — a skill property other than description', () => {
     expect(errors[0]!.message).toContain(
       'Skill "S" declares "seniority", which nothing reads'
     );
-    expect(errors[0]!.message).toContain('and one property, description');
+    expect(errors[0]!.message).toContain(
+      'and two properties, description and frontmatter'
+    );
   });
 
   it('refuses a typed property once, without a type diagnostic beside it', () => {
@@ -227,7 +230,7 @@ describe('E_SEMANTIC_140 — a skill property other than description', () => {
       expect(
         only(skill(line), ErrorCode.SEMANTIC_UNKNOWN_SKILL_PROPERTY).message
       ).toContain(
-        'is SKILL.md frontmatter, which a .pcl skill has no spelling for'
+        `is SKILL.md frontmatter: write it inside frontmatter: { ${line.split(':')[0]}: … }`
       );
     }
   );

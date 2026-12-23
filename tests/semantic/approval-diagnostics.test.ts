@@ -21,12 +21,12 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import { analyze, type AnalyzerOptions } from '../../src/semantic';
 import { createRuntime } from '../../src/runtime';
 import type { Approver } from '../../src/runtime/approval';
 import type * as AST from '../../src/ast';
 import type { PCLError } from '../../src/types';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 interface Spanned {
   readonly code: string;
@@ -44,8 +44,8 @@ function spanned(error: PCLError): Spanned {
 }
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map(spanned)).toEqual([]);
   return parsed.value.program;
 }
@@ -250,47 +250,55 @@ describe('E_SEMANTIC_094 — a persona approval timeout outside 1s…24h', () =>
   // An AST can reach load without analysis. The resolved policy keeps only the
   // entries that read, so these once loaded: the default silently became the
   // project's, and an entry with a refused `within` ran ungated.
-  it('refuses a refused block default at load, even when the project has one', () => {
-    const runtime = createRuntime({
-      approvals: APPROVER,
-      approvalWithinMs: 60_000,
-      capabilities: new Map([['Deploy', async () => ({ ok: true })]]),
-    });
-    expect(() =>
-      runtime.load(
-        program(
-          releaser(
-            'approval { default within 48h role("release-manager") capability Deploy }'
-          )
+  itByHost(
+    'refuses a refused block default at load, even when the project has one',
+    () => {
+      const runtime = createRuntime({
+        approvals: APPROVER,
+        approvalWithinMs: 60_000,
+        capabilities: new Map([['Deploy', async () => ({ ok: true })]]),
+      });
+      expect(() =>
+        runtime.load(
+          program(
+            releaser(
+              'approval { default within 48h role("release-manager") capability Deploy }'
+            )
+          ),
+          hostVouched()
         )
-      )
-    ).toThrow(
-      'Persona "Releaser": default within 48h is outside 1s…24h (E_SEMANTIC_094). Write a duration between 1s and 24h.'
-    );
-    expect(runtime.getPersona('Releaser')).toBeUndefined();
-  });
+      ).toThrow(
+        'Persona "Releaser": default within 48h is outside 1s…24h (E_SEMANTIC_094). Write a duration between 1s and 24h.'
+      );
+      expect(runtime.getPersona('Releaser')).toBeUndefined();
+    }
+  );
 
-  it('refuses an entry with a refused within at load, rather than running it ungated', () => {
-    const runtime = createRuntime({
-      approvals: APPROVER,
-      approvalWithinMs: 60_000,
-      capabilities: new Map([['Deploy', async () => ({ ok: true })]]),
-    });
-    expect(() =>
-      runtime.load(
-        program(
-          releaser(
-            'approval { role("release-manager") capability Deploy within 48h }'
-          )
+  itByHost(
+    'refuses an entry with a refused within at load, rather than running it ungated',
+    () => {
+      const runtime = createRuntime({
+        approvals: APPROVER,
+        approvalWithinMs: 60_000,
+        capabilities: new Map([['Deploy', async () => ({ ok: true })]]),
+      });
+      expect(() =>
+        runtime.load(
+          program(
+            releaser(
+              'approval { role("release-manager") capability Deploy within 48h }'
+            )
+          ),
+          hostVouched()
         )
-      )
-    ).toThrow(
-      'Persona "Releaser": within 48h is outside 1s…24h (E_SEMANTIC_094).'
-    );
-    expect(runtime.getPersona('Releaser')).toBeUndefined();
-  });
+      ).toThrow(
+        'Persona "Releaser": within 48h is outside 1s…24h (E_SEMANTIC_094).'
+      );
+      expect(runtime.getPersona('Releaser')).toBeUndefined();
+    }
+  );
 
-  it('names the ancestor whose approval block is refused at load', () => {
+  itByHost('names the ancestor whose approval block is refused at load', () => {
     const base = `persona Base {\n  intent: "b"\n  capabilities: [Deploy]\n  approval { role("release-manager") capability Deploy within 48h }\n}\n`;
     const runtime = createRuntime({
       approvals: APPROVER,
@@ -302,7 +310,8 @@ describe('E_SEMANTIC_094 — a persona approval timeout outside 1s…24h', () =>
       runtime.load(
         program(
           `${DEPLOY}persona Child extends Base {\n  intent: "c"\n}\n${base}`
-        )
+        ),
+        hostVouched()
       )
     ).toThrow(
       'Persona "Child" in the approval it inherits from "Base": within 48h is outside 1s…24h (E_SEMANTIC_094).'
@@ -315,28 +324,33 @@ describe('E_SEMANTIC_094 — a persona approval timeout outside 1s…24h', () =>
 // the same rails, a different construct, as ERROR-CODES.md tables each. A
 // prior note expecting 094 here was a wrong expectation, not a code defect.
 describe('E_SEMANTIC_097 — a workflow step timeout outside 1s…24h', () => {
-  it('refuses an out-of-range step timeout at load, rather than waiting for it', () => {
-    const runtime = createRuntime({ approvals: APPROVER });
-    expect(() =>
-      runtime.load(
-        program(
-          workflow(
-            'Writer -> approval("release", 48h, role("release-manager"))'
-          )
+  itByHost(
+    'refuses an out-of-range step timeout at load, rather than waiting for it',
+    () => {
+      const runtime = createRuntime({ approvals: APPROVER });
+      expect(() =>
+        runtime.load(
+          program(
+            workflow(
+              'Writer -> approval("release", 48h, role("release-manager"))'
+            )
+          ),
+          hostVouched()
         )
-      )
-    ).toThrow(
-      'Workflow "W" holds at approval("release"): approval(...) within 48h is outside 1s…24h (E_SEMANTIC_097).'
-    );
-  });
+      ).toThrow(
+        'Workflow "W" holds at approval("release"): approval(...) within 48h is outside 1s…24h (E_SEMANTIC_097).'
+      );
+    }
+  );
 
-  it('refuses a step role that names a person at load, as 118', () => {
+  itByHost('refuses a step role that names a person at load, as 118', () => {
     const runtime = createRuntime({ approvals: APPROVER });
     expect(() =>
       runtime.load(
         program(
           workflow('Writer -> approval("release", 30m, role("bob@corp.io"))')
-        )
+        ),
+        hostVouched()
       )
     ).toThrow(
       'Workflow "W" holds at approval("release"): role("bob@corp.io") names a person, not a function (E_SEMANTIC_118).'
@@ -397,10 +411,13 @@ describe('E_SEMANTIC_119 — an approval with no role', () => {
     ]);
   });
 
-  it('refuses a role-less step at load as well', () => {
+  itByHost('refuses a role-less step at load as well', () => {
     const runtime = createRuntime({ approvals: APPROVER });
     expect(() =>
-      runtime.load(program(workflow('Writer -> approval("release", 30m)')))
+      runtime.load(
+        program(workflow('Writer -> approval("release", 30m)')),
+        hostVouched()
+      )
     ).toThrow(
       'Workflow "W" holds at approval("release") with no decider (E_SEMANTIC_119).'
     );

@@ -23,7 +23,6 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseCommand } from '../../src/commands';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   DirectoryCheckpointStore,
@@ -36,6 +35,7 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
+import { parseAnalysed } from '../helpers/analysed';
 
 let root: string;
 
@@ -66,8 +66,8 @@ function build(
     readonly key?: Buffer | null;
   } = {}
 ) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   const provider = new ScriptedProvider({ script });
   const runtime = createRuntime({
@@ -363,7 +363,7 @@ persona Watched {
 }
 workflow Watch { steps: Collect -> Watched }
 `;
-    const parsed = parse(source);
+    const parsed = parseAnalysed(source);
     if (!parsed.ok) throw new Error('parse');
     expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
     const make = (script: Script) => {

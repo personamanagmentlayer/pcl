@@ -276,7 +276,11 @@ describe('pcl serve mcp — a critical persona', () => {
         stderr: (line) => said.push(line),
       }
     );
-    await vi.waitFor(() => expect(said.join('\n')).toContain('serving'));
+    // Loading verifies the signature and opens the audit log first: under a
+    // loaded machine that takes longer than waitFor's one-second default.
+    await vi.waitFor(() => expect(said.join('\n')).toContain('serving'), {
+      timeout: 30_000,
+    });
     input.end();
 
     await expect(running).resolves.toBe(SERVE_EXIT.OK);

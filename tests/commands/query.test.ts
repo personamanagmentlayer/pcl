@@ -13,7 +13,6 @@
 
 import { vi } from 'vitest';
 import { MAX_ROWS, MAX_WORKING_ROWS, parseCommand } from '../../src/commands';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { VerifierRegistry } from '../../src/runtime/gates';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
@@ -24,18 +23,19 @@ import { renderStatement } from '../../src/commands/pql/render';
 import { TABLES } from '../../src/commands/pql/schema';
 import { CommandSession } from '../../src/commands/session';
 import * as AST from '../../src/ast';
+import { parseAnalysed } from '../helpers/analysed';
 
 const PROGRAM = `
 persona Auditor {
   intent: "review a diff"
   tone: formal
-  skills: ["review", "security"]
+  skills { "review", "security" }
   tags: ["core"]
 }
 persona Critic {
   intent: "argue the other side"
   tone: critical
-  skills: ["review"]
+  skills { "review" }
 }
 persona Writer { intent: "draft" tone: friendly }
 
@@ -54,7 +54,7 @@ function build(
     script: { '*': Array.from({ length: 30 }, () => ({ content: 'ok' })) },
   })
 ) {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
@@ -1239,7 +1239,7 @@ describe('bounds', () => {
   const crowd = (count: number) =>
     Array.from(
       { length: count },
-      (_, index) => `persona P${index} { intent: "x" skills: ["x"] }`
+      (_, index) => `persona P${index} { intent: "x" skills { "x" } }`
     ).join('\n');
 
   const SELF_JOIN =
@@ -1630,7 +1630,7 @@ describe('saved queries', () => {
     const runtime = build(
       Array.from(
         { length: 101 },
-        (_, i) => `persona P${i} { intent: "x" skills: ["x"] }`
+        (_, i) => `persona P${i} { intent: "x" skills { "x" } }`
       ).join('\n')
     );
     await run(

@@ -15,6 +15,7 @@ import {
   constructedWith,
   failures,
   rawCollection,
+  rawIndexes,
   resetFakeMongo,
   seedDocument,
 } from './mongodb-fake-driver';
@@ -42,14 +43,85 @@ beforeEach(() => {
 
 mongoContract('in-memory driver', () => connected(), { transactions: true });
 
+describe('MongoDBBackend search documents (ADR-074)', () => {
+  it('stores search fields on a published, live artefact only', async () => {
+    const backend = await connected();
+    const draftResult = await backend.create(draft('Draft'));
+    const shown = await backend.create(draft('Shown', { published: true }));
+    if (!draftResult.ok || !shown.ok) throw new Error('create failed');
+    const doc = (id: string) =>
+      rawCollection(URI, 'pcl', 'pcl_artifacts').find((d) => d._id === id)!;
+    expect(doc(draftResult.value.id)).not.toHaveProperty('search');
+    expect(doc(shown.value.id).search).toEqual({
+      name: 'Shown',
+      description: '',
+      tags: [],
+      skills: [],
+      keywords: [],
+      source: 'persona Shown { intent: "x" }',
+    });
+    await backend.update(shown.value.id, { published: false });
+    expect(doc(shown.value.id)).not.toHaveProperty('search');
+    await backend.update(draftResult.value.id, { published: true });
+    await backend.delete(draftResult.value.id);
+    expect(doc(draftResult.value.id)).not.toHaveProperty('search');
+    // Neither field leaks into the artefact read back.
+    const read = await backend.read(shown.value.id);
+    expect(read.ok && read.value).not.toHaveProperty('search');
+    await backend.disconnect();
+  });
+});
+
 describe('MongoDBBackend schema and connection', () => {
-  it('creates the shipped indexes and records schema version 2', async () => {
+  it('creates the shipped indexes and records schema version 6', async () => {
     const backend = await connected();
     await backend.disconnect();
 
     expect(rawCollection(URI, 'pcl', 'pcl_schema')).toEqual([
-      { _id: 'registry', version: 2 },
+      { _id: 'registry', version: 6 },
     ]);
+    const text = rawIndexes(URI, 'pcl', 'pcl_artifacts').find(
+      (index) => index.name === 'search_text'
+    );
+    expect(text).toMatchObject({
+      key: {
+        'search.name': 'text',
+        'search.description': 'text',
+        'search.tags': 'text',
+        'search.skills': 'text',
+        'search.keywords': 'text',
+        'search.source': 'text',
+      },
+      weights: {
+        'search.name': 10,
+        'search.description': 3,
+        'search.tags': 2,
+        'search.skills': 2,
+        'search.keywords': 2,
+        'search.source': 1,
+      },
+      default_language: 'none',
+      language_override: 'pcl_text_language_unused',
+    });
+    // Abuse reports: one open report per reporter, artefact and version;
+    // the quota documents expire a day after their last filing.
+    expect(
+      rawIndexes(URI, 'pcl', 'pcl_reports').find(
+        (index) => index.name === 'open_unique'
+      )
+    ).toMatchObject({
+      key: { reporterPrincipalId: 1, artifactId: 1, version: 1 },
+      unique: true,
+      partialFilterExpression: {
+        status: 'open',
+        reporterPrincipalId: { $type: 'string' },
+      },
+    });
+    expect(
+      rawIndexes(URI, 'pcl', 'pcl_report_quota').find(
+        (index) => index.name === 'last'
+      )
+    ).toMatchObject({ key: { lastAt: 1 }, expireAfterSeconds: 86400 });
     // A second connect to the same database is idempotent.
     const again = await connected();
     await again.disconnect();
@@ -72,15 +144,44 @@ describe('MongoDBBackend schema and connection', () => {
   });
 
   it('refuses a database recording another schema version', async () => {
-    seedDocument(URI, 'pcl', 'pcl_schema', { _id: 'registry', version: 3 });
+    seedDocument(URI, 'pcl', 'pcl_schema', { _id: 'registry', version: 7 });
     const backend = new MongoDBBackend({ uri: URI, database: 'pcl' });
     const result = await backend.connect();
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.code).toBe('REGISTRY_ERROR');
-    expect(result.error.message).toContain('schema version 3');
+    expect(result.error.message).toContain('schema version 7');
     expect(result.error.cause).toBeInstanceOf(Error);
     expect(backend.isConnected()).toBe(false);
+  });
+
+  it('upgrades a version 3 database to 6, keeping its documents, with no organisation (ADR-079)', async () => {
+    seedDocument(URI, 'pcl', 'pcl_schema', { _id: 'registry', version: 3 });
+    seedDocument(URI, 'pcl', 'pcl_accounts', {
+      _id: 'user_three',
+      username: 'Three',
+      usernameKey: 'three',
+      email: 'three@x.test',
+      emailKey: 'three@x.test',
+      passwordHash: 'hash',
+      roles: ['user'],
+      createdAt: new Date('2026-12-01T00:00:00Z'),
+      updatedAt: new Date('2026-12-01T00:00:00Z'),
+    });
+    const backend = await connected();
+    expect(rawCollection(URI, 'pcl', 'pcl_schema')).toEqual([
+      { _id: 'registry', version: 6 },
+    ]);
+    const account = await backend.readAccount('user_three');
+    expect(account.ok && account.value?.username).toBe('Three');
+    const none = await backend.readOrg('acme');
+    expect(none.ok && none.value).toBeNull();
+    const claimed = await backend.claimOrg('acme', 'user_three');
+    expect(claimed.ok && claimed.value.claimed).toBe(true);
+    await backend.disconnect();
+    expect(rawCollection(URI, 'pcl', 'pcl_orgs')).toEqual([
+      expect.objectContaining({ _id: 'acme', members: ['user_three'] }),
+    ]);
   });
 
   it('upgrades a version 1 database, reading its versions as not yanked (ADR-065)', async () => {
@@ -106,7 +207,7 @@ describe('MongoDBBackend schema and connection', () => {
     });
     const backend = await connected();
     expect(rawCollection(URI, 'pcl', 'pcl_schema')).toEqual([
-      { _id: 'registry', version: 2 },
+      { _id: 'registry', version: 6 },
     ]);
     const version = await backend.getVersion('legacy', '1.0.0');
     expect(version.ok && version.value).toMatchObject({
@@ -116,10 +217,20 @@ describe('MongoDBBackend schema and connection', () => {
     expect(version.ok && version.value).not.toHaveProperty('yankedAt');
     const unyanked = await backend.count({ filter: { yanked: false } });
     expect(unyanked.ok && unyanked.value).toBe(1);
-    // The upgrade rewrote no document.
+    // The upgrade rewrote no version document.
     expect(rawCollection(URI, 'pcl', 'pcl_versions')[0]).not.toHaveProperty(
       'yanked'
     );
+    // It gave the published artefact its search fields (ADR-074), so it is
+    // found at once.
+    expect(rawCollection(URI, 'pcl', 'pcl_artifacts')[0]).toMatchObject({
+      search: { name: 'Legacy', source: 'persona Legacy {}' },
+    });
+    const found = await backend.search({
+      query: 'legacy',
+      filter: { published: true, deleted: false },
+    });
+    expect(found.ok && found.value.map((hit) => hit.id)).toEqual(['legacy']);
     // Accounts work at once: the unique indexes were created.
     const first = await backend.createAccount({
       id: 'u1',

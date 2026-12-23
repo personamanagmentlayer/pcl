@@ -28,18 +28,15 @@
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
-  closeSync,
   existsSync,
-  fsyncSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
   statSync,
   unlinkSync,
-  writeSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
+import { writeDurably } from '../../utils/durable-write';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import type { PCLError, Result } from '../../types';
 import { Err, ErrorCode, Ok } from '../../types';
@@ -58,7 +55,16 @@ import {
   copyArtifactFiles,
   storedArtifactFiles,
 } from '../files';
+import {
+  manifestStoreProblem,
+  normalizeManifest,
+  recordedManifest,
+  storedManifest,
+  storedRecordedManifest,
+} from '../manifest';
 import type {
+  StoredRegistryState,
+  RegistryStateKey,
   AccessKind,
   Account,
   AccountLookup,
@@ -79,8 +85,41 @@ import type {
   Transaction,
   Version,
   VersionYank,
+  Organization,
+  OrgClaim,
+  ArtifactReport,
+  NewReport,
+  ReportQuery,
+  ReportQuota,
+  ReportResolution,
 } from '../interfaces';
+import {
+  alreadyResolved,
+  compareReports,
+  matchesReportQuery,
+  newReportProblem,
+  openReport,
+  reportFilingRefusal,
+  reportFrom,
+  reportNotFound,
+  reportQueryProblem,
+  reportResolutionRecordProblem,
+  resolvedReport,
+} from '../reports';
+import { orgMembersProblem, orgNameProblem } from '../scope';
 import { compareVersionsDesc } from '../version/order';
+import {
+  auditEntryFrom,
+  compareAuditEntries,
+  matchesAuditQuery,
+  storedAuditEntry,
+  type AuditEntry,
+  type AuditQuery,
+  type AuditRetentionSweep,
+  type StoredAuditEntry,
+} from '../audit';
+import { compareAndSet, REGISTRY_STATE_KEYS } from '../registry-state';
+import { countLexically, rankLexically } from '../search/lexical';
 import { FileLock } from './file-lock';
 import { RegistryCipher } from './json-encryption';
 
@@ -120,6 +159,20 @@ interface RegistryData {
   accounts: Record<string, Account>;
   /** Refresh sessions by digest (ADR-065). */
   sessions: Record<string, Session>;
+  /** Organisations by name (ADR-079). Absent from a file written before it. */
+  orgs: Record<string, Organization>;
+  /**
+   * Abuse reports by id. Absent from a file written before them. No link to
+   * `artifacts`: a purge leaves them.
+   */
+  reports: Record<string, ArtifactReport>;
+  /**
+   * The audit trail (ADR-075), oldest first, as JSON holds it. Absent from a
+   * file written before it. Read back, and checked, by `queryAudit`.
+   */
+  audit: StoredAuditEntry[];
+  /** The registry's own state (ADR-074), by key. Absent from older files. */
+  state: Partial<Record<RegistryStateKey, StoredRegistryState>>;
   lastModified: string;
 }
 
@@ -130,6 +183,10 @@ function emptyData(): RegistryData {
     stars: {},
     accounts: {},
     sessions: {},
+    orgs: {},
+    reports: {},
+    audit: [],
+    state: {},
     lastModified: new Date().toISOString(),
   };
 }
@@ -145,6 +202,18 @@ function filesRefusal(
         code: 'VALIDATION_ERROR',
         message: `Invalid files: ${problem}`,
         details: { field: 'files' },
+      };
+}
+
+/** The refusal of a manifest no store keeps (ADR-077 D1), or null. */
+function manifestRefusal(manifest: unknown): PCLError | null {
+  const problem = manifestStoreProblem(manifest);
+  return problem === null
+    ? null
+    : {
+        code: 'VALIDATION_ERROR',
+        message: `Invalid manifest: ${problem}`,
+        details: { field: 'manifest' },
       };
 }
 
@@ -277,13 +346,10 @@ export class JSONFileBackend implements IBackend {
     if (this.cipher !== null) bytes = this.cipher.encrypt(bytes);
 
     const temporary = `${this.config.filePath}.${randomBytes(6).toString('hex')}.tmp`;
-    const fd = openSync(temporary, 'wx');
-    try {
-      writeSync(fd, bytes);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
+    writeDurably(temporary, bytes, {
+      opening: 'create-exclusive',
+      durable: true,
+    });
     try {
       retrying(() => renameSync(temporary, this.config.filePath));
     } catch (error) {
@@ -477,7 +543,8 @@ export class JSONFileBackend implements IBackend {
   // ═════════════════════════════════════════════════════════════════════════════
 
   async create(artifact: NewArtifact): Promise<Result<Artifact>> {
-    const refused = filesRefusal(artifact.files);
+    const refused =
+      filesRefusal(artifact.files) ?? manifestRefusal(artifact.manifest);
     if (refused) return Err(refused);
     return this.mutate(() => {
       const id = artifact.id ?? randomUUID();
@@ -502,10 +569,13 @@ export class JSONFileBackend implements IBackend {
       const now = new Date();
       // `stats` arrives from the caller and is kept: overwriting it with zeros
       // discarded the counters of every artefact restored from an export.
-      const { files, ...rest } = artifact;
+      const { files, manifest: declared, ...rest } = artifact;
+      const manifest =
+        declared === undefined ? undefined : normalizeManifest(declared);
       const newArtifact: Artifact = {
         ...rest,
         ...(files !== undefined && { files: copyArtifactFiles(files) }),
+        ...(manifest !== undefined && { manifest }),
         id,
         createdAt: now,
         updatedAt: now,
@@ -522,7 +592,8 @@ export class JSONFileBackend implements IBackend {
   }
 
   async update(id: string, updates: ArtifactUpdate): Promise<Result<Artifact>> {
-    const refused = filesRefusal(updates.files);
+    const refused =
+      filesRefusal(updates.files) ?? manifestRefusal(updates.manifest);
     if (refused) return Err(refused);
     return this.mutate(() => {
       const artifact = this.data.artifacts[id];
@@ -531,18 +602,26 @@ export class JSONFileBackend implements IBackend {
       }
 
       // `files`: absent keeps them, null removes them (ADR-067 D12).
-      const { files: newFiles, ...changes } = updates;
-      const { files: oldFiles, ...kept } = artifact;
+      const { files: newFiles, manifest: newManifest, ...changes } = updates;
+      const { files: oldFiles, manifest: oldManifest, ...kept } = artifact;
       const files =
         newFiles === undefined
           ? oldFiles
           : newFiles === null
             ? undefined
             : copyArtifactFiles(newFiles);
+      // `manifest`: absent keeps it, null removes it (ADR-077 D1).
+      const manifest =
+        newManifest === undefined
+          ? oldManifest
+          : newManifest === null
+            ? undefined
+            : normalizeManifest(newManifest);
       const updated: Artifact = {
         ...kept,
         ...changes,
         ...(files !== undefined && { files }),
+        ...(manifest !== undefined && { manifest }),
         id,
         createdAt: artifact.createdAt,
         updatedAt: new Date(),
@@ -751,216 +830,46 @@ export class JSONFileBackend implements IBackend {
     return Ok(!!this.data.artifacts[id]);
   }
 
-  /**
-   * Search artifacts using text search
-   */
+  /** BM25 over the filtered artefacts (ADR-074 D6): statistics never see the rest. */
   async search(criteria: SearchCriteria): Promise<Result<SearchResult[]>> {
     const fresh = this.refresh();
     if (!fresh.ok) return fresh;
-
-    const results = this.select({ filter: criteria.filter });
-
-    // Perform text search
-    const searchQuery = criteria.query.toLowerCase();
-    const searchFields = criteria.fields || [
-      'name',
-      'description',
-      'tags',
-      'skills',
-      'source',
-    ];
-
-    const scoredResults: SearchResult[] = results
-      .map((artifact) => {
-        let score = 0;
-        const highlights: Record<string, string[]> = {};
-
-        // Search in each field
-        for (const field of searchFields) {
-          let fieldValue = '';
-          let fieldContent = '';
-
-          switch (field) {
-            case 'name':
-              fieldValue = artifact.metadata.name.toLowerCase();
-              fieldContent = artifact.metadata.name;
-              break;
-            case 'description':
-              fieldValue = (artifact.metadata.description || '').toLowerCase();
-              fieldContent = artifact.metadata.description || '';
-              break;
-            case 'tags':
-              fieldValue = artifact.metadata.tags.join(' ').toLowerCase();
-              fieldContent = artifact.metadata.tags.join(', ');
-              break;
-            case 'skills':
-              fieldValue = (artifact.metadata.skills || [])
-                .join(' ')
-                .toLowerCase();
-              fieldContent = (artifact.metadata.skills || []).join(', ');
-              break;
-            case 'source':
-              fieldValue = artifact.source.toLowerCase();
-              fieldContent = artifact.source;
-              break;
-          }
-
-          // Calculate score based on matches
-          if (criteria.fuzzy) {
-            // Fuzzy matching - check if words are similar
-            const queryWords = searchQuery.split(/\s+/);
-            const fieldWords = fieldValue.split(/\s+/);
-
-            for (const qWord of queryWords) {
-              for (const fWord of fieldWords) {
-                if (this.fuzzyMatch(qWord, fWord)) {
-                  score +=
-                    field === 'name' ? 10 : field === 'description' ? 5 : 2;
-
-                  // Highlight match
-                  if (criteria.highlight) {
-                    if (!highlights[field]) highlights[field] = [];
-                    const start = Math.max(
-                      0,
-                      fieldContent.toLowerCase().indexOf(fWord) - 20
-                    );
-                    const end = Math.min(
-                      fieldContent.length,
-                      fieldContent.toLowerCase().indexOf(fWord) +
-                        fWord.length +
-                        20
-                    );
-                    highlights[field].push(
-                      '...' + fieldContent.slice(start, end) + '...'
-                    );
-                  }
-                }
-              }
-            }
-          } else {
-            // Exact matching
-            if (fieldValue.includes(searchQuery)) {
-              score += field === 'name' ? 10 : field === 'description' ? 5 : 2;
-
-              // Highlight match
-              if (criteria.highlight) {
-                if (!highlights[field]) highlights[field] = [];
-                const index = fieldContent.toLowerCase().indexOf(searchQuery);
-                const start = Math.max(0, index - 20);
-                const end = Math.min(
-                  fieldContent.length,
-                  index + searchQuery.length + 20
-                );
-                highlights[field].push(
-                  '...' + fieldContent.slice(start, end) + '...'
-                );
-              }
-            }
-          }
-        }
-
-        return {
-          id: artifact.id,
-          artifact,
-          score: score / 100, // Normalize to 0-1 range
-          highlights:
-            Object.keys(highlights).length > 0 ? highlights : undefined,
-        };
-      })
-      .filter((result) => result.score > 0);
-
-    // Sort by score descending
-    scoredResults.sort((a, b) => b.score - a.score);
-
-    // Apply custom sorting if specified
-    if (criteria.sort) {
-      const { field, order } = criteria.sort;
-      scoredResults.sort((a, b) => {
-        let aVal: any;
-        let bVal: any;
-
-        switch (field) {
-          case 'name':
-            aVal = a.artifact!.metadata.name;
-            bVal = b.artifact!.metadata.name;
-            break;
-          case 'createdAt':
-            aVal = a.artifact!.createdAt;
-            bVal = b.artifact!.createdAt;
-            break;
-          case 'updatedAt':
-            aVal = a.artifact!.updatedAt;
-            bVal = b.artifact!.updatedAt;
-            break;
-          case 'downloads':
-            aVal = a.artifact!.stats.downloads;
-            bVal = b.artifact!.stats.downloads;
-            break;
-          case 'stars':
-            aVal = a.artifact!.stats.stars;
-            bVal = b.artifact!.stats.stars;
-            break;
-          default:
-            return 0;
-        }
-
-        if (aVal < bVal) return order === 'asc' ? -1 : 1;
-        if (aVal > bVal) return order === 'asc' ? 1 : -1;
-        return 0;
-      });
-    }
-
-    // Apply pagination
-    if (criteria.pagination) {
-      const { offset, limit } = criteria.pagination;
-      return Ok(scoredResults.slice(offset, offset + limit));
-    }
-
-    return Ok(scoredResults);
+    return rankLexically(this.select({ filter: criteria.filter }), criteria);
   }
 
-  /**
-   * Fuzzy string matching using Levenshtein distance
-   */
-  private fuzzyMatch(str1: string, str2: string, threshold = 0.7): boolean {
-    if (str1 === str2) return true;
-    if (str1.length < 3 || str2.length < 3) return false;
-
-    const distance = this.levenshteinDistance(str1, str2);
-    const maxLength = Math.max(str1.length, str2.length);
-    const similarity = 1 - distance / maxLength;
-
-    return similarity >= threshold;
+  async searchCount(criteria: SearchCriteria): Promise<Result<number>> {
+    const fresh = this.refresh();
+    if (!fresh.ok) return fresh;
+    return countLexically(this.select({ filter: criteria.filter }), criteria);
   }
 
-  /**
-   * Calculate Levenshtein distance between two strings
-   */
-  private levenshteinDistance(str1: string, str2: string): number {
-    const m = str1.length;
-    const n = str2.length;
-    const dp: number[][] = Array(m + 1)
-      .fill(0)
-      .map(() => Array(n + 1).fill(0));
+  async readRegistryState(
+    key: RegistryStateKey
+  ): Promise<Result<StoredRegistryState | null>> {
+    const fresh = this.refresh();
+    if (!fresh.ok) return fresh;
+    return Ok(this.data.state[key] ?? null);
+  }
 
-    for (let i = 0; i <= m; i++) dp[i][0] = i;
-    for (let j = 0; j <= n; j++) dp[0][j] = j;
-
-    for (let i = 1; i <= m; i++) {
-      for (let j = 1; j <= n; j++) {
-        if (str1[i - 1] === str2[j - 1]) {
-          dp[i][j] = dp[i - 1][j - 1];
-        } else {
-          dp[i][j] = Math.min(
-            dp[i - 1][j] + 1, // deletion
-            dp[i][j - 1] + 1, // insertion
-            dp[i - 1][j - 1] + 1 // substitution
-          );
-        }
-      }
-    }
-
-    return dp[m][n];
+  /** Compare-and-set under the file lock, on the file as stored now. */
+  async writeRegistryState(
+    key: RegistryStateKey,
+    value: string | null,
+    expectedVersion: number | null
+  ): Promise<Result<StoredRegistryState | null>> {
+    return this.mutate(() => {
+      const next = compareAndSet(
+        this.data.state[key] ?? null,
+        key,
+        value,
+        expectedVersion,
+        new Date()
+      );
+      if (!next.ok) return next;
+      if (next.value === null) delete this.data.state[key];
+      else this.data.state[key] = next.value;
+      return next;
+    });
   }
 
   // ═════════════════════════════════════════════════════════════════════════════
@@ -972,7 +881,8 @@ export class JSONFileBackend implements IBackend {
     if (yankProblem) {
       return Err({ code: 'VALIDATION_ERROR', message: yankProblem });
     }
-    const refused = filesRefusal(version.files);
+    const refused =
+      filesRefusal(version.files) ?? manifestRefusal(version.manifest);
     if (refused) return Err(refused);
     return this.mutate(() => {
       if (!this.data.artifacts[version.artifactId]) {
@@ -988,10 +898,13 @@ export class JSONFileBackend implements IBackend {
           message: `Version "${version.version}" already exists for artifact "${version.artifactId}"`,
         });
       }
-      const { files, ...fields } = version;
+      const { files, manifest: declared, ...fields } = version;
+      const manifest =
+        declared === undefined ? undefined : recordedManifest(declared);
       const newVersion: Version = {
         ...fields,
         ...(files !== undefined && { files: copyArtifactFiles(files) }),
+        ...(manifest !== undefined && { manifest }),
         yanked: version.yanked === true,
         ...(version.yankedAt !== undefined && {
           yankedAt: new Date(version.yankedAt),
@@ -1160,6 +1073,25 @@ export class JSONFileBackend implements IBackend {
       const existed = this.hasAccount(id);
       delete this.data.accounts[id];
       this.dropSessionsOf(id);
+      // Its stars go with it, and each count follows (ADR-065).
+      for (const [artifactId, starring] of Object.entries(this.data.stars)) {
+        if (!starring.includes(id)) continue;
+        const remaining = starring.filter((principal) => principal !== id);
+        this.data.stars[artifactId] = remaining;
+        const artifact = this.data.artifacts[artifactId];
+        if (artifact) {
+          this.data.artifacts[artifactId] = {
+            ...artifact,
+            stats: { ...artifact.stats, stars: remaining.length },
+          };
+        }
+      }
+      // The reports it filed stay, without who filed them.
+      for (const report of Object.values(this.data.reports)) {
+        if (report.reporterPrincipalId === id) {
+          this.putReport({ ...report, reporterPrincipalId: null });
+        }
+      }
       return Ok(existed);
     });
   }
@@ -1216,6 +1148,244 @@ export class JSONFileBackend implements IBackend {
 
   async deleteSessions(accountId: string): Promise<Result<number>> {
     return this.mutate(() => Ok(this.dropSessionsOf(accountId)));
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════════
+  //                              AUDIT TRAIL (ADR-075)
+  // ═════════════════════════════════════════════════════════════════════════════
+
+  async appendAudit(
+    entry: AuditEntry,
+    sweep: AuditRetentionSweep
+  ): Promise<Result<void>> {
+    return this.mutate(() => {
+      this.data.audit.push(storedAuditEntry(entry));
+      const cutoff = sweep.before.toISOString();
+      let swept = 0;
+      this.data.audit = this.data.audit.filter((kept) => {
+        if (swept < sweep.limit && kept.at < cutoff) {
+          swept += 1;
+          return false;
+        }
+        return true;
+      });
+      return Ok(undefined);
+    });
+  }
+
+  async queryAudit(query: AuditQuery): Promise<Result<AuditEntry[]>> {
+    const fresh = this.refresh();
+    if (!fresh.ok) return fresh;
+    let entries: AuditEntry[];
+    try {
+      entries = this.data.audit.map(auditEntryFrom);
+    } catch (error) {
+      return Err({
+        code: ErrorCode.IO_ERROR,
+        message: `Cannot read the audit trail: ${messageOf(error)}`,
+        cause: causeOf(error),
+      });
+    }
+    return Ok(
+      entries
+        .filter((entry) => matchesAuditQuery(entry, query))
+        .sort(compareAuditEntries)
+        .slice(query.offset, query.offset + query.limit)
+    );
+  }
+
+  async purgeAudit(before: Date): Promise<Result<number>> {
+    const cutoff = before.toISOString();
+    return this.mutate(() => {
+      const kept = this.data.audit.filter((entry) => entry.at >= cutoff);
+      const removed = this.data.audit.length - kept.length;
+      this.data.audit = kept;
+      return Ok(removed);
+    });
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════════
+  //                              ABUSE REPORTS
+  // ═════════════════════════════════════════════════════════════════════════════
+  //
+  // Filed and resolved under the file lock, on the file as re-read: the
+  // duplicate and quota checks see every other instance's filings.
+
+  private hasReport(id: string): boolean {
+    return Object.prototype.hasOwnProperty.call(this.data.reports, id);
+  }
+
+  /** Defined, not assigned: a report id is never a prototype key. */
+  private putReport(report: ArtifactReport): void {
+    Object.defineProperty(this.data.reports, report.id, {
+      value: report,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+
+  async fileReport(
+    report: NewReport,
+    quota: ReportQuota
+  ): Promise<Result<ArtifactReport>> {
+    const problem = newReportProblem(report);
+    if (problem) return Err({ code: 'VALIDATION_ERROR', message: problem });
+    return this.mutate<ArtifactReport>(() => {
+      if (this.hasReport(report.id)) {
+        return Err({
+          code: 'DUPLICATE',
+          message: `Report "${report.id}" already exists`,
+        });
+      }
+      const refused = reportFilingRefusal(
+        Object.values(this.data.reports),
+        report,
+        quota
+      );
+      if (refused) return Err(refused);
+      const stored = openReport(report);
+      this.putReport(stored);
+      return Ok(stored);
+    });
+  }
+
+  async readReport(id: string): Promise<Result<ArtifactReport | null>> {
+    const fresh = this.refresh();
+    if (!fresh.ok) return fresh;
+    return Ok(this.hasReport(id) ? this.data.reports[id]! : null);
+  }
+
+  async listReports(query: ReportQuery): Promise<Result<ArtifactReport[]>> {
+    const problem = reportQueryProblem(query);
+    if (problem) return Err({ code: 'VALIDATION_ERROR', message: problem });
+    const fresh = this.refresh();
+    if (!fresh.ok) return fresh;
+    return Ok(
+      Object.values(this.data.reports)
+        .filter((report) => matchesReportQuery(report, query))
+        .sort(compareReports)
+        .slice(query.offset, query.offset + query.limit)
+    );
+  }
+
+  async countReports(
+    query: Omit<ReportQuery, 'offset' | 'limit'>
+  ): Promise<Result<number>> {
+    const fresh = this.refresh();
+    if (!fresh.ok) return fresh;
+    return Ok(
+      Object.values(this.data.reports).filter((report) =>
+        matchesReportQuery(report, query)
+      ).length
+    );
+  }
+
+  async resolveReport(
+    id: string,
+    resolution: ReportResolution
+  ): Promise<Result<ArtifactReport>> {
+    const problem = reportResolutionRecordProblem(resolution);
+    if (problem) return Err({ code: 'VALIDATION_ERROR', message: problem });
+    return this.mutate<ArtifactReport>(() => {
+      if (!this.hasReport(id)) return Err(reportNotFound(id));
+      const stored = this.data.reports[id]!;
+      if (stored.status !== 'open') return Err(alreadyResolved(id));
+      const resolved = resolvedReport(stored, resolution);
+      this.putReport(resolved);
+      return Ok(resolved);
+    });
+  }
+
+  async forgetReporters(before: Date): Promise<Result<number>> {
+    const due = (report: ArtifactReport): boolean =>
+      report.reporterPrincipalId !== null &&
+      report.resolvedAt !== null &&
+      report.resolvedAt.getTime() < before.getTime();
+    // Called before every report operation: the file is rewritten only when
+    // a reporter is actually due, decided again under the lock.
+    const fresh = this.refresh();
+    if (!fresh.ok) return fresh;
+    if (!Object.values(this.data.reports).some(due)) return Ok(0);
+    return this.mutate(() => {
+      let changed = 0;
+      for (const report of Object.values(this.data.reports)) {
+        if (due(report)) {
+          this.putReport({ ...report, reporterPrincipalId: null });
+          changed += 1;
+        }
+      }
+      return Ok(changed);
+    });
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════════
+  //                              ORGANISATIONS (ADR-079)
+  // ═════════════════════════════════════════════════════════════════════════════
+  //
+  // Claimed under the file lock, on the file as re-read: of two instances (two
+  // processes) claiming one name, exactly one creates it.
+
+  private hasOrg(name: string): boolean {
+    return Object.prototype.hasOwnProperty.call(this.data.orgs, name);
+  }
+
+  /** Defined, not assigned, as accounts are: a key is never a prototype. */
+  private putOrg(org: Organization): void {
+    Object.defineProperty(this.data.orgs, org.name, {
+      value: org,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+
+  async claimOrg(name: string, principalId: string): Promise<Result<OrgClaim>> {
+    const problem = orgNameProblem(name) ?? orgMembersProblem([principalId]);
+    if (problem) return Err({ code: 'VALIDATION_ERROR', message: problem });
+    return this.mutate<OrgClaim>(() => {
+      if (this.hasOrg(name)) {
+        return Ok({ org: this.data.orgs[name]!, claimed: false });
+      }
+      const now = new Date();
+      const org: Organization = {
+        name,
+        members: [principalId],
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.putOrg(org);
+      return Ok({ org, claimed: true });
+    });
+  }
+
+  async readOrg(name: string): Promise<Result<Organization | null>> {
+    const fresh = this.refresh();
+    if (!fresh.ok) return fresh;
+    return Ok(this.hasOrg(name) ? this.data.orgs[name]! : null);
+  }
+
+  async setOrgMembers(
+    name: string,
+    members: readonly string[]
+  ): Promise<Result<Organization>> {
+    const problem = orgMembersProblem(members);
+    if (problem) return Err({ code: 'VALIDATION_ERROR', message: problem });
+    return this.mutate(() => {
+      if (!this.hasOrg(name)) {
+        return Err({
+          code: 'NOT_FOUND',
+          message: `Organisation "${name}" not found`,
+        });
+      }
+      const updated: Organization = {
+        ...this.data.orgs[name]!,
+        members: [...members],
+        updatedAt: new Date(),
+      };
+      this.putOrg(updated);
+      return Ok(updated);
+    });
   }
 
   private dropSessionsOf(accountId: string): number {
@@ -1293,7 +1463,8 @@ export class JSONFileBackend implements IBackend {
               message: `Transaction ${transactionId} already ${state}`,
             });
       const restore = (): Result<void> => {
-        this.data = snapshot;
+        // An audit entry records an attempt: a rollback does not undo it.
+        this.data = { ...snapshot, audit: this.data.audit };
         return this.config.autoSave ? this.persist() : Ok(undefined);
       };
 
@@ -1344,8 +1515,68 @@ export class JSONFileBackend implements IBackend {
       stars: {},
       accounts: {},
       sessions: {},
+      orgs: {},
+      reports: {},
+      audit: [],
+      state: {},
       lastModified: rawData.lastModified || new Date().toISOString(),
     };
+
+    // A file written before abuse reports has none. A record this backend
+    // would not write is refused, never served as a report.
+    if (rawData.reports !== undefined) {
+      if (
+        typeof rawData.reports !== 'object' ||
+        rawData.reports === null ||
+        Array.isArray(rawData.reports)
+      ) {
+        throw new Error('the reports of the registry file are not a map');
+      }
+      for (const [id, raw] of Object.entries(rawData.reports)) {
+        const report = reportFrom(raw as Parameters<typeof reportFrom>[0]);
+        if (report.id !== id) {
+          throw new Error(
+            `report "${id}" of the registry file names another id`
+          );
+        }
+        Object.defineProperty(data.reports, id, {
+          value: report,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+    }
+
+    // A file written before ADR-079 has no organisations.
+    for (const [name, raw] of Object.entries(rawData.orgs || {})) {
+      const o = raw as any;
+      if (!Array.isArray(o?.members)) {
+        throw new Error(
+          `organisation "${name}" of the registry file has no member list`
+        );
+      }
+      Object.defineProperty(data.orgs, name, {
+        value: {
+          name: o.name,
+          members: o.members.filter(
+            (m: unknown): m is string => typeof m === 'string'
+          ),
+          createdAt: new Date(o.createdAt),
+          updatedAt: new Date(o.updatedAt),
+        },
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    if (rawData.audit !== undefined) {
+      if (!Array.isArray(rawData.audit)) {
+        throw new Error('the audit trail of the registry file is not a list');
+      }
+      data.audit = rawData.audit as StoredAuditEntry[];
+    }
 
     // A file written before ADR-065 has neither key: no accounts, no sessions.
     for (const [id, raw] of Object.entries(rawData.accounts || {})) {
@@ -1372,6 +1603,24 @@ export class JSONFileBackend implements IBackend {
       };
     }
 
+    // Read as stored, checked by the manager (`parseIndexState`); a key this
+    // version does not know is dropped, never kept as something it is not.
+    for (const key of REGISTRY_STATE_KEYS) {
+      const entry = rawData.state?.[key];
+      if (
+        entry &&
+        typeof entry.value === 'string' &&
+        Number.isInteger(entry.version)
+      ) {
+        data.state[key] = {
+          key,
+          value: entry.value,
+          version: entry.version,
+          updatedAt: new Date(entry.updatedAt),
+        };
+      }
+    }
+
     for (const [artifactId, principals] of Object.entries(
       rawData.stars || {}
     )) {
@@ -1383,13 +1632,15 @@ export class JSONFileBackend implements IBackend {
     }
 
     for (const [id, artifact] of Object.entries(rawData.artifacts || {})) {
-      const { files, ...a } = artifact as any;
+      const { files, manifest: rawManifest, ...a } = artifact as any;
       // Checked on the way in as on the way out: a list this backend would
       // not write is refused, never served (ADR-067 D12). Absent stays absent.
       const stored = storedArtifactFiles(files);
+      const manifest = storedManifest(rawManifest);
       data.artifacts[id] = {
         ...a,
         ...(stored !== undefined && { files: stored }),
+        ...(manifest !== undefined && { manifest }),
         createdAt: new Date(a.createdAt),
         updatedAt: new Date(a.updatedAt),
         published: a.published ?? false,
@@ -1408,10 +1659,13 @@ export class JSONFileBackend implements IBackend {
     )) {
       // A version written before ADR-065 carries no `yanked`: not yanked.
       data.versions[artifactId] = (versions as any[]).map(
-        ({ files, ...v }: any) => ({
+        ({ files, manifest, ...v }: any) => ({
           ...v,
           ...(files !== undefined && files !== null
             ? { files: storedArtifactFiles(files) }
+            : {}),
+          ...(manifest !== undefined && manifest !== null
+            ? { manifest: storedRecordedManifest(manifest) }
             : {}),
           yanked: v.yanked === true,
           ...(v.yankedAt !== undefined && { yankedAt: new Date(v.yankedAt) }),

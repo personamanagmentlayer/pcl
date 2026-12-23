@@ -608,6 +608,42 @@ Instructions with whitespace
     });
   });
 
+  describe('Claude Code hooks are carried, never run', () => {
+    const withHooks = (hooks: string): string =>
+      `---\nname: guarded\ndescription: Test\n${hooks}\n---\n\nContent`;
+
+    it('a hooks mapping survives import then export unchanged', () => {
+      const skill = parseSkillMd(
+        withHooks(
+          'hooks:\n  PostToolUse:\n    - matcher: Edit\n      hooks:\n        - type: command\n          command: npm run lint'
+        )
+      );
+      const expected = {
+        PostToolUse: [
+          {
+            matcher: 'Edit',
+            hooks: [{ type: 'command', command: 'npm run lint' }],
+          },
+        ],
+      };
+      expect(skill.config?.hooks).toEqual(expected);
+      expect(parseSkillMd(toSkillMd(skill)).config?.hooks).toEqual(expected);
+    });
+
+    it.each(['hooks: run.sh', 'hooks:\n  - PreToolUse', 'hooks: 3'])(
+      'a hooks value that is not a mapping is refused: %j',
+      (hooks) => {
+        expect(() => parseSkillMd(withHooks(hooks))).toThrow(
+          'SKILL.md "hooks" must be a mapping of event name to hook definitions'
+        );
+      }
+    );
+
+    it('an empty hooks mapping adds no configuration', () => {
+      expect(parseSkillMd(withHooks('hooks: {}')).config).toBeUndefined();
+    });
+  });
+
   describe('Edge Cases', () => {
     it('should handle very long skill names', () => {
       const longName = 'A'.repeat(1000);

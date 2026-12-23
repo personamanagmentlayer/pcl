@@ -1,0 +1,42 @@
+{
+  "goal": "Card payment",
+  "tasks": [
+    {
+      "id": "payment-deps",
+      "title": "Add the payment SDK",
+      "scope": ["package.json", "package-lock.json"],
+      "accept": ["npm ci succeeds"]
+    },
+    {
+      "id": "payment-contract",
+      "title": "Payment types and interface",
+      "scope": ["src/payment/types.ts"],
+      "contracts": ["PaymentIntent.amount is an integer in cents"],
+      "accept": ["the types compile, no caller changed"]
+    },
+    {
+      "id": "payment-api",
+      "title": "POST /payments route",
+      "deps": ["payment-deps", "payment-contract"],
+      "scope": ["src/api/payments/**", "tests/api/payments/**"],
+      "contracts": ["PaymentIntent.amount is an integer in cents"],
+      "accept": ["201 when valid", "422 when the amount is negative"],
+      "checks": ["npm test -- tests/api/payments"]
+    },
+    {
+      "id": "payment-screen",
+      "title": "Payment form",
+      "deps": ["payment-contract"],
+      "scope": ["src/ui/checkout/**", "tests/ui/checkout/**"],
+      "contracts": ["shows euros, sends cents"],
+      "accept": ["entering 12.50 sends 1250"]
+    },
+    {
+      "id": "payment-assembly",
+      "title": "Wire up the route and the screen",
+      "deps": ["payment-api", "payment-screen"],
+      "scope": ["src/api/index.ts", "src/ui/routes.ts", "tests/e2e/payment/**"],
+      "accept": ["the full journey passes end to end"]
+    }
+  ]
+}

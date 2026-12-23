@@ -339,7 +339,9 @@ workflow W {
     expect(diagnostics(source)).toEqual([
       {
         code: ErrorCode.SEMANTIC_ROUTER_UNKNOWN_FIELD,
-        message: '"critical" is not a priority',
+        // The value is not copied into the message; the span names it
+        // (ADR-076 C5).
+        message: 'request { priority } holds a value that is not a priority',
         ...at(source, 'critical'),
       },
     ]);

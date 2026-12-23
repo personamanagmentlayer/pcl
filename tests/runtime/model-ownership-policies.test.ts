@@ -31,7 +31,6 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { parseSource } from '../../src/loader';
 import { analyze } from '../../src/semantic';
 import { createRuntime } from '../../src/runtime';
 import {
@@ -43,6 +42,7 @@ import {
   type GenerationResponse,
   type ProviderCapabilities,
 } from '../../src/runtime/providers';
+import { parseSourceAnalysed } from '../helpers/analysed';
 
 /**
  * A stand-in vendor that refuses an id it does not serve, as a real API does.
@@ -101,7 +101,7 @@ class Vendor implements AIProvider {
 }
 
 function load(source: string, vendor: Vendor, requireOwnership = false) {
-  const parsed = parseSource(source, { file: 'policies.pcl' });
+  const parsed = parseSourceAnalysed(source, { file: 'policies.pcl' });
   if (!parsed.ok) throw new Error('parseSource is expected to return Ok');
   const analysis = analyze(parsed.value.program);
   if (!analysis.ok) throw new Error('analyze is expected to return Ok');

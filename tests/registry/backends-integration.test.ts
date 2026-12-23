@@ -4,14 +4,12 @@
  * Registry Backend Integration Tests (Phase 1.3)
  * ═══════════════════════════════════════════════════════════════════════════════
  *
- * Comprehensive integration test suite for all registry backends.
- * Tests all 4 backends with identical test cases to ensure consistency.
+ * The two zero-dependency registry backends run the same cases here:
+ * - MemoryBackend (in-memory)
+ * - JSONFileBackend (persistent)
  *
- * Backends tested:
- * - MemoryBackend (zero-dependency, in-memory)
- * - JSONFileBackend (zero-dependency, persistent)
- * - SQLiteBackend (requires better-sqlite3, ENABLE_DB_TESTS=true)
- * - PostgreSQLBackend (requires pg + server, ENABLE_DB_TESTS=true)
+ * SQLite, PostgreSQL and MongoDB have their own suites under
+ * tests/registry/backends/ (contract.test.ts runs the shared contract).
  *
  * @packageDocumentation
  * @module tests/registry/backends-integration
@@ -31,7 +29,6 @@ import type { IBackend, Artifact } from '../../src/registry/interfaces';
 //                              TEST CONFIGURATION
 // ═══════════════════════════════════════════════════════════════════════════════
 
-const ENABLE_DB_TESTS = process.env.ENABLE_DB_TESTS === 'true';
 const TEST_DIR = join(tmpdir(), 'pcl-test-backends');
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -288,20 +285,3 @@ describe('JSONFileBackend Integration', () => {
     }
   });
 });
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              DATABASE BACKEND TESTS (OPTIONAL)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-if (!ENABLE_DB_TESTS) {
-  describe.skip('SQLite Backend', () => {
-    it('skipped - set ENABLE_DB_TESTS=true to enable', () => {});
-  });
-
-  describe.skip('PostgreSQL Backend', () => {
-    it('skipped - set ENABLE_DB_TESTS=true to enable', () => {});
-  });
-}
-
-// Export for documentation
-export { createTestArtifact };

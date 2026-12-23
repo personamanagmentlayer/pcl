@@ -10,7 +10,6 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import type * as AST from '../../src/ast';
 import {
   createRuntime,
@@ -29,6 +28,7 @@ import {
   WorkflowConfigurationError,
   WorkflowTimeoutError,
 } from '../../src/runtime/workflow/errors';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const PERSONAS = `
 persona Developer { intent: "Write code" }
@@ -54,8 +54,8 @@ interface RunOptions {
 }
 
 async function run(source: string, options: RunOptions = {}) {
-  const parsed = parse(`${PERSONAS}\n${source}`);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(`${PERSONAS}\n${source}`);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
   const provider =
@@ -63,7 +63,7 @@ async function run(source: string, options: RunOptions = {}) {
   const verifiers = new VerifierRegistry(options.verifiers ?? []);
   const runtime = createRuntime({ verifiers, tierModels: options.tierModels });
   runtime.setDefaultProvider(provider);
-  runtime.load(parsed.value.program);
+  runtime.load(parsed.value.program, hostVouched());
 
   const events: RuntimeEvent[] = [];
   runtime.on((event) => {
@@ -227,10 +227,11 @@ workflow W {
         'Developer -> gate(tests) -> Reviewer',
         'Developer',
       ]) {
-        const parsed = parse(
+        const parsed = parseAnalysed(
           `${PERSONAS}\nworkflow W {\n  gates { tests: "typescript.test" }\n  steps: ${steps}\n}`
         );
-        if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+        if (!parsed.ok)
+          throw new Error('parseAnalysed() is expected to return Ok');
         const runtime = createRuntime({
           verifiers: new VerifierRegistry([
             verifier('typescript.typecheck', []),
@@ -249,8 +250,9 @@ workflow W {
       // Same check as load: a saved workflow refused only at its gate step
       // would fail mid-run after earlier steps were paid for.
       const declarationOf = (source: string) => {
-        const parsed = parse(source);
-        if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+        const parsed = parseAnalysed(source);
+        if (!parsed.ok)
+          throw new Error('parseAnalysed() is expected to return Ok');
         expect(parsed.value.errors).toEqual([]);
         return parsed.value.program.statements.find(
           (statement): statement is AST.WorkflowDeclaration =>
@@ -279,10 +281,11 @@ workflow W {
     });
 
     it('loads when every gate verifier is registered', () => {
-      const parsed = parse(
+      const parsed = parseAnalysed(
         `${PERSONAS}\nworkflow W {\n  gates { tests: "typescript.test" }\n  steps: Developer -> gate(tests)\n}`
       );
-      if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+      if (!parsed.ok)
+        throw new Error('parseAnalysed() is expected to return Ok');
       const runtime = createRuntime({
         verifiers: new VerifierRegistry([verifier('typescript.test', [])]),
       });
@@ -488,7 +491,9 @@ workflow W {
     });
 
     it('refuses personas without a provider inside workflows', async () => {
-      const parsed = parse(`${PERSONAS}\nworkflow W {\n  steps: Developer\n}`);
+      const parsed = parseAnalysed(
+        `${PERSONAS}\nworkflow W {\n  steps: Developer\n}`
+      );
       if (!parsed.ok) throw new Error('parse failed');
       const runtime = createRuntime();
       runtime.load(parsed.value.program);
@@ -734,22 +739,25 @@ workflow W {
       expect(of('workflow:gate')).toHaveLength(1);
     });
 
-    it('refuses a composition cycle before running anything', async () => {
-      const { result, provider } = await run(
-        `
+    itByHost(
+      'refuses a composition cycle before running anything',
+      async () => {
+        const { result, provider } = await run(
+          `
 workflow A {
   steps: B :: (Developer)
 }
 workflow B {
   steps: A :: (Reviewer)
 }`,
-        { workflow: 'A', script: { Developer: [{ content: 'x' }] } }
-      );
+          { workflow: 'A', script: { Developer: [{ content: 'x' }] } }
+        );
 
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error.message).toContain('cycle');
-      expect(scripted(provider).requests).toEqual([]);
-    });
+        expect(result.ok).toBe(false);
+        if (!result.ok) expect(result.error.message).toContain('cycle');
+        expect(scripted(provider).requests).toEqual([]);
+      }
+    );
 
     it('checks the verifiers of composed workflows before the first step', async () => {
       const { result, provider } = await run(

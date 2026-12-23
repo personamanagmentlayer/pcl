@@ -75,6 +75,15 @@ session line:
   `pcl cmd "/persona -q"`.
 - `-h` or `--help` anywhere prints help and runs nothing.
 
+The targets of that command line are closed lists, the same in the grammar,
+the parser and `--help`: `pcl gen -t` takes `prompt` (the default),
+`typescript`, `javascript`, `json`, `yaml`, `markdown` and `python`;
+`pcl build --target` takes `prompt`, `json`, `yaml`, `typescript`, `markdown`
+and `python`. `python` writes the program's types for a Python host (ADR-073
+D5): the module is named after `-o` (`pcl gen app.pcl -t python -o
+app_types.py`), else after the source file, and a name that is not a Python
+identifier is refused with `E_CODEGEN_005` — never rewritten.
+
 Two spellings of that command line are worth naming here, because each
 avoids a collision or a silent loss:
 
@@ -83,7 +92,7 @@ avoids a collision or a silent loss:
   alone (`pcl --version`), and after a command it is refused with a pointer
   to `--artifact-version`. The other registry query options are
   `registry list --sort name|createdAt|updatedAt|downloads|stars|views`
-  `--order asc|desc`, `registry search --field name|description|tags|skills|source`
+  `--order asc|desc`, `registry search --field name|description|tags|skills|keywords|source`
   (repeatable; without it, every field but the source), and, for a
   PostgreSQL backend, `registry init --pool-size <n>`. An option `registry
 init` would not use for the chosen backend (`--db` for PostgreSQL, `--host`
@@ -100,6 +109,45 @@ init` would not use for the chosen backend (`--db` for PostgreSQL, `--host`
   quoting the reason; a version `pcl-lock.json` already pins is still
   installed, with a warning, and `pcl install --update` moves the lock to a
   version that is not yanked.
+- **`--offline` and `--locked`** (ADR-081 D8) belong to every command that
+  loads a program — `check`, `gen`, `run`, `eval`, `sign`, `repl`, `cmd`,
+  `build`, `install`, `serve mcp`, `serve http`. When the project's
+  `pcl.json` configures `skillSources.registry`, such a command fetches the
+  remote skills its `skills: [ … ]` and `skill X from "…"` references need,
+  **once, before it loads the program** (and before a watch or a server
+  starts: no reload fetches), pins each in `pcl-lock.json` and caches its text
+  under `.pcl/skills/<sha256>.md`, saying `TRUST fetched @org/package/x@1.2.0
+(sha256 …) — pinned in pcl-lock.json` on stderr — a first trust is
+  prefixed and coloured apart; a pin fetched again and matching is a dim
+  `fetched … — matches pcl-lock.json`. A fetch that runs out of time writes,
+  pins and says nothing, even if the registry answers afterwards.
+  `--offline` (or `PCL_OFFLINE=1`) fetches nothing: a reference not pinned
+  yet is refused, "offline". `--locked` refuses any new or changed pin
+  (a recorded signer included), and a project with no `pcl-lock.json` at all
+  — the flag for CI. Who may sign a remote skill is the project's
+  `skillSources.registry.signers` (per organisation, see
+  [LANGUAGE.md](LANGUAGE.md)), never `--trusted-signer`, which verifies
+  persona signatures only. Without `skillSources.registry` none of this
+  happens: no network, no lock read.
+  **`pcl install`** also materialises every remote skill the lock pins, from
+  the backend `skillSources` names in your **global** configuration — never
+  from the registry packages come from — and keeps the lock's `skills`
+  section when it rewrites the lock (`--update` included). Every lock write
+  goes through an exclusive `pcl-lock.json.lock`; a lock that cannot be read
+  is refused, never regenerated over pinned skills.
+- **`pcl registry search <words>`** ranks the **published, live** artifacts
+  by relevance (ADR-074): every word must match, the last one may be the
+  start of a word (except on MongoDB, whose text index matches whole words
+  only), and the score shown is relative to the best hit on the page. The words are required — `pcl registry list` is how to browse — and
+  a draft is never a search result, not even for its owner: `registry list`
+  shows your drafts. With no `registry.search` engine configured, the
+  backend's own full-text index answers (BM25 for memory and JSON-file,
+  FTS5 for SQLite, `tsvector` for PostgreSQL, a text index for MongoDB).
+  **`pcl registry reindex`** rebuilds the configured engine's index
+  (Elasticsearch, OpenSearch or Meilisearch) from the registry into a new
+  index and switches to it in one step — an alias switch, or a Meilisearch
+  index swap; it is the remedy named by `SEARCH_INDEX_NOT_BUILT`, which a search
+  returns while that index is out of step with the registry.
 - **`pcl registry account list [-f <format>]`** lists the accounts the HTTP
   server authenticates against — they live in the registry backend it serves
   (ADR-065) — with no password hash. **`pcl registry account delete <id>
@@ -110,21 +158,127 @@ init` would not use for the chosen backend (`--db` for PostgreSQL, `--host`
   account that owns artifacts is refused without `--reassign-to`, and nothing
   changes. Named with an id whose account is already gone, it reassigns what
   still names that id. It asks for confirmation unless `--force` is given.
+  The abuse reports the account filed stay, with their reporter set to null.
+- **`pcl registry report list [--artifact <id>] [--status open|resolved]
+[--limit <n>] [--offset <n>] [-f <format>]`** prints the abuse reports
+  accounts filed over HTTP (`POST /api/v1/artifacts/:id/reports`), newest
+  first (50 by default, 100 at most), in full — reporter, reason, who
+  resolved — with the number still open on standard error. The command line
+  holds the store and acts as its administrator (ADR-059 D7); no HTTP route
+  shows a report in full. **`pcl registry report resolve <id> --note "…"`**
+  closes an open report (the note: 1 to 2000 characters, on one line, no
+  control or invisible character); resolving twice is refused. A report
+  changes nothing about the artifact — withdraw a version with `pcl registry
+  yank`, an artifact with `pcl registry delete`. **`pcl registry report
+  forget`** sets to null now the reporter of every report resolved more than
+  180 days ago; every report operation, over HTTP or here, does the same
+  first. Filing, resolving and forgetting are recorded in the audit trail
+  (`report.file`, `report.resolve`, `report.forget`) by ids, never by the
+  reason or the note.
+- **`pcl skill publish <file> --package @org/package [--public] [--signer <label> --key-ed25519 <key> [--key-ml-dsa-65 <key>]]`**
+  publishes a skill as `@org/package/<name>` (`<name>` is its SKILL.md
+  `name`), the reference `pcl skill install` resolves (ADR-079). `--package`
+  is required: without it the publish is refused, and there is no unscoped
+  publish. The first publish under an organisation nobody holds claims it for
+  you; later ones need a member of it, and a refusal says which check failed.
+  Publishing the same name again adds a version.
+  With `--signer`, the version is signed before it is sent: a detached
+  `pcl.signature.v1` signature over `@org/package/<name>@<version>` and the
+  canonical SHA-256 of the published text (the same digest `pcl skill
+install` pins and the loader checks at every load), using the same
+  Ed25519/ML-DSA-65 mechanism as `pcl sign` for personas (ADR-012). It is
+  frozen with that version and is what a project's opt-in
+  `skillSources.registry.signers` policy (ADR-081) verifies at fetch and at
+  every load (`E_SEMANTIC_230` otherwise, for a listed organisation). `pcl
+keygen` writes a key pair; `--signer` and at least one key are both
+  required to sign — a usage error otherwise, before anything reaches the
+  registry.
+- **`pcl skill install <name | @org/package/skill[@version] | ./path/SKILL.md> [--force]`**
+  installs into `.claude/skills/<name>/`. A bare name is looked up in the
+  standard library **only**, never in a registry. A registry reference is
+  resolved **exactly**: the artefact whose scoped name is the reference (no
+  ranked search — a decoy whose description mentions the name is never
+  taken), then exactly the version asked for, or its head; a version it does
+  not have, a version range, a yanked or unpublished version, or a document
+  naming another skill is refused. The SKILL.md is written byte for byte as
+  read, and `.pcl-install.json` beside it records its source
+  (`stdlib:<category>/<name>`, `registry:@org/package/name@version`,
+  `file:<path>`) and SHA-256. Installing a name already installed from
+  **another** source is refused, naming both; `--force` replaces it and says
+  what it replaced with what. A registry install counts a download.
+- **`pcl registry org show <org> [-f <format>]`** prints the members of an
+  organisation — who publishes under `@org/`. **`pcl registry org set <org>
+<member>...`** replaces them; a member or an administrator may, and an
+  administrator may give members to an organisation nobody claimed (one whose
+  names were written before ADR-079, which receive no new version until then).
 - **`pcl skill export <skill> --format claude-code|agentskills|pcl`** writes
-  a skill in one of three formats, each with its own writer:
+  a skill in one of three formats, each with its own writer and reader, and
+  **without loss**: a skill written in any format and read back is the skill
+  it was, field by field.
 
-  | Format                  | Writes                                                                                                                                                                        | Has no spelling for                                                                                                                 |
-  | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-  | `claude-code` (default) | a SKILL.md with Claude Code's frontmatter; PCL's own fields in a trailing `<!-- PCL Metadata -->` comment                                                                     | —                                                                                                                                   |
-  | `agentskills`           | a SKILL.md held to the Agent Skills specification: `name`, `description`, `license`, `compatibility`, `metadata` (PCL's fields go here) and a space-delimited `allowed-tools` | `model`, `context`, `agent`, `user-invocable: false`                                                                                |
-  | `pcl`                   | a `skill` declaration that `pcl check` accepts: `description`, `instructions`, `category`, `tools`, `dependencies`, `examples`                                                | version, complexity, conflicts, compatibility, author, license, `user-invocable: false`, Claude Code's settings, free-form metadata |
+  | Format                  | Writes                                                                                                                                                                                                                                                                                                                                                   |
+  | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `claude-code` (default) | a SKILL.md with Claude Code's frontmatter; PCL's own fields in a trailing `<!-- PCL Metadata -->` comment                                                                                                                                                                                                                                                |
+  | `agentskills`           | a SKILL.md held to the Agent Skills specification's top-level keys (`name`, `description`, `license`, `compatibility`, `metadata`, a space-delimited `allowed-tools`); PCL's fields and Claude Code's `model`, `context`, `agent`, `hooks` and `user-invocable: false` go in `metadata`, the specification's extension point, under `claude-code.*` keys |
+  | `pcl`                   | a `skill` declaration `pcl check` accepts; every SKILL.md field no member holds goes in [`frontmatter: { … }`](./LANGUAGE.md#skill-frontmatter), carried and never applied                                                                                                                                                                               |
 
-  What a format has no spelling for is named on stderr, never dropped in
-  silence; a skill a format cannot hold at all (an invalid Agent Skills name,
-  a name with no PCL identifier) is refused with exit 1. The source may be a
-  SKILL.md or a `.pcl` file declaring one skill, so each format reads back
-  into the others; `tests/skills/skill-formats.test.ts` holds every writer to
-  a golden file and every reader to a read → write → read fixed point.
+  A SKILL.md's own spelling reads a few things back differently — the body is
+  read trimmed, an example not in the instructions is appended under
+  `## Examples`, a `.pcl` skill's `items`, `constraints { }` and
+  `verify { }` have no field. The writer records the exact value of each
+  under `pcl.exact` (with a digest of what the SKILL.md reads), and the
+  reader restores it — unless the field was edited in the SKILL.md since, in
+  which case the edit wins. A skill a format cannot hold is refused with exit
+  1, nothing written: an Agent Skills name outside the specification's rule,
+  a description over 1024 characters, a tool holding a bare space for the
+  space-delimited `allowed-tools`, free-form metadata that is not text or that
+  is named like a field (`version`). `--validate` holds the document to its
+  format's rules and reads it back before writing; a failure writes nothing.
+  `tests/skills/skill-formats.test.ts` holds every writer to a golden file,
+  every format and chain of formats to deep equality, and every SKILL.md of
+  `stdlib/` to a lossless fixed point.
+
+- **`pcl skill convert <source> [-o <path>] [--format <fmt>]`** converts
+  between a SKILL.md and a `.pcl` declaration. The target format is
+  `--format`, or the one `-o` names (`.pcl`; anything else a Claude Code
+  SKILL.md), or the other side of the source. The file written is read back
+  from disk and must be the source skill, or the command fails; `-o` naming a
+  format `--format` contradicts, or the source itself, is refused.
+- **`pcl skill sync <file> <file> [--check] [--format <fmt>]`** keeps a
+  skill's two files the same skill. When they differ, the one modified last
+  is the edit and rewrites the other in that file's own format (an Agent
+  Skills SKILL.md stays one); a missing file is written from the other; two
+  different files with the same modification time are refused. `--check`
+  writes nothing and exits 1 naming the fields that differ.
+- **`pcl skill stats <name> [--backend <name>] [-f json|yaml]`** prints what
+  the registry records for each skill artefact `<name>` designates — a scoped
+  `@org/package/skill`, or a bare skill name, which matches that skill in
+  every scope: head version,
+  author, whether it is published, downloads, views, stars, last access, and
+  every version with its yanked mark. A registry install by `pcl skill
+install @org/package/skill` counts a download. The registry keeps no
+  ratings, reviews or quality tiers, so none is printed.
+- **`pcl skill report <@org/package/skill | name> --reason "…"`** files
+  **nothing**: an abuse report is filed by the account reporting, through the
+  authenticated HTTP API, `POST /api/v1/artifacts/:id/reports` (body
+  `{ "reason": "…" }`, optionally `"version"`). The command opens the
+  registry directly, as its administrator, so it checks the reason with the
+  route's own rule (10–2000 characters, on one line, no control,
+  bidirectional-override or invisible character), names the one artefact
+  meant (a bare name in two scopes is refused), prints the route with that
+  artefact's id, and exits 1 — pointing an administrator at `pcl registry
+report list --artifact <id>` and `pcl registry yank` instead.
+- **`pcl skill import <source> [-o <dir|file.pcl>] [--recursive] [--dry-run]`**:
+  a directory is searched in the skill layouts (`<dir>/<name>/SKILL.md`,
+  `<dir>/<group>/<name>/SKILL.md`, a flat `<dir>/<name>.md`); `--recursive`
+  searches every depth, without following a symbolic link to a directory and
+  refusing a tree more than 64 levels deep. `--dry-run` prints each file it
+  would write — new, unchanged, or replacing an existing one — and writes
+  nothing. `-o <file>.pcl` imports one skill into a `skill` declaration. Two
+  skills of a directory that would import to the same path are refused.
+- **`pcl skill validate <source> [--spec <spec>] [--recursive] [--strict]`**
+  validates a SKILL.md, a `.pcl` skill or a directory; `--recursive` as for
+  import; `--strict` counts every warning as an error.
 
 - **`pcl run --image <file>`** (repeatable, ADR-064) sends a PNG, JPEG or
   WebP image with the workflow input to every persona and team the workflow
@@ -196,7 +350,10 @@ mcp` and `pcl serve http`. It is repeatable and the entries merge into one
   `--allow <kind>:<name>` lists, within `--server-token-budget` and
   `--invocation-token-budget`, journalled in `--audit <dir>`. The bounds are
   `--caller-token-budget`, `--caller-budget-window`, `--caller-rate`,
-  `--timeout`, `--max-concurrent` and `--max-concurrent-per-caller`.
+  `--timeout`, `--max-concurrent`, `--max-concurrent-per-caller` and
+  `--max-concurrent-provider-calls` (16 by default: provider calls in flight
+  across every execution, one shared bulkhead whose queue and waits are the
+  `pcl_scheduler_*` metrics).
   `--max-image-bytes <n>` opens images on the route (ADR-064) — the decoded
   bytes every image of one call may take together — and `--max-images <n>`
   bounds their count (default 20, refused without `--max-image-bytes`). Every
@@ -509,6 +666,26 @@ mid-invocation would leave a provider call in flight with nothing waiting for
 it, and its cost paid for an answer nobody reads.
 
 An inline pipeline is read by the real parser, not by a second dialect of `->`.
+
+**An inline pipeline is analysed before it runs or is saved** (ADR-080), in
+the runtime's context: the programs loaded, as the analysis accepted them,
+and the pipeline, analysed together, with no file read. A step that names
+nothing the runtime holds is refused with the analysis's diagnostic. The
+rules, in full, are in
+[Inline workflows](LANGUAGE.md#inline-workflows); those a command meets most:
+
+- `as N` and `workflow import` never replace a workflow a loaded file
+  declares, and never take a persona's, a team's or a router's name;
+- `workflow run N` refuses an inline workflow saved before a later load, team unload or
+  persona swap, or before a workflow its steps reach was saved again or
+  deleted: save it again;
+- an `approval(…)` step names its own timeout;
+- at most 64 nodes, 8 levels and a 64-character name per pipeline, and 64
+  saved inline workflows per runtime;
+- a runtime that loaded a program on the host's word —
+  `load(program, { analysed: 'by-host' })`, which is what an application
+  generated by `pcl gen --target typescript` does — **accepts no inline
+  pipeline**: declare the workflow in the file.
 
 ---
 

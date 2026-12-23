@@ -261,11 +261,10 @@ workflow Ship {
     return { code, stdout, stderr, asked, provider };
   }
 
-  // The persona before the workflow was installed when the workflow refused:
-  // the refusal says so (ADR-046 D7, THREAT-MODEL-RUNTIME O5).
+  // The load is refused whole (ROADMAP P1): the persona declared before the
+  // workflow is not installed either, so the refusal has nothing to add.
   const LOAD_REFUSAL =
-    'Error: Workflow "Ship" holds at approval("release") for a human decision, and no approver is registered. Pass createRuntime({ approvals }) — in the CLI, run on an interactive terminal (ADR-031 D28).' +
-    ' — the load was partly applied, installed before the refusal: Writer. Fix the refused declaration and load the file again.';
+    'Error: Workflow "Ship" holds at approval("release") for a human decision, and no approver is registered. Pass createRuntime({ approvals }) — in the CLI, run on an interactive terminal (ADR-031 D28).';
 
   it('without a TTY, refuses at load before any step runs, and says why', async () => {
     const { code, stdout, stderr, asked, provider } = await runShip({

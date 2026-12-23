@@ -128,7 +128,61 @@ export class CodeActionProvider {
     if (code === ErrorCode.SEMANTIC_UNBOUNDED_ITERATION) {
       return this.boundIteration(diagnostic, source, uri);
     }
+    if (code === ErrorCode.SEMANTIC_SKILL_LIST_DESCRIPTION) {
+      return this.moveToDescription(diagnostic, source, uri);
+    }
     return null;
+  }
+
+  /**
+   * `E_SEMANTIC_222` (ADR-081 D11): a description written in the reference
+   * list `skills: [ … ]`. The fix moves the string, as written, into a
+   * `skills { … }` block on the line after the list — braces describe,
+   * brackets reference — and removes it, with its comma, from the list.
+   */
+  private moveToDescription(
+    diagnostic: Diagnostic,
+    source: string,
+    uri: string
+  ): CodeAction | null {
+    const start = offsetAt(source, diagnostic.range.start);
+    const end = offsetAt(source, diagnostic.range.end);
+    const text = source.slice(start, end);
+    if (!/^"(?:[^"\\\n]|\\.)*"$/.test(text)) return null;
+    const open = source.slice(0, start).search(/\bskills\s*:\s*\[[^\]]*$/);
+    const close = source.indexOf(']', end);
+    if (open < 0 || close < 0) return null;
+    let removeStart = start;
+    let removeEnd = end;
+    const after = /^\s*,[ \t]*/.exec(source.slice(end, close));
+    if (after) {
+      removeEnd = end + after[0].length;
+    } else {
+      const before = /,\s*$/.exec(source.slice(open, start));
+      if (before) removeStart = start - before[0].length;
+    }
+    const lineStart = source.lastIndexOf('\n', open) + 1;
+    const indent = /^[ \t]*/.exec(source.slice(lineStart))?.[0] ?? '';
+    const eol = source.includes('\r\n') ? '\r\n' : '\n';
+    return {
+      title: `Move ${text} into a skills { } description`,
+      kind: QUICKFIX,
+      diagnostics: [diagnostic],
+      edit: {
+        changes: {
+          [uri]: [
+            {
+              range: {
+                start: positionAt(source, removeStart),
+                end: positionAt(source, removeEnd),
+              },
+              newText: '',
+            },
+            insertion(source, close + 1, `${eol}${indent}skills { ${text} }`),
+          ],
+        },
+      },
+    };
   }
 
   /**

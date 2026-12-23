@@ -22,8 +22,6 @@ import {
   generateTypeScript,
   generateYAML,
 } from '../../../src/codegen';
-import { parseSource } from '../../../src/loader';
-import { parse } from '../../../src/parser';
 import { MockProvider } from '../../../src/runtime/providers/mock';
 import {
   createRuntime,
@@ -33,13 +31,19 @@ import {
 import { TeamMemberTimeoutError } from '../../../src/runtime/workflow/errors';
 import { analyze } from '../../../src/semantic';
 import { ErrorCode, type PCLError } from '../../../src/types';
+import {
+  parseAnalysed,
+  parseSourceAnalysed,
+  itByHost,
+  hostVouched,
+} from '../../helpers/analysed';
 
 const PERSONAS = `persona A { intent: "a" }\npersona B { intent: "b" }\n`;
 const team = (body: string) =>
   `${PERSONAS}team T {\n  members: [A, B]\n${body}\n}\n`;
 
 function programOf(source: string): AST.Program {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
@@ -125,7 +129,7 @@ describe('topic: — what a debate is about', () => {
     expect(
       codes(errorsOf(team('  merge: debate\n  topic: "a"\n  topic: "b"')))
     ).toEqual([ErrorCode.SEMANTIC_DUPLICATE_MEMBER]);
-    const parsed = parse(team('  merge: debate\n  topic: 3'));
+    const parsed = parseAnalysed(team('  merge: debate\n  topic: 3'));
     expect(parsed.ok && parsed.value.errors.map((e) => e.message)).toEqual([
       expect.stringContaining('A team topic is a string'),
     ]);
@@ -161,19 +165,23 @@ describe('timeout: — the budget of one member attempt', () => {
     expect(events).toEqual([new TeamMemberTimeoutError('T', 'B', 20).code]);
   });
 
-  it.each(['0s', '25h'])('refuses timeout: %s, outside 1ms–24h', (value) => {
-    expect(
-      codes(errorsOf(team(`  merge: consensus\n  timeout: ${value}`)))
-    ).toEqual([ErrorCode.SEMANTIC_INVALID_FAILURE_POLICY]);
-    expect(() =>
-      createRuntime().load(
-        programOf(team(`  merge: consensus\n  timeout: ${value}`))
-      )
-    ).toThrow(/outside 1ms–24h/);
-  });
+  itByHost.each(['0s', '25h'])(
+    'refuses timeout: %s, outside 1ms–24h',
+    (value) => {
+      expect(
+        codes(errorsOf(team(`  merge: consensus\n  timeout: ${value}`)))
+      ).toEqual([ErrorCode.SEMANTIC_INVALID_FAILURE_POLICY]);
+      expect(() =>
+        createRuntime().load(
+          programOf(team(`  merge: consensus\n  timeout: ${value}`)),
+          hostVouched()
+        )
+      ).toThrow(/outside 1ms–24h/);
+    }
+  );
 
   it('refuses a timeout without its unit', () => {
-    const parsed = parse(team('  merge: consensus\n  timeout: 45'));
+    const parsed = parseAnalysed(team('  merge: consensus\n  timeout: 45'));
     expect(parsed.ok && parsed.value.errors.length).toBeGreaterThan(0);
   });
 });
@@ -208,7 +216,7 @@ describe('topic and timeout in every target', () => {
       [generateYAML, 'p.yaml'],
     ] as const) {
       const document = emit(program);
-      const reread = parseSource(document, { file });
+      const reread = parseSourceAnalysed(document, { file });
       if (!reread.ok) throw new Error('parseSource is expected to return Ok');
       expect(reread.value.errors).toEqual([]);
       expect(shape(teamOf(reread.value.program))).toBe(shape(teamOf(program)));
@@ -241,7 +249,7 @@ describe('topic and timeout in every target', () => {
   ])('a document refuses %s', (fields, message) => {
     const extra = fields.slice(1, -1);
     const document = `{"personas":{"A":{"intent":"a"}},"teams":{"T":{"members":["A"],${extra}}}}`;
-    const result = parseSource(document, { file: 'p.json' });
+    const result = parseSourceAnalysed(document, { file: 'p.json' });
     if (!result.ok) throw new Error('parseSource is expected to return Ok');
     expect(result.value.errors.map((e) => e.message).join('\n')).toContain(
       message
@@ -324,16 +332,21 @@ describe('a built-in mode written with arguments', () => {
     expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_MERGE_NOT_APPLICABLE]);
   });
 
-  it('fails closed at load and in every target, as the analyzer does', () => {
-    const program = programOf(team('  merge: vote(rounds: 3)'));
-    expect(() => createRuntime().load(program)).toThrow(/E_SEMANTIC_081/);
-    for (const emit of [
-      generateJSON,
-      generateYAML,
-      generateTypeScript,
-      generateMarkdown,
-    ]) {
-      expect(() => emit(program)).toThrow(/E_SEMANTIC_081/);
+  itByHost(
+    'fails closed at load and in every target, as the analyzer does',
+    () => {
+      const program = programOf(team('  merge: vote(rounds: 3)'));
+      expect(() => createRuntime().load(program, hostVouched())).toThrow(
+        /E_SEMANTIC_081/
+      );
+      for (const emit of [
+        generateJSON,
+        generateYAML,
+        generateTypeScript,
+        generateMarkdown,
+      ]) {
+        expect(() => emit(program)).toThrow(/E_SEMANTIC_081/);
+      }
     }
-  });
+  );
 });

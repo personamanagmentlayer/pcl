@@ -51,7 +51,7 @@ const FAMILY = `
 persona Base {
   intent: "review a patch"
   tone: formal
-  skills: ["review"]
+  skills { "review" }
   constraints { "be brief" }
 }
 persona Child extends Base {

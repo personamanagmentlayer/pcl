@@ -28,14 +28,27 @@ import type {
   NewArtifact,
   NewVersion,
   Query,
+  RegistryStateKey,
+  SearchCriteria,
+  SearchResult,
   Session,
+  StoredRegistryState,
   SessionBounds,
   StarState,
   Transaction,
   Version,
   VersionYank,
+  Organization,
+  OrgClaim,
+  ArtifactReport,
+  NewReport,
+  ReportQuery,
+  ReportQuota,
+  ReportResolution,
 } from '../interfaces';
 import { isReadableBy } from '../access';
+import { compareAndSet } from '../registry-state';
+import { countLexically, rankLexically } from '../search/lexical';
 import {
   accountKey,
   accountProblem,
@@ -46,7 +59,45 @@ import {
   versionYankProblem,
 } from '../accounts';
 import { compareVersionsDesc } from '../version/order';
+import { orgMembersProblem, orgNameProblem } from '../scope';
+import {
+  compareAuditEntries,
+  matchesAuditQuery,
+  type AuditEntry,
+  type AuditQuery,
+  type AuditRetentionSweep,
+} from '../audit';
 import { artifactFilesUpdateProblem, copyArtifactFiles } from '../files';
+import {
+  alreadyResolved,
+  compareReports,
+  matchesReportQuery,
+  newReportProblem,
+  openReport,
+  reportFilingRefusal,
+  reportNotFound,
+  reportQueryProblem,
+  reportResolutionRecordProblem,
+  resolvedReport,
+} from '../reports';
+import {
+  manifestProblems,
+  normalizeManifest,
+  recordedManifest,
+} from '../manifest';
+
+/** The refusal of a manifest no store keeps (ADR-077 D1), or null. */
+function manifestRefusal(manifest: unknown): Result<never> | null {
+  if (manifest === undefined || manifest === null) return null;
+  const problems = manifestProblems(manifest);
+  return problems.length === 0
+    ? null
+    : Err({
+        code: 'VALIDATION_ERROR',
+        message: `Invalid manifest: ${problems.join('; ')}`,
+        details: { field: 'manifest' },
+      });
+}
 
 /** The refusal of files no store keeps (ADR-067 D12), or null. */
 function filesRefusal(
@@ -160,11 +211,27 @@ export class MemoryBackend implements IBackend {
   /** Who stars what: artefact id to the principal ids starring it. */
   private readonly stars: Map<string, Set<string>>;
 
+  /** The registry's own state (ADR-074), by key. */
+  private readonly state = new Map<RegistryStateKey, StoredRegistryState>();
+
   /** Accounts by id (ADR-065). */
   private readonly accounts: Map<string, Account>;
 
   /** Refresh sessions by digest (ADR-065). */
   private readonly sessions: Map<string, Session>;
+
+  /** Organisations by name (ADR-079). */
+  private readonly orgs: Map<string, Organization>;
+
+  /** Abuse reports by id; no link to the artefact rows, which a purge removes. */
+  private readonly reports = new Map<string, ArtifactReport>();
+
+  /**
+   * The audit trail (ADR-075), as long as the process lives. Outside every
+   * transaction snapshot: an entry records an attempt, which a rollback does
+   * not undo.
+   */
+  private audit: AuditEntry[] = [];
 
   /** Connection state */
   private connected: boolean;
@@ -175,6 +242,7 @@ export class MemoryBackend implements IBackend {
     this.stars = new Map();
     this.accounts = new Map();
     this.sessions = new Map();
+    this.orgs = new Map();
     this.connected = false;
   }
 
@@ -239,6 +307,8 @@ export class MemoryBackend implements IBackend {
 
     const filesRefused = filesRefusal(artifact.files);
     if (filesRefused) return filesRefused;
+    const manifestRefused = manifestRefusal(artifact.manifest);
+    if (manifestRefused) return manifestRefused;
 
     const id = artifact.id ?? randomUUID();
     if (this.artifacts.has(id)) {
@@ -249,10 +319,13 @@ export class MemoryBackend implements IBackend {
     }
     const now = new Date();
 
-    const { files, ...rest } = artifact;
+    const { files, manifest: declared, ...rest } = artifact;
+    const manifest =
+      declared === undefined ? undefined : normalizeManifest(declared);
     const newArtifact: Artifact = {
       ...rest,
       ...(files !== undefined && { files: copyArtifactFiles(files) }),
+      ...(manifest !== undefined && { manifest }),
       id,
       createdAt: now,
       updatedAt: now,
@@ -292,6 +365,8 @@ export class MemoryBackend implements IBackend {
 
     const filesRefused = filesRefusal(updates.files);
     if (filesRefused) return filesRefused;
+    const manifestRefused = manifestRefusal(updates.manifest);
+    if (manifestRefused) return manifestRefused;
 
     const existing = this.artifacts.get(id);
     if (!existing) {
@@ -328,18 +403,25 @@ export class MemoryBackend implements IBackend {
       }
     }
 
-    const { files: newFiles, ...changes } = updates;
-    const { files: oldFiles, ...kept } = existing;
+    const { files: newFiles, manifest: newManifest, ...changes } = updates;
+    const { files: oldFiles, manifest: oldManifest, ...kept } = existing;
     const files =
       newFiles === undefined
         ? oldFiles
         : newFiles === null
           ? undefined
           : copyArtifactFiles(newFiles);
+    const manifest =
+      newManifest === undefined
+        ? oldManifest
+        : newManifest === null
+          ? undefined
+          : normalizeManifest(newManifest);
     const updated: Artifact = {
       ...kept,
       ...changes,
       ...(files !== undefined && { files }),
+      ...(manifest !== undefined && { manifest }),
       id, // Preserve ID
       createdAt: existing.createdAt, // Preserve creation date
       updatedAt: new Date(),
@@ -516,6 +598,71 @@ export class MemoryBackend implements IBackend {
     return Ok(results.length);
   }
 
+  /** BM25 over the filtered artefacts (ADR-074 D6): statistics never see the rest. */
+  async search(criteria: SearchCriteria): Promise<Result<SearchResult[]>> {
+    if (!this.connected) {
+      return Err({
+        code: 'CONNECTION_ERROR',
+        message: 'Backend not connected',
+      });
+    }
+    const candidates = this.applyFilters(
+      Array.from(this.artifacts.values()),
+      criteria.filter
+    );
+    return rankLexically(candidates, criteria);
+  }
+
+  async searchCount(criteria: SearchCriteria): Promise<Result<number>> {
+    if (!this.connected) {
+      return Err({
+        code: 'CONNECTION_ERROR',
+        message: 'Backend not connected',
+      });
+    }
+    const candidates = this.applyFilters(
+      Array.from(this.artifacts.values()),
+      criteria.filter
+    );
+    return countLexically(candidates, criteria);
+  }
+
+  async readRegistryState(
+    key: RegistryStateKey
+  ): Promise<Result<StoredRegistryState | null>> {
+    if (!this.connected) {
+      return Err({
+        code: 'CONNECTION_ERROR',
+        message: 'Backend not connected',
+      });
+    }
+    return Ok(this.state.get(key) ?? null);
+  }
+
+  async writeRegistryState(
+    key: RegistryStateKey,
+    value: string | null,
+    expectedVersion: number | null
+  ): Promise<Result<StoredRegistryState | null>> {
+    if (!this.connected) {
+      return Err({
+        code: 'CONNECTION_ERROR',
+        message: 'Backend not connected',
+      });
+    }
+    const next = compareAndSet(
+      this.state.get(key) ?? null,
+      key,
+      value,
+      expectedVersion,
+      new Date()
+    );
+    if (!next.ok) return next;
+    if (next.value === null) this.state.delete(key);
+    else this.state.set(key, next.value);
+    return next;
+  }
+
   async findOne(query: Query): Promise<Result<Artifact | null>> {
     const result = await this.find({
       ...query,
@@ -539,6 +686,8 @@ export class MemoryBackend implements IBackend {
     }
     const filesRefused = filesRefusal(version.files);
     if (filesRefused) return filesRefused;
+    const manifestRefused = manifestRefusal(version.manifest);
+    if (manifestRefused) return manifestRefused;
     if (!this.connected) {
       return Err({
         code: 'CONNECTION_ERROR',
@@ -579,10 +728,13 @@ export class MemoryBackend implements IBackend {
       });
     }
 
-    const { files, ...fields } = version;
+    const { files, manifest: declared, ...fields } = version;
+    const manifest =
+      declared === undefined ? undefined : recordedManifest(declared);
     const newVersion: Version = {
       ...fields,
       ...(files !== undefined && { files: copyArtifactFiles(files) }),
+      ...(manifest !== undefined && { manifest }),
       yanked: version.yanked === true,
       createdAt: new Date(),
     };
@@ -692,6 +844,8 @@ export class MemoryBackend implements IBackend {
     );
     const accountSnapshot = new Map(this.accounts);
     const sessionSnapshot = new Map(this.sessions);
+    const orgSnapshot = new Map(this.orgs);
+    const reportSnapshot = new Map(this.reports);
 
     const transaction = new MemoryTransaction(() => {
       this.artifacts = new Map(artifactSnapshot);
@@ -710,6 +864,10 @@ export class MemoryBackend implements IBackend {
       for (const [digest, session] of sessionSnapshot) {
         this.sessions.set(digest, session);
       }
+      this.orgs.clear();
+      for (const [name, org] of orgSnapshot) this.orgs.set(name, org);
+      this.reports.clear();
+      for (const [id, report] of reportSnapshot) this.reports.set(id, report);
     });
     return Ok(transaction);
   }
@@ -811,6 +969,23 @@ export class MemoryBackend implements IBackend {
     if (closed) return closed;
     const existed = this.accounts.delete(id);
     await this.deleteSessions(id);
+    // Its stars go with it, and each count follows (ADR-065).
+    for (const [artifactId, starring] of this.stars) {
+      if (!starring.delete(id)) continue;
+      const artifact = this.artifacts.get(artifactId);
+      if (artifact) {
+        this.artifacts.set(artifactId, {
+          ...artifact,
+          stats: { ...artifact.stats, stars: starring.size },
+        });
+      }
+    }
+    // The reports it filed stay, without who filed them.
+    for (const [reportId, report] of this.reports) {
+      if (report.reporterPrincipalId === id) {
+        this.reports.set(reportId, { ...report, reporterPrincipalId: null });
+      }
+    }
     return Ok(existed);
   }
 
@@ -870,6 +1045,190 @@ export class MemoryBackend implements IBackend {
         removed += 1;
       }
     }
+    return Ok(removed);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              ORGANISATIONS (ADR-079)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async claimOrg(name: string, principalId: string): Promise<Result<OrgClaim>> {
+    const problem = orgNameProblem(name) ?? orgMembersProblem([principalId]);
+    if (problem) return Err({ code: 'VALIDATION_ERROR', message: problem });
+    const closed = this.notConnected();
+    if (closed) return closed;
+    const existing = this.orgs.get(name);
+    if (existing) return Ok({ org: existing, claimed: false });
+    const now = new Date();
+    const org: Organization = {
+      name,
+      members: [principalId],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.orgs.set(name, org);
+    return Ok({ org, claimed: true });
+  }
+
+  async readOrg(name: string): Promise<Result<Organization | null>> {
+    const closed = this.notConnected();
+    if (closed) return closed;
+    return Ok(this.orgs.get(name) ?? null);
+  }
+
+  async setOrgMembers(
+    name: string,
+    members: readonly string[]
+  ): Promise<Result<Organization>> {
+    const problem = orgMembersProblem(members);
+    if (problem) return Err({ code: 'VALIDATION_ERROR', message: problem });
+    const closed = this.notConnected();
+    if (closed) return closed;
+    const existing = this.orgs.get(name);
+    if (!existing) {
+      return Err({
+        code: 'NOT_FOUND',
+        message: `Organisation "${name}" not found`,
+      });
+    }
+    const updated: Organization = {
+      ...existing,
+      members: [...members],
+      updatedAt: new Date(),
+    };
+    this.orgs.set(name, updated);
+    return Ok(updated);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              ABUSE REPORTS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async fileReport(
+    report: NewReport,
+    quota: ReportQuota
+  ): Promise<Result<ArtifactReport>> {
+    const problem = newReportProblem(report);
+    if (problem) return Err({ code: 'VALIDATION_ERROR', message: problem });
+    const closed = this.notConnected();
+    if (closed) return closed;
+    if (this.reports.has(report.id)) {
+      return Err({
+        code: 'DUPLICATE',
+        message: `Report "${report.id}" already exists`,
+      });
+    }
+    const refused = reportFilingRefusal(this.reports.values(), report, quota);
+    if (refused) return Err(refused);
+    const stored = openReport(report);
+    this.reports.set(stored.id, stored);
+    return Ok(stored);
+  }
+
+  async readReport(id: string): Promise<Result<ArtifactReport | null>> {
+    const closed = this.notConnected();
+    if (closed) return closed;
+    return Ok(this.reports.get(id) ?? null);
+  }
+
+  async listReports(query: ReportQuery): Promise<Result<ArtifactReport[]>> {
+    const problem = reportQueryProblem(query);
+    if (problem) return Err({ code: 'VALIDATION_ERROR', message: problem });
+    const closed = this.notConnected();
+    if (closed) return closed;
+    return Ok(
+      [...this.reports.values()]
+        .filter((report) => matchesReportQuery(report, query))
+        .sort(compareReports)
+        .slice(query.offset, query.offset + query.limit)
+    );
+  }
+
+  async countReports(
+    query: Omit<ReportQuery, 'offset' | 'limit'>
+  ): Promise<Result<number>> {
+    const closed = this.notConnected();
+    if (closed) return closed;
+    let count = 0;
+    for (const report of this.reports.values()) {
+      if (matchesReportQuery(report, query)) count += 1;
+    }
+    return Ok(count);
+  }
+
+  async resolveReport(
+    id: string,
+    resolution: ReportResolution
+  ): Promise<Result<ArtifactReport>> {
+    const problem = reportResolutionRecordProblem(resolution);
+    if (problem) return Err({ code: 'VALIDATION_ERROR', message: problem });
+    const closed = this.notConnected();
+    if (closed) return closed;
+    const stored = this.reports.get(id);
+    if (!stored) return Err(reportNotFound(id));
+    if (stored.status !== 'open') return Err(alreadyResolved(id));
+    const resolved = resolvedReport(stored, resolution);
+    this.reports.set(id, resolved);
+    return Ok(resolved);
+  }
+
+  async forgetReporters(before: Date): Promise<Result<number>> {
+    const closed = this.notConnected();
+    if (closed) return closed;
+    let changed = 0;
+    for (const [id, report] of this.reports) {
+      if (
+        report.reporterPrincipalId !== null &&
+        report.resolvedAt !== null &&
+        report.resolvedAt.getTime() < before.getTime()
+      ) {
+        this.reports.set(id, { ...report, reporterPrincipalId: null });
+        changed += 1;
+      }
+    }
+    return Ok(changed);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              AUDIT TRAIL (ADR-075)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async appendAudit(
+    entry: AuditEntry,
+    sweep: AuditRetentionSweep
+  ): Promise<Result<void>> {
+    const closed = this.notConnected();
+    if (closed) return closed;
+    this.audit.push({ ...entry, details: { ...entry.details } });
+    let swept = 0;
+    this.audit = this.audit.filter((kept) => {
+      if (swept < sweep.limit && kept.at < sweep.before) {
+        swept += 1;
+        return false;
+      }
+      return true;
+    });
+    return Ok(undefined);
+  }
+
+  async queryAudit(query: AuditQuery): Promise<Result<AuditEntry[]>> {
+    const closed = this.notConnected();
+    if (closed) return closed;
+    return Ok(
+      this.audit
+        .filter((entry) => matchesAuditQuery(entry, query))
+        .sort(compareAuditEntries)
+        .slice(query.offset, query.offset + query.limit)
+        .map((entry) => ({ ...entry, details: { ...entry.details } }))
+    );
+  }
+
+  async purgeAudit(before: Date): Promise<Result<number>> {
+    const closed = this.notConnected();
+    if (closed) return closed;
+    const kept = this.audit.filter((entry) => entry.at >= before);
+    const removed = this.audit.length - kept.length;
+    this.audit = kept;
     return Ok(removed);
   }
 
@@ -1012,8 +1371,11 @@ export class MemoryBackend implements IBackend {
     this.artifacts.clear();
     this.versions.clear();
     this.stars.clear();
+    this.state.clear();
     this.accounts.clear();
     this.sessions.clear();
+    this.orgs.clear();
+    this.reports.clear();
     return Ok(undefined);
   }
 }

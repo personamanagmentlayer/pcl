@@ -30,8 +30,8 @@ import {
   type Script,
 } from '../../../src/eval/scripted-provider';
 import { createHotReloader } from '../../../src/loader/hot-reload';
-import { parse } from '../../../src/parser';
 import { createRuntime } from '../../../src/runtime';
+import { parseAnalysed } from '../../helpers/analysed';
 
 const SOURCE = `persona SEC {
   intent: "Find vulnerabilities"
@@ -261,7 +261,7 @@ describe('a fn in a project', () => {
 
   describe('hot reload', () => {
     const loaded = () => {
-      const parsed = parse(SOURCE);
+      const parsed = parseAnalysed(SOURCE);
       if (!parsed.ok) throw new Error('parse');
       const runtime = createRuntime({
         capabilities: new Map([['scan', async () => ({ findings: [] })]]),

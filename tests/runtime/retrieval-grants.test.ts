@@ -12,10 +12,10 @@
 import { compile } from '../../src';
 import type { GenerationRequest } from '../../src/runtime/providers';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import type { CapabilityHandler } from '../../src/runtime/capabilities';
 import type * as AST from '../../src/ast';
+import { parseAnalysed } from '../helpers/analysed';
 
 async function explain(runtime: ReturnType<typeof createRuntime>) {
   const { parseCommand } = await import('../../src/commands');
@@ -27,7 +27,7 @@ async function explain(runtime: ReturnType<typeof createRuntime>) {
 const PASSAGES = async () => ({ passages: [{ text: 'Two years.' }] });
 
 function programOf(text: string): AST.Program {
-  const parsed = parse(text);
+  const parsed = parseAnalysed(text);
   if (!parsed.ok) throw new Error('parse failed');
   expect(parsed.value.errors).toEqual([]);
   return parsed.value.program;
@@ -104,8 +104,8 @@ persona Support {
     const schema = JSON.stringify(tool);
     expect(schema).toContain('query');
     expect(schema).not.toContain('tenant');
-    // The runtime filled the bound field itself, with the member's value.
-    expect(handled[0]).toMatchObject({ tenant: 'acme', limit: 5 });
+    // The runtime filled the bound field itself, with the member's name (ADR-043 A1 M1).
+    expect(handled[0]).toMatchObject({ tenant: 'Acme', limit: 5 });
     // explain says so (Security Analyst condition 1a).
     expect(await explain(runtime)).toContain(
       'grounded AND offered to the model'

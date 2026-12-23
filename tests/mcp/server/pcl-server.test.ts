@@ -17,7 +17,6 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../../src/eval/scripted-provider';
-import { parse } from '../../../src/parser';
 import { createRuntime, type Runtime } from '../../../src/runtime';
 import { PclServer } from '../../../src/mcp/server/pcl-server';
 import { JsonRpcErrorCode } from '../../../src/mcp/types/jsonrpc';
@@ -30,6 +29,7 @@ import {
   textOf,
   toolResultOf,
 } from '../../helpers/jsonrpc';
+import { parseAnalysed } from '../../helpers/analysed';
 
 const PROGRAM = `
 persona Writer {
@@ -53,7 +53,7 @@ function runtimeWith(script: Script | null, source = PROGRAM): Runtime {
   if (script !== null) {
     runtime.setDefaultProvider(new ScriptedProvider({ script }));
   }
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok || parsed.value.errors.length > 0) {
     throw new Error(
       `test program does not parse: ${JSON.stringify(parsed.ok ? parsed.value.errors : parsed.error)}`

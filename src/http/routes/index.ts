@@ -15,10 +15,12 @@ import {
 import { createAuthController } from '../controllers/auth.controller.js';
 import type { RegistryManager } from '../../registry/manager.js';
 import { createArtifactController } from '../controllers/artifact.controller.js';
+import { createReportController } from '../controllers/report.controller.js';
 import { createSearchController } from '../controllers/search.controller.js';
 import { createVersionController } from '../controllers/version.controller.js';
 import { APIException } from '../middleware/error-handler.js';
 import { createArtifactService } from '../services/artifact.service.js';
+import { createReportService } from '../services/report.service.js';
 import { createSearchService } from '../services/search.service.js';
 import { createVersionService } from '../services/version.service.js';
 import { createAgentsRoute, type AgentRouteConfig } from './agents.js';
@@ -29,6 +31,7 @@ import { createCostsRoute } from './costs.js';
 import { createHealthRoute } from './health.js';
 import { createMetricsRoute } from './metrics.js';
 import { createProfilerRoute } from './profiler.js';
+import { createReportRoutes } from './reports.js';
 import { createSearchRoutes } from './search.js';
 import { createSLORoute } from './slo.js';
 
@@ -94,7 +97,12 @@ const registryUnavailable: RequestHandler = (_req, _res, next) => {
  *   object, in the services: an object the caller may not read is 404.
  * - Artifact and version writes require a token and the registry's grant for
  *   that action on that object; a readable object without it is 403
- *   (ADR-056). No registry: `/artifacts` and `/search` answer 503.
+ *   (ADR-056). No registry: `/artifacts`, `/search` and `/reports` answer
+ *   503.
+ * - Abuse reports require a token: filed on an artifact the caller may read
+ *   and holds no write grant on; listed as the registry lets the caller see
+ *   them (its own; an artifact's, without reporter, to its owner and
+ *   editors). No route resolves one: that is the CLI administrator's.
  * - `/health/status`, `/health/components*`, `/profiler/*`, `/costs/*` and
  *   `/slo/*` are operator surfaces: process internals, spend, mutable state.
  * - `/agents/*` exists only when the host enables it (ADR-044 D8), and is an
@@ -150,14 +158,19 @@ export function createRoutes(deps: RouteDependencies): Router {
   // closed. Never an in-memory stand-in, which would be a second registry.
   if (deps.registry !== undefined) {
     const artifacts = createArtifactService(deps.registry);
+    const reports = createReportController(
+      createReportService(deps.registry, artifacts)
+    );
     routes.use(
       '/artifacts',
       createArtifactRoutes({
         artifacts: createArtifactController(artifacts),
         versions: createVersionController(createVersionService(artifacts)),
+        reports,
         auth,
       })
     );
+    routes.use('/reports', createReportRoutes(reports, auth));
     routes.use(
       '/search',
       createSearchRoutes(createSearchController(createSearchService(artifacts)))
@@ -165,6 +178,7 @@ export function createRoutes(deps: RouteDependencies): Router {
   } else {
     routes.use('/artifacts', registryUnavailable);
     routes.use('/search', registryUnavailable);
+    routes.use('/reports', registryUnavailable);
   }
 
   // Anonymous observability: probes and scrape targets. The detailed health
@@ -206,6 +220,7 @@ export function createRoutes(deps: RouteDependencies): Router {
           auth: '/api/v1/auth',
           artifacts: '/api/v1/artifacts',
           search: '/api/v1/search',
+          reports: '/api/v1/reports',
           metrics: '/api/v1/metrics',
           healthStatus: '/api/v1/health',
           profiler: '/api/v1/profiler',

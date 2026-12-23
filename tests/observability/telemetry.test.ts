@@ -21,6 +21,7 @@ import {
   ParentBasedSampler,
 } from '@opentelemetry/sdk-trace-base';
 import { NodeSDK } from '@opentelemetry/sdk-node';
+import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { PrometheusExporter } from '@opentelemetry/exporter-prometheus';
 import { diag, DiagConsoleLogger, DiagLogLevel } from '@opentelemetry/api';
 import { resourceFromAttributes } from '@opentelemetry/resources';
@@ -669,6 +670,85 @@ describe('Telemetry Initialization', () => {
   //                              EDGE CASES
   // ═══════════════════════════════════════════════════════════════════════════════
 
+  describe('Metrics pushed over OTLP', () => {
+    const saved = { ...process.env };
+    afterEach(() => {
+      for (const key of [
+        'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT',
+        'OTEL_EXPORTER_OTLP_ENDPOINT',
+      ]) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+    });
+
+    const sdkOptions = () =>
+      vi.mocked(NodeSDK).mock.calls[0][0] as Record<string, unknown>;
+
+    it('reads them with a periodic OTLP reader and opens no listener', async () => {
+      initTelemetry({
+        metrics: {
+          enabled: true,
+          exporter: 'otlp',
+          endpoint: 'http://collector:4318/v1/metrics',
+        },
+      });
+      expect(PrometheusExporter).not.toHaveBeenCalled();
+      expect(sdkOptions().metricReaders).toEqual([
+        expect.any(PeriodicExportingMetricReader),
+      ]);
+      expect(await metricsExporterStatus()).toEqual({
+        state: 'pushing',
+        endpoint: 'http://collector:4318/v1/metrics',
+      });
+    });
+
+    it('falls back to the OTLP environment for the metrics endpoint', async () => {
+      delete process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT;
+      process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://collector:4318';
+      initTelemetry({ metrics: { enabled: true, exporter: 'otlp' } });
+      expect(await metricsExporterStatus()).toEqual({
+        state: 'pushing',
+        endpoint: 'http://collector:4318/v1/metrics',
+      });
+    });
+
+    it('registers nothing when OTLP metrics are off', async () => {
+      initTelemetry({ metrics: { enabled: false, exporter: 'otlp' } });
+      expect(sdkOptions().metricReaders).toEqual([]);
+      expect(await metricsExporterStatus()).toEqual({ state: 'off' });
+    });
+
+    it.each([
+      [
+        'a listener port with a push',
+        { enabled: true, exporter: 'otlp' as const, port: 9464 },
+      ],
+      [
+        'a push endpoint with the listener',
+        { enabled: true, endpoint: 'http://collector:4318/v1/metrics' },
+      ],
+      [
+        'a push period under 100 ms',
+        { enabled: true, exporter: 'otlp' as const, exportIntervalMs: 10 },
+      ],
+      [
+        'a credential-carrying endpoint',
+        {
+          enabled: true,
+          exporter: 'otlp' as const,
+          endpoint: 'https://u:p@collector/v1/metrics',
+        },
+      ],
+    ])('refuses %s, before starting anything', (_why, metrics) => {
+      expect(() => initTelemetry({ metrics })).toThrow(
+        TelemetryConfigurationError
+      );
+      expect(NodeSDK).not.toHaveBeenCalled();
+      expect(isInitialized_()).toBe(false);
+    });
+  });
+
   describe('Configuration that is honoured or refused', () => {
     const saved = { ...process.env };
     afterEach(() => {
@@ -787,6 +867,27 @@ describe('Telemetry Initialization', () => {
           exporters: { console: { enabled: false } },
         })
       ).toThrow(/disagree/);
+    });
+
+    it('refuses an exporter name it has no exporter for, before starting anything', () => {
+      expect(() =>
+        initTelemetry({
+          // @ts-expect-error -- exercising a name the type does not declare,
+          // the same way a caller building this object from JSON would.
+          exporters: { jaeger: { endpoint: 'http://jaeger:14268' } },
+        })
+      ).toThrow(/exporters\.jaeger/);
+      expect(NodeSDK).not.toHaveBeenCalled();
+      expect(isInitialized_()).toBe(false);
+    });
+
+    it('names every unsupported exporter at once', () => {
+      expect(() =>
+        initTelemetry({
+          // @ts-expect-error -- same as above, two unknown names.
+          exporters: { jaeger: {}, zipkin: {} },
+        })
+      ).toThrow(/exporters\.jaeger, exporters\.zipkin/);
     });
   });
 

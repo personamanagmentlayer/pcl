@@ -97,6 +97,7 @@ const hostFragment: SkillFragment = {
   preconditions: [],
   verify: [],
   tools: [],
+  onDemand: null,
 };
 export type FragmentShape = typeof hostFragment;
 

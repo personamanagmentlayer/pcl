@@ -21,7 +21,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   VerifierRegistry,
@@ -35,6 +34,7 @@ import type {
   GenerationResponse,
 } from '../../src/runtime/providers';
 import { ModelNotOwnedError } from '../../src/runtime/providers';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 function message(content: string): Message {
   return {
@@ -80,8 +80,8 @@ function build(
   providers: Record<string, AIProvider>,
   verifiers: readonly Verifier[] = []
 ): Runtime {
-  const parsed = parse(program);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(program);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
 
   const runtime = createRuntime({
@@ -339,11 +339,11 @@ persona Reviewer {
     ).rejects.toThrow(/contract/i);
   });
 
-  it('refuses at load when the judge is not declared', () => {
-    const parsed = parse(
+  itByHost('refuses at load when the judge is not declared', () => {
+    const parsed = parseAnalysed(
       'persona R { intent: "r" providers { a: 1.0  fuse: judge(Ghost) } }'
     );
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
 
     const runtime = createRuntime({
       providers: new Map([['a', says('a', 'x')]]),
@@ -351,7 +351,7 @@ persona Reviewer {
 
     // Refused before any model call: finding out after N calls would waste all
     // of them.
-    expect(() => runtime.load(parsed.value.program)).toThrow(
+    expect(() => runtime.load(parsed.value.program, hostVouched())).toThrow(
       /judge "Ghost", which the program does not declare/
     );
   });
@@ -437,10 +437,10 @@ describe('what an ensemble is, and what it costs', () => {
   });
 
   it('refuses a provider the host never registered', () => {
-    const parsed = parse(
+    const parsed = parseAnalysed(
       'persona G { intent: "g" providers { a: 0.5  ghost: 0.5  fuse: weighted_vote(x, y) } }'
     );
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
 
     const runtime = createRuntime({
       providers: new Map([['a', says('a', 'x')]]),

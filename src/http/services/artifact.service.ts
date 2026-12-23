@@ -137,6 +137,20 @@ export function registryFailure(
         'FORBIDDEN',
         'You do not have permission to do this to this artifact'
       );
+    case 'SEARCH_INDEX_NOT_BUILT':
+      // An operator's task (`pcl registry reindex`), not the caller's: the
+      // remedy is logged here, the caller is told the service is unavailable.
+      // The registry's own sentence says which of the two causes it is; it
+      // names no artefact, so it may be logged. A signal, no alert: nothing
+      // in this repository consumes it.
+      console.error(
+        `[registry] SEARCH_INDEX_NOT_BUILT: the search index was never built, or fell out of step after a write it could not apply; run pcl registry reindex. Registry: ${error.message.slice(0, 500)}`
+      );
+      return new APIException(
+        503,
+        'SEARCH_INDEX_NOT_BUILT',
+        'Search is not available yet: its index has not been built'
+      );
     default:
       console.error(
         `[registry] ${String(error.code)}: ${error.message.slice(0, 500)}`
@@ -191,7 +205,7 @@ function generateSlug(name: string): string {
  * a page would otherwise carry up to 1 MiB of tables per artifact; a client
  * reads one artifact to receive its files.
  */
-function toArtifactResponse(
+export function toArtifactResponse(
   artifact: Artifact,
   withFiles = true
 ): ArtifactResponse {

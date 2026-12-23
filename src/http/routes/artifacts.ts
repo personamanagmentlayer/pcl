@@ -5,6 +5,7 @@
 import { Router } from 'express';
 import type { AuthMiddleware } from '../middleware/auth.js';
 import type { ArtifactController } from '../controllers/artifact.controller.js';
+import type { ReportController } from '../controllers/report.controller.js';
 import type { VersionController } from '../controllers/version.controller.js';
 import { createVersionRoutes } from './versions.js';
 import { createLimiter, downloadLimiter } from '../middleware/rate-limit.js';
@@ -16,6 +17,7 @@ import { createLimiter, downloadLimiter } from '../middleware/rate-limit.js';
 export function createArtifactRoutes(controllers: {
   readonly artifacts: ArtifactController;
   readonly versions: VersionController;
+  readonly reports: ReportController;
   readonly auth: AuthMiddleware;
 }): Router {
   const router = Router();
@@ -194,6 +196,20 @@ export function createArtifactRoutes(controllers: {
    * }
    */
   router.delete('/:id/star', authenticate, controller.unstar);
+
+  /**
+   * POST /artifacts/:id/reports
+   * File an abuse report on an artifact the caller may read and holds no
+   * write grant on (requires authentication). It changes nothing about the
+   * artifact; an administrator reads and resolves it at the CLI.
+   *
+   * Body: { "reason": "10 to 2000 characters", "version": "1.0.0" (optional) }
+   *
+   * Response: 201 — the report, "status": "open", "reporterId": the caller.
+   * 403 for the owner or an editor; 404 for what the caller may not read;
+   * 409 REPORT_ALREADY_OPEN; 429 REPORT_QUOTA_EXCEEDED (20 in 24 hours).
+   */
+  router.post('/:id/reports', authenticate, controllers.reports.file);
 
   /**
    * POST /artifacts/:id/download

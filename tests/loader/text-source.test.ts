@@ -34,12 +34,16 @@ import { loadProgramFile } from '../../src/loader/program-loader';
 import { readSourceText } from '../../src/loader/project-file';
 import { textSourcesFor } from '../../src/loader/text-source';
 import { checkSource } from '../../src/loader/checked-source';
-import { parseSource } from '../../src/loader';
 import { namedValueHover } from '../../src/lsp/named-value-assist';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { analyze } from '../../src/semantic';
 import { PROJECT_FILE_LIMITS, PROMPT_TEXT_LIMITS } from '../../src/types';
+import {
+  parseAnalysed,
+  parseSourceAnalysed,
+  itByHost,
+  hostVouched,
+} from '../helpers/analysed';
 
 const MARKER = 'POLICY-MARKER-5512';
 const POLICY = `Review every pull request with care. ${MARKER}.\n`;
@@ -64,7 +68,7 @@ function errorsOf(loaded: ReturnType<typeof load>) {
 
 /** The program `text` parses to; a parse error fails the test. */
 function programOf(text: string): AST.Program {
-  const parsed = parse(text);
+  const parsed = parseAnalysed(text);
   if (!parsed.ok) throw new Error('parse failed');
   return parsed.value.program;
 }
@@ -316,10 +320,15 @@ const E = "inline"
     }
   });
 
-  it('refuses an unread constant at Runtime.load rather than folding nothing', () => {
-    const program = programOf(reading('./policy.md'));
-    expect(() => createRuntime({}).load(program)).toThrow(/E_SEMANTIC_186/);
-  });
+  itByHost(
+    'refuses an unread constant at Runtime.load rather than folding nothing',
+    () => {
+      const program = programOf(reading('./policy.md'));
+      expect(() => createRuntime({}).load(program, hostVouched())).toThrow(
+        /E_SEMANTIC_186/
+      );
+    }
+  );
 });
 
 describe('E_SEMANTIC_187 — a file that may not be read (D3, R2, R3)', () => {
@@ -614,19 +623,22 @@ persona A {
     ).toEqual([]);
   });
 
-  it('refuses at the prompt builder a persona an AST built past the analyzer', async () => {
-    const intent = 'x'.repeat(PROMPT_TEXT_LIMITS.maxPersonaFoldedLength + 1);
-    const program = programOf(`persona A { intent: "${intent}" }\n`);
-    const runtime = createRuntime({});
-    runtime.setDefaultProvider(
-      new ScriptedProvider({ script: { A: [{ content: 'x' }] } })
-    );
-    runtime.load(program);
-    runtime.activate('A');
-    const result = await runtime.send('A', 'go');
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.message).toContain('E_SEMANTIC_144');
-  });
+  itByHost(
+    'refuses at the prompt builder a persona an AST built past the analyzer',
+    async () => {
+      const intent = 'x'.repeat(PROMPT_TEXT_LIMITS.maxPersonaFoldedLength + 1);
+      const program = programOf(`persona A { intent: "${intent}" }\n`);
+      const runtime = createRuntime({});
+      runtime.setDefaultProvider(
+        new ScriptedProvider({ script: { A: [{ content: 'x' }] } })
+      );
+      runtime.load(program, hostVouched());
+      runtime.activate('A');
+      const result = await runtime.send('A', 'go');
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.message).toContain('E_SEMANTIC_144');
+    }
+  );
 });
 
 describe('C3 — every .pcl read is bounded', () => {
@@ -694,7 +706,7 @@ describe('documents carry the reference, never the text (ADR-006, D1)', () => {
   it('refuses a document reference with no project to read it from', () => {
     const yaml =
       'constants:\n  Policy: from "./policy.md"\npersonas:\n  A:\n    properties:\n      intent: Policy\n';
-    const read = parseSource(yaml, { file: 'doc.yaml' });
+    const read = parseSourceAnalysed(yaml, { file: 'doc.yaml' });
     expect(read.ok).toBe(true);
     if (!read.ok) return;
     expect(read.value.errors).toEqual([]);

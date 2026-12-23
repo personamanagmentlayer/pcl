@@ -11,6 +11,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { IBackend } from '../../../registry/interfaces';
+import { redactedDriverMessage } from '../../config/registry';
 import { importRegistryFromFile } from '../../../registry/transfer';
 
 export interface ImportOptions {
@@ -39,7 +40,7 @@ export const importCommand = {
       if (!connectResult.ok) {
         console.error(
           '❌ Failed to connect to registry:',
-          connectResult.error.message
+          redactedDriverMessage(connectResult.error.message)
         );
         process.exit(1);
       }

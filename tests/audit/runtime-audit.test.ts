@@ -16,7 +16,6 @@ import {
   verifyAuditLog,
   type AuditEntry,
 } from '../../src/audit';
-import { parse } from '../../src/parser';
 import { createRuntime, type Message } from '../../src/runtime';
 import { AuditUnavailableError } from '../../src/runtime/workflow/errors';
 import {
@@ -24,6 +23,7 @@ import {
   type Script,
 } from '../../src/eval/scripted-provider';
 import { MemorySink } from './helpers';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SEARCH = `capability Search {
   input { query: String }
@@ -54,8 +54,8 @@ function build(options: {
   readonly level?: 'none' | 'standard' | 'full';
   readonly audit?: boolean;
 }) {
-  const parsed = parse(options.source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(options.source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
 
   const sink = new MemorySink();

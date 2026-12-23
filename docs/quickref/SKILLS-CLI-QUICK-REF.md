@@ -41,9 +41,9 @@ pcl skill test <file> [--example <n>] [--composition] [--benchmark] [--directory
 # Install a skill from the standard library, the registry or a path
 pcl skill install <ref> [--directory <dir>] [--backend <name>] [--force]
 
-# Publish a skill to the registry
-pcl skill publish <file> [--public] [--tags <list>] [--author <name>]
-                         [--license <id>] [--backend <name>]
+# Publish a skill to the registry, as @org/package/<name>
+pcl skill publish <file> --package @org/package [--public] [--tags <list>]
+                         [--author <name>] [--license <id>] [--backend <name>]
 
 # Search the registry for published skills
 pcl skill search [query] [--category <name>] [--complexity <level>]
@@ -60,14 +60,19 @@ pcl skill search [query] [--category <name>] [--complexity <level>]
 - `pcl skill publish` takes the version from the document's own `version:`
   field. A skill without one is refused rather than published under an invented
   version, so `pcl skill create` writes `version: 0.1.0` into every template.
+- `pcl skill publish` requires `--package @org/package` and stores the skill as
+  `@org/package/<name>` (ADR-079). The first publish under an organisation
+  claims it for you; after that only its members publish under it
+  (`pcl registry org show|set`). There is no unscoped publish.
 - `pcl skill install` resolves a bare name against the standard library,
   `./path/to/SKILL.md` against the filesystem, and `@org/package/skill[@version]`
-  against the registry. A flat name published by `pcl skill publish` is findable
-  with `pcl skill search` but is not yet installable by reference. It writes
-  `.claude/skills/<name>/SKILL.md` — the layout Claude Code reads — and prints
-  the declaration that composes it: `skill CodeReview from "code-review"`, then
-  `persona P requires(CodeReview) { … }` (ADR-053). A skill whose name is not
-  an Agent Skills name is refused rather than written outside that directory.
+  against the registry — the name `pcl skill publish` gives. It writes
+  `.claude/skills/<name>/SKILL.md` — the layout Claude Code reads — with an
+  install pin beside it (`.pcl-install.json`, checked at every load), and
+  prints the reference that composes it, `skills: [code-review]`, and the
+  named form, `skill CodeReview from "code-review"` with
+  `persona P requires(CodeReview) { … }`. A skill whose name is not an Agent
+  Skills name is refused rather than written outside that directory.
 - Every registry command refuses with `no registry to talk to` and points at
   `pcl registry init` when the named backend is not configured. None of them
   reports success without having written or read anything.
@@ -116,6 +121,11 @@ at every depth.
 
 ## Auto-Discovery Locations
 
+Where `pcl skill list` and `pcl skill info` look — not where a persona's
+`skills: [name]` is resolved, which is only the project's
+`.claude/skills/<name>/SKILL.md`, then the standard library, then a pinned
+registry skill (see the
+[Skills Integration Guide](../skills/SKILLS_INTEGRATION_GUIDE.md#where-a-name-is-looked-up)).
 Searched in this order. The first location holding a given skill name wins, so
 a personal or project skill shadows the standard library copy; `--verbose`
 prints the winning `Location:` and every `Shadows:` path it hid.
@@ -142,9 +152,12 @@ frontmatter.
 ❌ Python Expert   (spaces)
 ❌ python_expert   (underscores)
 ❌ PythonExpert    (capitals)
+❌ python--expert  (doubled hyphen)
 ```
 
-**Pattern**: `^[a-z][a-z0-9-]*$` (lowercase, numbers, hyphens only)
+**Pattern**: `^[a-z0-9]+(-[a-z0-9]+)*$`, at most 64 characters — lowercase
+letters and digits joined by single hyphens (`pcl skill validate --spec
+agentskills`; the same rule as a bare name in `skills: [ … ]`)
 
 ## Exit Codes
 
@@ -172,4 +185,7 @@ pcl skill info my-skill --verbose
 
 ## Documentation
 
-Full guide: [docs/skills/CLI-USAGE.md](../skills/CLI-USAGE.md)
+- [Skills Integration Guide](../skills/SKILLS_INTEGRATION_GUIDE.md) — composing a skill into a persona
+- [Skills CLI](../skills/CLI-USAGE.md) — import, export, convert, validate, list, info in full
+- [Skill Authoring Guide](../skills/SKILL-AUTHORING-GUIDE.md) — create, lint, compile, optimize, test
+- [Publishing a skill](../skills/SKILL-PUBLISHING.md) — publish and search

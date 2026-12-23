@@ -15,6 +15,7 @@ import {
   infoCommand,
 } from '../../../../src/cli/commands/skills';
 import {
+  agentSkillsPathProblems,
   agentSkillsProblems,
   loadSkillFromFile,
   parseSkillMd,
@@ -29,11 +30,20 @@ vi.mock('../../../../src/skills/skill-loader');
 
 // The Agent Skills rules are what `validate` checks, not a dependency to
 // stub: the real ones run under the mocked loader.
-const { agentSkillsProblems: realAgentSkillsProblems } = await vi.importActual<
-  typeof import('../../../../src/skills/skill-loader')
->('../../../../src/skills/skill-loader');
+const {
+  agentSkillsProblems: realAgentSkillsProblems,
+  agentSkillsPathProblems: realAgentSkillsPathProblems,
+} = await vi.importActual<typeof import('../../../../src/skills/skill-loader')>(
+  '../../../../src/skills/skill-loader'
+);
 
 describe('PCL Skills Management Commands', () => {
+  // import and export load the format module, and with it the compiler:
+  // loaded once here, not inside the first test's time budget.
+  beforeAll(async () => {
+    await import('../../../../src/skills/skill-formats');
+  }, 120_000);
+
   let consoleLogSpy: any;
   let consoleErrorSpy: any;
   let processExitSpy: any;
@@ -49,6 +59,9 @@ describe('PCL Skills Management Commands', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(agentSkillsProblems).mockImplementation(realAgentSkillsProblems);
+    vi.mocked(agentSkillsPathProblems).mockImplementation(
+      realAgentSkillsPathProblems
+    );
     consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     processExitSpy = vi.spyOn(process, 'exit').mockImplementation(((
@@ -287,10 +300,13 @@ describe('PCL Skills Management Commands', () => {
       } as any);
       vi.mocked(loadSkillFromFile).mockResolvedValue(mockSkill);
 
-      await validateCommand('/source/SKILL.md', { spec: 'agentskills' });
+      // Agent Skills reads a skill from a directory named as the skill.
+      await validateCommand('/source/test-skill/SKILL.md', {
+        spec: 'agentskills',
+      });
 
       expect(loadSkillFromFile).toHaveBeenCalledWith(
-        resolve('/source/SKILL.md')
+        resolve('/source/test-skill/SKILL.md')
       );
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining('✓ Valid')
@@ -371,7 +387,7 @@ describe('PCL Skills Management Commands', () => {
         instructions: 'Short',
       });
 
-      await validateCommand('/source/SKILL.md', {});
+      await validateCommand('/source/test-skill/SKILL.md', {});
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining('Warnings:')
@@ -390,7 +406,7 @@ describe('PCL Skills Management Commands', () => {
       let callCount = 0;
       vi.mocked(readdir).mockImplementation(async () => {
         callCount++;
-        return (callCount === 1 ? ['skill1'] : ['SKILL.md']) as any;
+        return (callCount === 1 ? ['test-skill'] : ['SKILL.md']) as any;
       });
 
       await validateCommand('/source/', {});

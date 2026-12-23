@@ -11,7 +11,7 @@ import {
   MarkupKind,
 } from 'vscode-languageserver/node.js';
 
-import { skillSourceHover } from './skill-source-assist';
+import { skillReferenceHover, skillSourceHover } from './skill-source-assist';
 import { DocumentManager } from './document-manager';
 import { PCL_KEYWORDS } from './keywords';
 import {
@@ -51,6 +51,28 @@ export class HoverProvider {
 
       // Get document info (AST + analysis)
       const docInfo = this.documentManager.getDocumentInfo(uri);
+
+      // A `skills: [ … ]` reference (ADR-081 D11): before the word, since a
+      // name like `python-basics` is several words to a word splitter.
+      const reference = skillReferenceHover(
+        docInfo?.program,
+        document.offsetAt(position)
+      );
+      if (reference) {
+        return {
+          contents: { kind: MarkupKind.Markdown, value: reference.markdown },
+          range: {
+            start: {
+              line: reference.span.start.line - 1,
+              character: reference.span.start.column - 1,
+            },
+            end: {
+              line: reference.span.end.line - 1,
+              character: reference.span.end.column - 1,
+            },
+          },
+        };
+      }
 
       // Get word at position
       const wordInfo = this.getWordAtPosition(document.getText(), position);

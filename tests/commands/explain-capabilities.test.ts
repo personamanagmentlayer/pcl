@@ -6,10 +6,10 @@
  */
 
 import { parseCommand } from '../../src/commands';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import type { CapabilityHandler } from '../../src/runtime/capabilities';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = `
 interface Searchable { fn search(q: String) -> { hits: Array<String> } }
@@ -21,7 +21,7 @@ persona Archivist implements Searchable {
 `;
 
 async function explain(name: string) {
-  const parsed = parse(SOURCE);
+  const parsed = parseAnalysed(SOURCE);
   if (!parsed.ok) throw new Error('parse');
   const runtime = createRuntime({
     capabilities: new Map<string, CapabilityHandler>([

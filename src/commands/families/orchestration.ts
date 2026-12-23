@@ -23,6 +23,7 @@ import {
 import { programAsLoaded } from '../../compose/loaded-program';
 import { parseSource } from '../../loader';
 import { expressionToSource } from '../../loader/expression-source';
+import { RUNTIME_INTERNALS } from '../../runtime/internal';
 import { describeTeamLead } from '../../runtime/team-lead';
 import { analyze } from '../../semantic';
 import type { CommandContext } from '../executor';
@@ -708,6 +709,18 @@ async function importWorkflow(
     return noop(`"${file}" declares no workflow`, { path: file, imported: [] });
   }
 
+  // A command — perhaps a model's — never replaces a workflow a loaded
+  // program declares, nor takes a persona's, a team's or a router's name
+  // (ADR-080 I4): checked for every workflow before any is saved.
+  const internals = RUNTIME_INTERNALS.get(context.runtime);
+  if (internals === undefined) {
+    return failed('This runtime does not accept workflows from a command');
+  }
+  for (const declaration of declarations) {
+    const refusal = internals.saveNameRefusal(declaration.id.name);
+    if (refusal !== null) return failed(`"${file}" is not imported`, refusal);
+  }
+
   const imported: string[] = [];
   const replaced: string[] = [];
   for (const declaration of declarations) {
@@ -752,12 +765,32 @@ async function inlineWorkflow(
     span: command.span,
   };
 
+  // Analysed in the runtime's context before it runs or is kept (ADR-080
+  // D6): the declarations the runtime holds, as their analyses accepted
+  // them, and this one — no file read, no exception made.
+  const internals = RUNTIME_INTERNALS.get(context.runtime);
+  if (internals === undefined) {
+    return failed('This runtime does not accept workflows from a command');
+  }
+  const analysed = internals.analyseInContext(declaration, {
+    save: command.saveAs !== null,
+  });
+  if (!analysed.ok) {
+    return failed('The inline workflow is refused', analysed.error.message);
+  }
+
   if (command.saveAs) {
-    const outcome = context.runtime.saveWorkflow(declaration);
-    return done(`${outcome.replaced ? 'Replaced' : 'Saved'} workflow ${name}`, {
-      workflow: name,
-      replaced: outcome.replaced,
-    });
+    const outcome = internals.saveInlineWorkflow(declaration);
+    if (!outcome.ok) {
+      return failed('The inline workflow is not saved', outcome.error.message);
+    }
+    return done(
+      `${outcome.value.replaced ? 'Replaced' : 'Saved'} workflow ${name}`,
+      {
+        workflow: name,
+        replaced: outcome.value.replaced,
+      }
+    );
   }
 
   const started = Date.now();

@@ -51,6 +51,16 @@ export interface ProjectFileRefusal {
   readonly suggestion: string;
   /** Nothing at the path: a reader may name what would create it. */
   readonly missing?: true;
+  /**
+   * Which step refused, where a reader treats them differently — an
+   * on-demand skill leaves a hidden, ignored, binary or empty sibling out of
+   * its list (ADR-053 A3-R1 D5) and refuses the skill for anything else:
+   * `location` (hidden or third-party), `gitignore` (a `.gitignore` excludes
+   * it — distinguished from `location` so a caller whose file is not
+   * author-written, such as a resolver's own cache, can offer a fix that
+   * does not say "commit it", ADR-081 DevX item 4), `not-utf8`, `empty`.
+   */
+  readonly cause?: 'location' | 'gitignore' | 'not-utf8' | 'empty';
 }
 
 function refusal(
@@ -134,11 +144,14 @@ export function locationRefusal(
 ): ProjectFileRefusal | null {
   const hidden = forbiddenLocation(rel);
   if (hidden !== null) {
-    return refusal(
-      'forbidden',
-      `${shown} is not read: ${hidden}`,
-      'Move the text to a visible folder of the project, such as prompts/'
-    );
+    return {
+      ...refusal(
+        'forbidden',
+        `${shown} is not read: ${hidden}`,
+        'Move the text to a visible folder of the project, such as prompts/'
+      ),
+      cause: 'location',
+    };
   }
   return ignoreRefusal(ignoredByProject(root, rel, ignore), shown);
 }
@@ -187,11 +200,14 @@ function ignoreRefusal(
       'Shorten or fix the .gitignore files on its path'
     );
   }
-  return refusal(
-    'forbidden',
-    `${shown} is excluded by ${verdict.by}: an ignored file is not reviewed, and is absent from every other clone`,
-    'Commit the text with the project — remove it from .gitignore — or move it'
-  );
+  return {
+    ...refusal(
+      'forbidden',
+      `${shown} is excluded by ${verdict.by}: an ignored file is not reviewed, and is absent from every other clone`,
+      'Commit the text with the project — remove it from .gitignore — or move it'
+    ),
+    cause: 'gitignore',
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -379,11 +395,10 @@ export function decodeText(
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
-    return refusal(
-      'invalid',
-      `${shown} is not valid UTF-8`,
-      'Save it as UTF-8'
-    );
+    return {
+      ...refusal('invalid', `${shown} is not valid UTF-8`, 'Save it as UTF-8'),
+      cause: 'not-utf8',
+    };
   }
   return normalizeText(text, shown);
 }
@@ -449,11 +464,14 @@ export function characterRefusal(
   shown: string
 ): ProjectFileRefusal | null {
   if (text.trim() === '') {
-    return refusal(
-      'invalid',
-      `${shown} is empty`,
-      'Write the text, or remove the reference: an empty text composes nothing'
-    );
+    return {
+      ...refusal(
+        'invalid',
+        `${shown} is empty`,
+        'Write the text, or remove the reference: an empty text composes nothing'
+      ),
+      cause: 'empty',
+    };
   }
   const first = invisibleCharacters(text)[0];
   if (first === undefined) return null;
@@ -546,6 +564,16 @@ export interface ProjectTextOptions {
    * still judged against `.gitignore` — on the written and the real path.
    */
   readonly allowedExact?: string;
+  /**
+   * The one hidden directory this reader may read below (an installed
+   * on-demand skill, `.claude/skills/<name>/`, ADR-053 A3-R1 D5): the prefix
+   * is exempt from the hidden-location rule, nothing below it is (no dot
+   * segment, no third-party folder), and `.gitignore` still judges the
+   * written and the real path. Ends with `/`.
+   */
+  readonly allowedPrefix?: string;
+  /** A tighter bound than `PROJECT_FILE_LIMITS.maxTextBytes`, never a looser one. */
+  readonly maxBytes?: number;
 }
 
 /**
@@ -575,6 +603,21 @@ export function readProjectText(
     if (options.allowedExact !== undefined && path === options.allowedExact) {
       return ignoreRefusal(ignoredByProject(root, path), shown);
     }
+    const prefix = options.allowedPrefix;
+    if (prefix !== undefined && path.startsWith(prefix)) {
+      const below = forbiddenLocation(path.slice(prefix.length));
+      if (below !== null) {
+        return {
+          ...refusal(
+            'forbidden',
+            `${shown} is not read: ${below}`,
+            'Move the file to a visible folder of the skill'
+          ),
+          cause: 'location',
+        };
+      }
+      return ignoreRefusal(ignoredByProject(root, path), shown);
+    }
     return locationRefusal(root, path, shown, ignore);
   };
 
@@ -591,7 +634,10 @@ export function readProjectText(
   const atReal = judge(realRel);
   if (atReal !== null) return atReal;
 
-  const maxBytes = PROJECT_FILE_LIMITS.maxTextBytes;
+  const maxBytes = Math.min(
+    PROJECT_FILE_LIMITS.maxTextBytes,
+    options.maxBytes ?? PROJECT_FILE_LIMITS.maxTextBytes
+  );
   const buffered = options.read?.(real);
   const opened = readBounded(real, shown, {
     maxBytes,

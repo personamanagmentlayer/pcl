@@ -214,15 +214,25 @@ describe('OpenAI Provider Family', () => {
               {
                 message: {
                   content: null,
-                  function_call: {
-                    name: 'get_weather',
-                    arguments: '{"location":"Paris"}',
-                  },
+                  tool_calls: [
+                    {
+                      id: 'call_x',
+                      type: 'function',
+                      function: {
+                        name: 'get_weather',
+                        arguments: '{"location":"Paris"}',
+                      },
+                    },
+                  ],
                 },
-                finish_reason: 'function_call',
+                finish_reason: 'tool_calls',
               },
             ],
-            usage: { total_tokens: 20 },
+            usage: {
+              prompt_tokens: 15,
+              completion_tokens: 5,
+              total_tokens: 20,
+            },
           }),
         });
 

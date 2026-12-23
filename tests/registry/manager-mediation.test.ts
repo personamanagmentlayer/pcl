@@ -136,6 +136,18 @@ class RecordingSearchEngine implements ISearchEngine {
   async clear(): Promise<Result<void>> {
     return Ok(undefined);
   }
+
+  async count(): Promise<Result<number>> {
+    return Ok(this.results.length);
+  }
+
+  async rebuild(artifacts: readonly Artifact[]): Promise<Result<number>> {
+    return Ok(artifacts.length);
+  }
+
+  async markStale(): Promise<Result<void>> {
+    return Ok(undefined);
+  }
 }
 
 /** A backend whose chosen operation fails, to check what the manager does. */
@@ -896,252 +908,9 @@ describe('RegistryManager over a shipped cache', () => {
 //                              SEARCH
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('RegistryManager.search', () => {
-  let backend: MemoryBackend;
-
-  beforeEach(async () => {
-    backend = new MemoryBackend();
-    await backend.connect();
-  });
-
-  it('delegates to the search engine, and answers with the stored artefact', async () => {
-    const engine = new RecordingSearchEngine();
-    const manager = new RegistryManager({
-      principal: { id: 'test:operator', admin: true },
-      backend,
-      searchEngine: engine,
-    });
-    const created = await manager.create(newArtifact());
-    if (!created.ok) throw new Error(created.error.message);
-    engine.results = [{ id: created.value.id, score: 0.9 }];
-
-    const results = await manager.search({ query: 'analyst' });
-
-    if (!results.ok) throw new Error(results.error.message);
-    expect(results.value).toEqual([
-      { id: created.value.id, score: 0.9, artifact: created.value },
-    ]);
-    expect(engine.searched).toHaveLength(1);
-    expect(engine.searched[0].query).toBe('analyst');
-  });
-
-  it('drops a hit the index kept after the backend lost or deleted it', async () => {
-    const engine = new RecordingSearchEngine();
-    const manager = new RegistryManager({
-      principal: { id: 'test:operator', admin: true },
-      backend,
-      searchEngine: engine,
-    });
-    const created = await manager.create(newArtifact());
-    if (!created.ok) throw new Error(created.error.message);
-    await backend.delete(created.value.id);
-    engine.results = [
-      { id: 'never-stored', score: 1 },
-      { id: created.value.id, score: 0.5 },
-    ];
-
-    const results = await manager.search({ query: 'analyst' });
-    expect(results.ok && results.value).toEqual([]);
-  });
-
-  it('keeps the search index in step with the artefacts', async () => {
-    const engine = new RecordingSearchEngine();
-    const manager = new RegistryManager({
-      principal: { id: 'test:operator', admin: true },
-      backend,
-      searchEngine: engine,
-    });
-
-    const create = await manager.create(newArtifact());
-    if (!create.ok) throw new Error(create.error.message);
-    expect(engine.indexed).toEqual([create.value.id]);
-
-    await manager.update(create.value.id, { metadata: { name: 'Senior' } });
-    expect(engine.updated).toEqual([create.value.id]);
-
-    await manager.delete(create.value.id);
-    expect(engine.removed).toEqual([create.value.id]);
-  });
-
-  it('reports an index that could not follow a committed write, rather than ignoring it', async () => {
-    // An index that missed a delete keeps answering with the deleted artefact.
-    const engine = new RecordingSearchEngine();
-    engine.remove = async () =>
-      Err({ code: 'CONNECTION_ERROR', message: 'index unreachable' });
-    const manager = new RegistryManager({
-      principal: { id: 'test:operator', admin: true },
-      backend,
-      searchEngine: engine,
-    });
-    const create = await manager.create(newArtifact());
-    if (!create.ok) throw new Error(create.error.message);
-
-    const deleted = await manager.delete(create.value.id);
-
-    expect(deleted.ok).toBe(false);
-    if (deleted.ok) return;
-    expect(deleted.error.code).toBe('REGISTRY_ERROR');
-    expect(deleted.error.details).toEqual({
-      committed: true,
-      artifactId: create.value.id,
-    });
-    expect((await backend.read(create.value.id)).ok).toBe(true);
-  });
-
-  it('does not remove anything from the index when nothing was deleted', async () => {
-    const engine = new RecordingSearchEngine();
-    const manager = new RegistryManager({
-      principal: { id: 'test:operator', admin: true },
-      backend,
-      searchEngine: engine,
-    });
-
-    await manager.delete('no-such-id');
-    expect(engine.removed).toEqual([]);
-  });
-
-  it('falls back to matching name, description, tags and skills', async () => {
-    const manager = new RegistryManager({
-      principal: { id: 'test:operator', admin: true },
-      backend,
-    });
-    const byName = await manager.create(
-      newArtifact({
-        metadata: { name: 'Zebra', version: '1.0.0', tags: [], skills: [] },
-      })
-    );
-    const byDescription = await manager.create(
-      newArtifact({
-        metadata: {
-          name: 'Second',
-          description: 'mentions zebra once',
-          version: '1.0.0',
-          tags: [],
-          skills: [],
-        },
-      })
-    );
-    const byTag = await manager.create(
-      newArtifact({
-        metadata: {
-          name: 'Third',
-          version: '1.0.0',
-          tags: ['zebra'],
-          skills: [],
-        },
-      })
-    );
-    const bySkill = await manager.create(
-      newArtifact({
-        metadata: {
-          name: 'Fourth',
-          version: '1.0.0',
-          tags: [],
-          skills: ['zebra-handling'],
-        },
-      })
-    );
-    await manager.create(
-      newArtifact({
-        metadata: {
-          name: 'Unrelated',
-          version: '1.0.0',
-          tags: ['horse'],
-          skills: [],
-        },
-      })
-    );
-    if (!byName.ok || !byDescription.ok || !byTag.ok || !bySkill.ok) {
-      throw new Error('fixture creation failed');
-    }
-
-    const results = await manager.search({ query: 'zebra' });
-    if (!results.ok) throw new Error(results.error.message);
-
-    // Real rows, with ids — a full-text search that returns nothing while rows
-    // match is the failure this asserts against.
-    expect(results.value).toHaveLength(4);
-    expect(new Set(results.value.map((r) => r.artifact?.id))).toEqual(
-      new Set([
-        byName.value.id,
-        byDescription.value.id,
-        byTag.value.id,
-        bySkill.value.id,
-      ])
-    );
-    expect(results.value.every((r) => r.score === 1)).toBe(true);
-  });
-
-  it('matches regardless of case', async () => {
-    const manager = new RegistryManager({
-      principal: { id: 'test:operator', admin: true },
-      backend,
-    });
-    await manager.create(
-      newArtifact({ metadata: { name: 'Zebra', version: '1.0.0', tags: [] } })
-    );
-
-    const results = await manager.search({ query: 'ZEBRA' });
-    if (!results.ok) throw new Error(results.error.message);
-    expect(results.value).toHaveLength(1);
-  });
-
-  it('returns nothing — successfully — when nothing matches', async () => {
-    const manager = new RegistryManager({
-      principal: { id: 'test:operator', admin: true },
-      backend,
-    });
-    await manager.create(newArtifact());
-
-    const results = await manager.search({ query: 'nothing-like-this' });
-    expect(results.ok).toBe(true);
-    if (results.ok) expect(results.value).toEqual([]);
-  });
-
-  it('honours the filter it is given while falling back', async () => {
-    const manager = new RegistryManager({
-      principal: { id: 'test:operator', admin: true },
-      backend,
-    });
-    await manager.create(
-      newArtifact({
-        type: ArtifactType.PERSONA,
-        metadata: { name: 'Zebra One', version: '1.0.0', tags: [] },
-      })
-    );
-    await manager.create(
-      newArtifact({
-        type: ArtifactType.TEAM,
-        metadata: { name: 'Zebra Two', version: '1.0.0', tags: [] },
-      })
-    );
-
-    const results = await manager.search({
-      query: 'zebra',
-      filter: { type: ArtifactType.TEAM },
-    });
-    if (!results.ok) throw new Error(results.error.message);
-    expect(results.value).toHaveLength(1);
-    expect(results.value[0].artifact?.metadata.name).toBe('Zebra Two');
-  });
-
-  it('propagates a backend failure instead of reporting no results', async () => {
-    const failing = new FailingBackend('find');
-    await failing.connect();
-    const manager = new RegistryManager({
-      principal: { id: 'test:operator', admin: true },
-      backend: failing,
-    });
-
-    const results = await manager.search({ query: 'anything' });
-    expect(results.ok).toBe(false);
-    if (!results.ok) expect(results.error.code).toBe('CONNECTION_ERROR');
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              STATISTICS
-// ═══════════════════════════════════════════════════════════════════════════════
+// The search contract — engine first, native index otherwise, published
+// artefacts only, index state held by the backend — is tested in
+// manager-search.test.ts (ADR-074).
 
 describe('RegistryManager.stats', () => {
   it('sums the downloads and stars it stores', async () => {

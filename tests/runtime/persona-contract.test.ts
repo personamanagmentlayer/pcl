@@ -13,7 +13,6 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   WorkflowExecutor,
@@ -33,6 +32,7 @@ import {
   isFallbackEligible,
   isRetryable,
 } from '../../src/runtime/workflow/errors';
+import { parseAnalysed } from '../helpers/analysed';
 
 /** A verifier that passes or fails according to the subject it is given. */
 function subjectVerifier(
@@ -62,8 +62,8 @@ interface Options {
 }
 
 function build(source: string, options: Options = {}) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
   const verifiers = new VerifierRegistry(options.verifiers ?? []);

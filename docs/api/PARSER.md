@@ -362,7 +362,7 @@ if (result.ok) {
 ## See Also
 
 - [Semantic Analyzer API](./SEMANTIC.md)
-- [Code Generator API](./CODEGEN.md) — 5 targets: prompt, typescript, json, yaml, markdown
+- [Code Generator API](./CODEGEN.md) — 6 targets: prompt, typescript, javascript, json, yaml, markdown
 - [PCL Language Reference](../reference/LANGUAGE.md)
 - [Error Codes](../reference/ERROR-CODES.md)
 - [Getting Started Guide](../guides/GETTING-STARTED.md)

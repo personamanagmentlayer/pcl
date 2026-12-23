@@ -20,7 +20,10 @@ import { createServer, type Server } from 'http';
 import { createServer as createTlsServer } from 'https';
 import type { AddressInfo } from 'net';
 import swaggerUi from 'swagger-ui-express';
-import { recordCostMetrics } from '../observability/runtime-metrics.js';
+import {
+  recordCostMetrics,
+  recordSchedulerMetrics,
+} from '../observability/runtime-metrics.js';
 import {
   initTelemetry,
   isInitialized_ as isTelemetryInitialized,
@@ -33,6 +36,7 @@ import { servedOpenApiSpec } from './docs/openapi.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { sendProblem } from './utils/response.js';
 import { requestLogger } from './middleware/logger.js';
+import { auditOrigin } from './middleware/audit-origin.js';
 import {
   apiLimiter,
   createApiLimiter,
@@ -141,6 +145,7 @@ export class HTTPRegistryServer {
   private telemetryProblems: StartupProblem[] = [];
   /** Unsubscribes `pcl_provider_cost_usd` from the cost registry. */
   private stopCostMetrics: (() => void) | null = null;
+  private stopSchedulerMetrics: (() => void) | null = null;
   /**
    * The accounts every credential is checked against (ADR-065): stored in
    * the registry the server serves, so they survive a restart with the
@@ -227,6 +232,40 @@ export class HTTPRegistryServer {
         fix: {
           kind: 'prose',
           text: 'Remove JAEGER_ENDPOINT and set TRACING_ENDPOINT=http://<jaeger-host>:4318/v1/traces.',
+        },
+        always: true,
+      });
+    }
+
+    // The OpenTelemetry SDK's own standard variable names for the same two
+    // settings. This process builds its exporters explicitly (OTLP for
+    // traces, a pull-based Prometheus reader for metrics) rather than letting
+    // the SDK auto-configure from the environment, so an operator following
+    // generic OpenTelemetry documentation and setting these gets no error and
+    // no effect: the server would quietly keep exporting to TRACING_ENDPOINT
+    // (or its OTLP default) and listening on METRICS_PORT (or 9464) instead.
+    if (process.env.OTEL_EXPORTER_JAEGER_ENDPOINT !== undefined) {
+      this.telemetryProblems.push({
+        setting: 'OTEL_EXPORTER_JAEGER_ENDPOINT',
+        problem:
+          'is not read: this server has no Jaeger-native exporter, only OTLP/HTTP, which Jaeger ingests natively (port 4318)',
+        why: 'the traces would go to TRACING_ENDPOINT or the OTLP default while the configuration reads as if they went to Jaeger',
+        fix: {
+          kind: 'prose',
+          text: 'Remove OTEL_EXPORTER_JAEGER_ENDPOINT and set TRACING_ENDPOINT=http://<jaeger-host>:4318/v1/traces.',
+        },
+        always: true,
+      });
+    }
+    if (process.env.OTEL_EXPORTER_PROMETHEUS_PORT !== undefined) {
+      this.telemetryProblems.push({
+        setting: 'OTEL_EXPORTER_PROMETHEUS_PORT',
+        problem:
+          'is not read: the metrics listener takes its port from METRICS_PORT, not the OpenTelemetry SDK default variable',
+        why: 'the metrics exporter would keep listening on METRICS_PORT (or 9464) while the configuration reads as if it moved',
+        fix: {
+          kind: 'prose',
+          text: 'Remove OTEL_EXPORTER_PROMETHEUS_PORT and set METRICS_PORT instead.',
         },
         always: true,
       });
@@ -418,6 +457,10 @@ export class HTTPRegistryServer {
     } else if (!isTestEnvironment()) {
       this.app.use('/api', apiLimiter);
     }
+
+    // Last, after the body parsers: what a route writes to the registry's
+    // audit trail names this request's client (ADR-075).
+    this.app.use(auditOrigin);
   }
 
   /** The execution route when it is mounted, null otherwise. */
@@ -556,6 +599,12 @@ export class HTTPRegistryServer {
       this.stopCostMetrics === null
     ) {
       this.stopCostMetrics = recordCostMetrics(this.config.costRegistry);
+    }
+    // `pcl_scheduler_*` follows the bulkhead every request's provider calls
+    // wait on (`RuntimeConfig.scheduler`), for as long as the server runs.
+    const scheduler = this.config.execute?.runtime?.scheduler;
+    if (scheduler !== undefined && this.stopSchedulerMetrics === null) {
+      this.stopSchedulerMetrics = recordSchedulerMetrics(scheduler);
     }
 
     // The operator account exists before the first request can, so nobody can
@@ -723,6 +772,8 @@ ${executeBanner(executeRoute)}
     }
     this.stopCostMetrics?.();
     this.stopCostMetrics = null;
+    this.stopSchedulerMetrics?.();
+    this.stopSchedulerMetrics = null;
     if (!this.server) {
       return;
     }

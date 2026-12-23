@@ -15,7 +15,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import { createRuntime, type Message } from '../../src/runtime';
 import { MockProvider } from '../../src/runtime/providers/mock';
 import { TokenBudget } from '../../src/runtime/token-budget';
@@ -23,6 +22,7 @@ import type {
   AIProvider,
   GenerationResponse,
 } from '../../src/runtime/providers';
+import { parseAnalysed } from '../helpers/analysed';
 
 function message(content: string): Message {
   return {
@@ -59,8 +59,8 @@ function build(
   provider: AIProvider,
   source = 'persona A { intent: "x" max_tokens: 100 }'
 ) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   const runtime = createRuntime({ tokenBudget });
   runtime.setDefaultProvider(provider);
   runtime.load(parsed.value.program);
@@ -113,11 +113,11 @@ describe('a budget refuses before the provider is called', () => {
 
   it('counts every persona against a runtime-wide budget', async () => {
     const provider = spender(400);
-    const parsed = parse(
+    const parsed = parseAnalysed(
       `persona A { intent: "a" max_tokens: 50 }
 persona B { intent: "b" max_tokens: 50 }`
     );
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     const runtime = createRuntime({ tokenBudget: { total: 850 } });
     runtime.setDefaultProvider(provider);
     runtime.load(parsed.value.program);

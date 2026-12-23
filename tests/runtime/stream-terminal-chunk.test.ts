@@ -7,7 +7,6 @@
  * an answer recorded twice (ADR-051 review, 2026-12-17).
  */
 
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   ProviderInvocationError,
@@ -18,6 +17,7 @@ import type {
   GenerationRequest,
 } from '../../src/runtime/providers';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
+import { parseAnalysed } from '../helpers/analysed';
 
 /** Streams the chunks it was given, whatever they say. */
 class ChunkProvider extends ScriptedProvider {
@@ -34,8 +34,8 @@ class ChunkProvider extends ScriptedProvider {
 function persona(chunks: readonly GenerationChunk[]) {
   const runtime = createRuntime();
   runtime.setDefaultProvider(new ChunkProvider(chunks));
-  const parsed = parse('persona A { intent: "a" }');
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed('persona A { intent: "a" }');
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   runtime.load(parsed.value.program);
   runtime.activate('A');
   const responses: unknown[] = [];

@@ -4,11 +4,11 @@
 
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { createRunRecorder } from '../../src/observability/run-recorder';
-import { parse } from '../../src/parser';
 import { createRuntime, VerifierRegistry } from '../../src/runtime';
+import { parseAnalysed } from '../helpers/analysed';
 
 async function runWith(options: { digestContent?: boolean } = {}) {
-  const parsed = parse(`
+  const parsed = parseAnalysed(`
 persona Developer { intent: "Write code" }
 persona Debugger { intent: "Fix code" }
 persona Reviewer { intent: "Review" }

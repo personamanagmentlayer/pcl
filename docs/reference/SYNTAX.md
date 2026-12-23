@@ -1,17 +1,10 @@
 # PCL Syntax — quick reference
 
-**Last verified against the compiler:** 2026-10-17
-
-> **Rewritten.** This page taught a persona shape PCL does not have:
-> `config: { model, temperature, max_tokens }` and
-> `prompts: { system: """…""" }`, with `prompts` marked **required**. A file
-> written that way compiled — `✓ Check passed` — and the declared system
-> prompt appeared **zero times** in the generated output. The reader got a
-> green check, an artefact, and an empty persona, which is worse than a loud
-> failure because it looks like it worked.
->
-> Every snippet below has been run through the parser and the analyzer. The
-> full specification is [LANGUAGE.md](LANGUAGE.md); this page is the summary.
+The common shapes of a `.pcl` file on one page. The full specification — every
+construct, its semantics and its diagnostics — is [LANGUAGE.md](LANGUAGE.md);
+this page is the summary. Every PCL code block below is compiled by
+`tests/docs/syntax-reference-compiles.test.ts`, so it parses and analyzes
+against this version.
 
 ---
 
@@ -225,6 +218,19 @@ persona Dev requires(SecureCoding) {
 A skill is composed into a persona with `requires(...)`: it contributes its
 instructions, items, constraints and contract bindings, and each contribution
 is attributed to the fragment it came from.
+
+Three more spellings bring in a skill written as a `SKILL.md`, and one only
+describes:
+
+| Written                                        | Meaning                                                                                                                                                                  |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `skills: [python-basics, "stdlib/…/name"]`     | references: each is resolved by the loader (project, then standard library, then a pinned remote registry if `pcl.json` configures one) and composed as `requires` would |
+| `skill Review from "./skills/review/SKILL.md"` | declares a skill read from a file of the project, composed with `requires(Review)`                                                                                       |
+| `skills { "Python expertise" }`                | a description: prose in the prompt, nothing resolved                                                                                                                     |
+
+How a name is resolved, pinned and signed is in the
+[Skills Integration Guide](../skills/SKILLS_INTEGRATION_GUIDE.md); the grammar
+is in [Skill Block](LANGUAGE.md#skill-block).
 
 ---
 

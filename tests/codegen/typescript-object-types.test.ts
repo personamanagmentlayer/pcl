@@ -138,14 +138,14 @@ describe('TypeScript target: object types', () => {
     ]);
   });
 
-  it('writes an enum as a value and a type of one name, with the analyzer’s values', () => {
+  it('writes an enum as the type of its member names, and its values apart (F-U4)', () => {
     expect(
       declarations(
         'enum Channel { email, sms = "text", fax = 3, urgent = -1, on = true }'
       )
     ).toEqual([
-      'export const Channel = { email: "email", sms: "text", fax: 3, urgent: -1, on: true } as const;',
-      'export type Channel = (typeof Channel)[keyof typeof Channel];',
+      'export type Channel = "email" | "sms" | "fax" | "urgent" | "on";',
+      'export const ChannelValues: Readonly<Record<Channel, string | number | boolean>> = { email: "email", sms: "text", fax: 3, urgent: -1, on: true };',
     ]);
   });
 
@@ -191,7 +191,10 @@ describe('TypeScript target: object types', () => {
       .join('\n');
 
     const probe = `${generated}
-const channel: Channel = Channel.sms;
+const channel: Channel = 'sms';
+const sent: string | number | boolean = ChannelValues[channel];
+// @ts-expect-error a member's value is not a Channel: the wire carries the name
+const asValue: Channel = 'text';
 const notice: Notice = { body: 'b', id: 1, 'x-y': true, meta: { lang: 'fr' } };
 const boxed: Box<number> = { value: 3 };
 const page: Page<'a'> = { head: 'a', rest: ['a'] };
@@ -203,10 +206,11 @@ const empty: Empty = {};
 const missing: Notice = { id: 1, 'x-y': true };
 // @ts-expect-error "voice" is not a Channel
 const wrong: Channel = 'voice';
-export { channel, boxed, page, notices, mixed, quote, empty, missing, wrong };
+export { channel, sent, asValue, boxed, page, notices, mixed, quote, empty, missing, wrong };
 `;
     expect(typeCheck(probe)).toEqual([]);
-  });
+    // A whole TypeScript program is compiled: seconds, not the default 5 s.
+  }, 60_000);
 });
 
 /** Diagnostics of one in-memory module under `strict`, no library lookups. */

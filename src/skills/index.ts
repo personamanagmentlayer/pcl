@@ -27,6 +27,7 @@ export {
   loadSkillFromFile,
   saveSkillToFile,
   type PCLSkill,
+  type SkillHooks,
   type SkillMetadata,
 } from './skill-loader';
 

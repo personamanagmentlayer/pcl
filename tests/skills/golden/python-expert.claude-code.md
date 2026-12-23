@@ -8,6 +8,12 @@ allowed-tools:
 model: claude-opus-5-5
 context: fork
 agent: reviewer
+hooks:
+  PreToolUse:
+    - matcher: Bash
+      hooks:
+        - type: command
+          command: ./scripts/check.sh
 user-invocable: false
 ---
 
@@ -43,4 +49,5 @@ license: MIT
 dependencies: code-review, testing
 conflicts: python2-expert
 metadata.team: core
+pcl.exact: {"instructions":{"read":"bcd463bc1089e946","keep":201,"lead":"","trail":""}}
 -->

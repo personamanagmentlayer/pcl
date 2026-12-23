@@ -233,6 +233,13 @@ describe('routes that require a valid token', () => {
         () => `/api/v1/artifacts/${scratchArtifactId}/versions/1.0.0/yank`,
       ],
     ],
+    // Abuse reports: no anonymous report, no anonymous read. The owner's
+    // token reaches the route and is refused there (403): the owner yanks.
+    [
+      'report file',
+      ['post', () => `/api/v1/artifacts/${scratchArtifactId}/reports`],
+    ],
+    ['report list', ['get', () => '/api/v1/reports']],
   ];
 
   it.each(guarded)(
@@ -848,6 +855,7 @@ describe('route inventory', () => {
       'GET /',
       'GET /',
       'GET /',
+      'GET /',
       'GET /:id',
       'GET /:name',
       'GET /:version',
@@ -876,6 +884,7 @@ describe('route inventory', () => {
       'POST /',
       'POST /',
       'POST /:id/download',
+      'POST /:id/reports',
       'POST /:id/star',
       'POST /:name/record',
       'POST /login',

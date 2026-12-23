@@ -40,7 +40,17 @@ import { markAuthentic } from '../authentic-blocks';
 import { currentCaller } from '../caller';
 import type { Message } from '../index';
 import type { SessionConversation } from './conversation';
-import { buildView, withinWindow, type ViewAction } from './view';
+import {
+  buildView,
+  withinWindow,
+  type ViewAction,
+  type ViewOverlay,
+} from './view';
+import {
+  handlesOf,
+  MEMORY_THREADS_SOURCE,
+  type OverlayHandles,
+} from './overlay';
 
 /** Who the shared-knowledge block is attributed to in a history. */
 export const SHARED_KNOWLEDGE_SOURCE = 'pcl:shared-knowledge';
@@ -120,10 +130,39 @@ export class PersonaSessionBinding {
     shortTerm: readonly Message[],
     window: number,
     roleOf: (message: Message) => 'user' | 'assistant',
-    countTokens: (text: string) => number
+    countTokens: (text: string) => number,
+    /**
+     * Entries the floor keeps (ADR-020 A1.6): never trimmed away. The
+     * calque's rules are never read here — this trim is permanent (C9).
+     */
+    floor: ReadonlySet<string> = new Set()
   ): { readonly kept: Message[]; readonly action: ViewAction | null } {
     if (shortTerm.length <= window)
       return { kept: [...shortTerm], action: null };
+    if (floor.size > 0 && shortTerm.some((m) => floor.has(m.id))) {
+      const pinned = shortTerm.filter((m) => floor.has(m.id));
+      const rest = shortTerm.filter((m) => !floor.has(m.id));
+      const free = Math.max(0, window - pinned.length);
+      const chosen = new Set(
+        (free === 0
+          ? []
+          : withinWindow(rest, free, this.settings.memory.prioritize, {
+              roleOf,
+              countTokens,
+            })
+        ).map((m) => m.id)
+      );
+      const kept = shortTerm.filter((m) => floor.has(m.id) || chosen.has(m.id));
+      return {
+        kept,
+        action: {
+          layer:
+            this.settings.memory.prioritize === null ? 'window' : 'prioritize',
+          dropped: shortTerm.length - kept.length,
+          added: 0,
+        },
+      };
+    }
     const kept = withinWindow(
       shortTerm,
       window,
@@ -148,7 +187,16 @@ export class PersonaSessionBinding {
     };
   }
 
-  /** The history a request carries, and every change the layers made. */
+  /** Whether the persona declares `memory { manage }` (ADR-020 A1). */
+  get manages(): boolean {
+    return this.settings.memory.manage.length > 0;
+  }
+
+  /**
+   * The history a request carries, and every change the layers made. Under
+   * `manage`, the calque and the floor apply, and the view carries the
+   * `<memory_threads>` block naming its threads by opaque handle (A1.4).
+   */
   async view(input: {
     readonly own: readonly Message[];
     readonly window: number;
@@ -156,20 +204,46 @@ export class PersonaSessionBinding {
     readonly countTokens: (text: string) => number;
     readonly providerWindow: number | null;
     readonly roleOf: (message: Message) => 'user' | 'assistant';
+    readonly overlay?: ViewOverlay;
   }): Promise<{
     readonly history: Message[];
     readonly actions: SessionViewAction[];
+    /** The view after `see` / `exclude`, which the handles name. */
+    readonly seen: readonly Message[];
+    readonly handles: OverlayHandles | null;
+    /** Shared entries retention removed from the store while reading. */
+    readonly expiredShared: number;
   }> {
+    const { overlay, ...rest } = input;
     const built = buildView({
       persona: this.persona,
       settings: this.settings.memory,
       session: this.services.conversation,
-      ...input,
+      ...rest,
+      ...(this.manages && overlay !== undefined && { overlay }),
     });
     const actions: SessionViewAction[] = [...built.actions];
     let history = built.history;
+    let handles: OverlayHandles | null = null;
+    if (this.manages) {
+      handles = handlesOf(
+        built.seen,
+        new Set(built.history.map((entry) => entry.id))
+      );
+      history = [
+        markAuthentic({
+          id: `memory-threads:${this.persona}`,
+          from: MEMORY_THREADS_SOURCE,
+          to: this.persona,
+          content: handles.block,
+          metadata: {},
+          timestamp: new Date(0),
+        }),
+        ...history,
+      ];
+    }
 
-    const shared = await this.received();
+    const { entries: shared, expired: expiredShared } = await this.received();
     if (shared.length > 0) {
       // Built here and marked: the only `<shared>` block a request carries
       // with its tags (ADR-066 C1); `buildRequest` pins it whole inside the
@@ -187,7 +261,7 @@ export class PersonaSessionBinding {
       ];
       actions.push({ layer: 'shared', dropped: 0, added: shared.length });
     }
-    return { history, actions };
+    return { history, actions, seen: built.seen, handles, expiredShared };
   }
 
   /**
@@ -265,10 +339,14 @@ export class PersonaSessionBinding {
     this.responses?.set(keys.key, { exact: keys.exact, value });
   }
 
-  /** Writes a judgement through to the long-term store, when declared. */
-  remember(slot: 'facts' | 'context', key: string, value: unknown): void {
+  /**
+   * Writes a judgement through to the long-term store, when declared. True
+   * when it reached the store; throws, having written nothing, for a value
+   * that is not JSON.
+   */
+  remember(slot: 'facts' | 'context', key: string, value: unknown): boolean {
     const store = this.services.longTerm;
-    if (store === null) return;
+    if (store === null) return false;
     const content = JSON.stringify(value);
     if (content === undefined) {
       throw new Error(
@@ -282,7 +360,7 @@ export class PersonaSessionBinding {
       );
     if (existing) {
       store.update(existing.id, this.persona, { content });
-      return;
+      return true;
     }
     store.store({
       personaId: this.persona,
@@ -292,11 +370,12 @@ export class PersonaSessionBinding {
       importance: 0.5,
       tags: [],
     });
+    return true;
   }
 
   /**
-   * The judgements kept from earlier processes, within retention. Expired
-   * entries are purged here, on disk too.
+   * The judgements kept from earlier processes, within retention: an expired
+   * entry is never read, purged or not.
    */
   restore(): {
     readonly facts: Map<string, unknown>;
@@ -306,7 +385,6 @@ export class PersonaSessionBinding {
     const context = new Map<string, unknown>();
     const store = this.services.longTerm;
     if (store === null) return { facts, context };
-    store.purgeExpired(this.persona);
     for (const entry of store.retrieve({
       personaId: this.persona,
       sortBy: 'timestamp',
@@ -316,6 +394,15 @@ export class PersonaSessionBinding {
       slot.set(String(entry.metadata.key), JSON.parse(entry.content));
     }
     return { facts, context };
+  }
+
+  /**
+   * Deletes, on disk too, the judgements retention says are gone, and
+   * returns how many went. Separate from {@link restore}: a build that is
+   * discarded reads and deletes nothing (ADR-083).
+   */
+  purgeExpired(): number {
+    return this.services.longTerm?.purgeExpired(this.persona) ?? 0;
   }
 
   /**
@@ -356,9 +443,12 @@ export class PersonaSessionBinding {
     return { sessionEntries, memoryFile, sharedEntries, cachedResponses };
   }
 
-  private async received(): Promise<readonly SharedKnowledge[]> {
+  private async received(): Promise<{
+    readonly entries: readonly SharedKnowledge[];
+    readonly expired: number;
+  }> {
     if (this.services.knowledge === null || this.settings.share === null)
-      return [];
-    return this.services.knowledge.receive(this.settings.share);
+      return { entries: [], expired: 0 };
+    return this.services.knowledge.receiveCounted(this.settings.share);
   }
 }

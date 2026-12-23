@@ -28,7 +28,10 @@ import { accessCompletions } from './access-assist';
 import { inheritedFnCompletions } from './capability-assist';
 import { enumHover, enumMemberCompletions } from './enum-assist';
 import { moduleMemberCompletions } from './scope-assist';
-import { skillSourceCompletions } from './skill-source-assist';
+import {
+  skillReferenceCompletions,
+  skillSourceCompletions,
+} from './skill-source-assist';
 import {
   paramCompletions,
   slotCompletions,
@@ -125,6 +128,12 @@ export class CompletionProvider {
         documentDirOf(uri)
       );
       if (fromSkills !== null) return fromSkills;
+      // `skills: [▮`: the names a reference may take, offline (ADR-081 D11).
+      const references = skillReferenceCompletions(
+        document.getText().slice(0, document.offsetAt(position)),
+        documentDirOf(uri)
+      );
+      if (references !== null) return references;
 
       // Inside a string literal or a line comment there is no PCL identifier
       // position: the text is prose or a constraint sentence, and every item

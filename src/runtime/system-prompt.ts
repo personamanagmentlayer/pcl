@@ -30,6 +30,8 @@ import {
 import { buildCapabilityPrompt, permits } from './capabilities';
 import type { EffectivePersona } from '../compose/persona-inheritance';
 import {
+  MEMORY_TOOL_NAMES,
+  offeredMemoryTools,
   offersShareTool,
   readSessionSettings,
   SHARE_KNOWLEDGE_TOOL,
@@ -38,6 +40,12 @@ import { outputFormatGuidance } from './persona-config';
 import { WorkflowConfigurationError } from './workflow/errors';
 import { languageName } from './cognitive';
 import { retrievalPromptLine } from '../compose/retrieval';
+import {
+  LOAD_SKILL_FILE_TOOL,
+  LOAD_SKILL_TOOL,
+  onDemandSkillPrompt,
+  SKILL_TOOL_NAMES,
+} from './skill-loading';
 import type { PersonaConfig } from './index';
 
 /** Everything the system prompt depends on. */
@@ -52,6 +60,7 @@ export interface SystemPromptInput {
     | 'language'
     | 'skills'
     | 'fragmentInstructions'
+    | 'onDemandSkills'
     | 'constraints'
     | 'manifestPolicy'
     | 'access'
@@ -92,13 +101,23 @@ const VERBOSITY_GUIDANCE: Readonly<Record<Verbosity, string>> = {
 export function promptTextLength(
   config: Pick<
     PersonaConfig,
-    'intent' | 'skills' | 'fragmentInstructions' | 'constraints'
+    | 'intent'
+    | 'skills'
+    | 'fragmentInstructions'
+    | 'onDemandSkills'
+    | 'constraints'
   >
 ): number {
   let size = config.intent?.length ?? 0;
   for (const skill of config.skills) size += skill.length;
   for (const fragment of config.fragmentInstructions) {
     size += fragment.text.length;
+  }
+  // Tier 1 of an on-demand skill is prompt text; tiers 2 and 3 are not, and
+  // are bounded by ON_DEMAND_SKILL_LIMITS when they are served (ADR-053 A3).
+  for (const skill of config.onDemandSkills) {
+    size += skill.name.length + skill.description.length;
+    for (const file of skill.files) size += file.path.length;
   }
   for (const constraint of config.constraints) size += constraint.text.length;
   return size;
@@ -107,7 +126,11 @@ export function promptTextLength(
 function assertPromptTextWithinBound(
   config: Pick<
     PersonaConfig,
-    'intent' | 'skills' | 'fragmentInstructions' | 'constraints'
+    | 'intent'
+    | 'skills'
+    | 'fragmentInstructions'
+    | 'onDemandSkills'
+    | 'constraints'
   >
 ): void {
   const size = promptTextLength(config);
@@ -121,29 +144,92 @@ function assertPromptTextWithinBound(
 /**
  * Every tool a persona declares, in the order it is offered: its effective
  * capabilities (own, inherited and from its interfaces, each once — ADR-040),
- * then `share_knowledge` when `share { publish }` offers it (ADR-020 D7).
+ * then `share_knowledge` when `share { publish }` offers it (ADR-020 D7),
+ * then `load_skill` when it composes an `on_demand` skill and
+ * `load_skill_file` when one of those lists a file (ADR-053 A3).
  *
  * The runtime registers its tools in this order and the prompt target names
- * them from it (ADR-045 D5). A declared capability named like the governed
+ * them from it (ADR-045 D5). A declared capability named like a governed
  * tool is refused by both, never deduplicated: one of the two would otherwise
  * stand in for the other in silence, and an AST that skipped analysis
- * (E_SEMANTIC_083) must not swap a host handler for the store's.
+ * (E_SEMANTIC_083) must not swap a host handler for the store's. The two skill
+ * tools' names are refused **whatever the persona composes** (R1 D7): a
+ * capability named `load_skill` on a persona with no on-demand skill today is
+ * one an inherited skill would silently shadow tomorrow.
+ *
+ * `config` is the **composed** configuration: its on-demand skills, and the
+ * tool policy they are held to — composing an `on_demand` skill never widens
+ * the policy (A3 D7, ADR-009 D5), so a policy that excludes a tool the skill
+ * needs refuses the persona here, at load and at every hot swap alike.
  */
 export function declaredToolNames(
   persona: string,
-  effective: EffectivePersona
+  effective: EffectivePersona,
+  config: Pick<PersonaConfig, 'onDemandSkills' | 'manifestPolicy'>
 ): string[] {
   const names = effective.capabilities.map((capability) => capability.tool);
-  const share = readSessionSettings(
-    effective.members.map((entry) => entry.member)
-  ).share;
-  if (!offersShareTool(share)) return names;
-  if (names.includes(SHARE_KNOWLEDGE_TOOL)) {
+  const reserved = names.find((name) => SKILL_TOOL_NAMES.includes(name));
+  if (reserved !== undefined) {
     throw new WorkflowConfigurationError(
-      `Persona "${persona}" declares a capability named "${SHARE_KNOWLEDGE_TOOL}", the governed tool share { publish } offers (ADR-020 D7): rename the capability`
+      `Persona "${persona}" declares a capability named "${reserved}", a name reserved for the governed tool that serves on-demand skills (ADR-053 A3 D7): rename the capability`
     );
   }
-  return [...names, SHARE_KNOWLEDGE_TOOL];
+  // The memory tools' names are reserved whatever the persona declares
+  // (ADR-020 A1.3): a capability named like one today is one a `manage`
+  // added tomorrow would silently shadow.
+  const memoryReserved = names.find((name) => MEMORY_TOOL_NAMES.includes(name));
+  if (memoryReserved !== undefined) {
+    throw new WorkflowConfigurationError(
+      `Persona "${persona}" declares a capability named "${memoryReserved}", a name reserved for the governed memory tools (ADR-020 A1.3): rename the capability`
+    );
+  }
+  const settings = readSessionSettings(
+    effective.members.map((entry) => entry.member)
+  );
+  const share = settings.share;
+  const tools = [...names];
+  if (offersShareTool(share)) {
+    if (names.includes(SHARE_KNOWLEDGE_TOOL)) {
+      throw new WorkflowConfigurationError(
+        `Persona "${persona}" declares a capability named "${SHARE_KNOWLEDGE_TOOL}", the governed tool share { publish } offers (ADR-020 D7): rename the capability`
+      );
+    }
+    tools.push(SHARE_KNOWLEDGE_TOOL);
+  }
+  // `memory { manage }` offers its tools, held to the policy like any other
+  // (ADR-020 A1.3): a right whose tool the policy excludes is refused, never
+  // silently left out — declaring a right never widens the policy (the
+  // convention of ADR-053 A3 R1 D7).
+  const memoryTools = offeredMemoryTools(settings.memory);
+  if (memoryTools.length > 0) {
+    const policy = config.manifestPolicy?.toolPolicy ?? null;
+    const excluded = memoryTools.filter((tool) => !permits(policy, tool));
+    if (excluded.length > 0) {
+      throw new WorkflowConfigurationError(
+        `Persona "${persona}" declares memory { manage: … } and its tool policy excludes ${excluded.join(', ')} (ADR-020 A1.3, E_SEMANTIC_082): allow it in the policy, or remove the right from manage`
+      );
+    }
+    tools.push(...memoryTools);
+  }
+  const onDemand = config.onDemandSkills;
+  if (onDemand.length === 0) return tools;
+  const policy = config.manifestPolicy?.toolPolicy ?? null;
+  const needed = onDemand.some((skill) => skill.files.length > 0)
+    ? [LOAD_SKILL_TOOL, LOAD_SKILL_FILE_TOOL]
+    : [LOAD_SKILL_TOOL];
+  for (const tool of needed) {
+    if (!permits(policy, tool)) {
+      const skill =
+        tool === LOAD_SKILL_TOOL
+          ? onDemand[0]!
+          : onDemand.find((entry) => entry.files.length > 0)!;
+      throw new WorkflowConfigurationError(
+        `Persona "${persona}" composes on-demand skill "${skill.name}", served by "${tool}", which its tool policy excludes (ADR-053 A3 D7): ` +
+          `composing a skill never widens a persona's policy. Allow "${tool}" in the policy, or compose the skill without on_demand`
+      );
+    }
+  }
+  return [...tools, ...needed];
 }
 
 /**
@@ -206,6 +292,11 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
   for (const fragment of config.fragmentInstructions) {
     parts.push(`From the ${fragment.from} skill: ${fragment.text}`);
   }
+
+  // Tier 1 of each on-demand skill (ADR-053 A3 D2): attributed, with the
+  // files it lists; tiers 2 and 3 arrive only when the model asks for them.
+  const onDemand = onDemandSkillPrompt(config.onDemandSkills, offered);
+  if (onDemand !== '') parts.push(onDemand);
 
   // Constraints, split by what actually happens if they are broken. A
   // sentence no verifier decides is guidance; telling the model otherwise

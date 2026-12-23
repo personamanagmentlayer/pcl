@@ -1,8 +1,11 @@
 # PCL Skill Authoring Guide
 
-**Version**: 1.0
-**Last Updated**: 2026-01-22
+**Last Updated**: 2026-12-20
 **Audience**: Skill Developers
+
+How to write a `SKILL.md` that a persona composes well. How a persona then gets
+it — `skills: [my-skill]`, `skill X from "…"`, the lookup order and the pins —
+is the [Skills Integration Guide](SKILLS_INTEGRATION_GUIDE.md).
 
 ---
 
@@ -21,7 +24,10 @@
 
 ## Introduction
 
-Skills are reusable instruction blocks that teach Claude specific capabilities. Well-written skills can dramatically improve AI performance on specialized tasks.
+A skill is a reusable block of instructions a model reads in its system prompt. A
+persona that composes it gets the skill's Markdown body, attributed, and its
+`allowed-tools` held to the persona's tool policy — so the body is what the
+model actually reads, and the tools list is a promise the policy checks.
 
 ### What Makes a Great Skill?
 
@@ -101,6 +107,23 @@ What to avoid when using this skill.
 
 Additional references and documentation.
 ```
+
+### What PCL reads from it
+
+| Field                                                    | When a persona composes the skill                                                          |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Markdown body                                            | the text in the system prompt, attributed to the skill                                     |
+| `allowed-tools`                                          | checked against the persona's tool policy — never added to it                              |
+| `name`                                                   | must equal the skill's folder name (`.claude/skills/<name>/SKILL.md`)                      |
+| `description`                                            | required; the editor's hover, and the tier the model sees for an `on_demand` skill         |
+| `version`, `category`, `complexity`, `author`, `license` | not in the prompt; read by `pcl skill publish` as registry metadata                        |
+| `dependencies`, `conflicts`, `model`, `context`, `agent` | carried, reported as not applied (`E_SEMANTIC_168`): listing a dependency composes nothing |
+| `hooks`                                                  | the skill is refused (`E_SEMANTIC_167`): PCL never runs a hook                             |
+
+A skill with no frontmatter, no `name` or `description`, an empty body, or more
+than 256 KiB is refused. Files beside the SKILL.md (`references/`, `scripts/`)
+are not composed; a skill declared `on_demand` lists them for the model to load
+one at a time, and PCL runs none of them.
 
 ---
 
@@ -304,9 +327,11 @@ Choose the most specific category:
 
 ### Why Token Count Matters
 
-- Skills are included in every AI conversation
+- A composed skill is in the persona's system prompt on every request (unless
+  it is declared `on_demand`)
 - Lower token count = faster responses, lower cost
-- Target: **< 2000 tokens** (warning at 2000, error at 4000)
+- Target: **< 2000 tokens** — `pcl skill lint` warns above 2000 and reports an
+  error above 4000
 
 ### Optimization Techniques
 
@@ -672,10 +697,10 @@ pcl skill optimize my-skill.md
 
 ## Resources
 
-- **CLI Reference**: [SKILLS-TOOLING-SUMMARY.md] _(internal, not published)_
-- **Composition Patterns**: [SKILL-COMPOSITION-PATTERNS.md](./SKILL-COMPOSITION-PATTERNS.md)
-- **Example Library**: stdlib/ _(not written)_
-- **LSP Integration**: [PHASE-2.2C-DAY13-14-COMPLETE.md] _(internal, not published)_
+- **Composing a skill into a persona**: [Skills Integration Guide](./SKILLS_INTEGRATION_GUIDE.md)
+- **CLI reference**: [Skills CLI](./CLI-USAGE.md) and its [quick reference](../quickref/SKILLS-CLI-QUICK-REF.md)
+- **Publishing**: [Publishing a skill](./SKILL-PUBLISHING.md)
+- **Examples**: the 203 skills of the standard library, under `stdlib/<category>/<name>/SKILL.md`
 
 ---
 
@@ -684,21 +709,24 @@ pcl skill optimize my-skill.md
 ### Create Your First Skill
 
 ```bash
-# 1. Use the wizard
-pcl skill wizard
+# 1. Write it from a template, where a persona of this project can name it
+pcl skill create my-skill --description "Reviews a diff line by line" -o .claude/skills/my-skill/SKILL.md
 
-# 2. Edit the generated file
-vim .claude/skills/my-skill.md
+# 2. Edit it
+vim .claude/skills/my-skill/SKILL.md
 
-# 3. Validate
-pcl skill validate .claude/skills/my-skill.md
+# 3. Validate and test
+pcl skill validate .claude/skills/my-skill/SKILL.md
+pcl skill test .claude/skills/my-skill/SKILL.md
 
-# 4. Test
-pcl skill test .claude/skills/my-skill.md
-
-# 5. Publish
-pcl skill publish .claude/skills/my-skill.md
+# 4. Publish, as @acme/tools/my-skill
+pcl skill publish .claude/skills/my-skill/SKILL.md --package @acme/tools
 ```
+
+A persona of the project then composes it with `skills: [my-skill]`. Without
+`-o`, `pcl skill create` (and `pcl skill wizard`) write a flat
+`.claude/skills/my-skill.md`, which the loader does not look up by name: a
+name resolves only to `.claude/skills/<name>/SKILL.md`.
 
 ---
 

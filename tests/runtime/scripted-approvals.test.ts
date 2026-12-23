@@ -11,12 +11,12 @@
  */
 
 import { createAuditLog, parseEntry } from '../../src/audit';
-import { parse } from '../../src/parser';
 import { createRuntime, type RuntimeEvent } from '../../src/runtime';
 import type { Approver } from '../../src/runtime/approval';
 import { scriptedFixtureApprover } from '../../src/runtime/scripted-approver';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { MemorySink } from '../audit/helpers';
+import { parseAnalysed } from '../helpers/analysed';
 
 const WORKFLOW = `persona Writer { intent: "Write the release notes" }
 workflow Ship {
@@ -25,8 +25,8 @@ workflow Ship {
 `;
 
 function program() {
-  const parsed = parse(WORKFLOW);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(WORKFLOW);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   return parsed.value.program;
 }

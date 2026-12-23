@@ -5,7 +5,9 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  *
  * The runtime delimits data a third party wrote — `<capability_result>`,
- * `<shared>`, `<retrieved>` — and tells the model that what is inside is data.
+ * `<shared>`, `<retrieved>`, `<skill_file>` — and tells the model that what is
+ * inside is data; and an on-demand skill's instructions in `<skill>`, ranked
+ * below the system prompt (ADR-053 A3 R1).
  * A user, a team member whose output feeds the next one, or an earlier answer
  * in the history can write the same tags, and a forged block would read as
  * the runtime's own.
@@ -33,6 +35,12 @@ export const RESERVED_TAGS = [
   'capability_result',
   'shared',
   'retrieved',
+  // A skill's instructions and its reference files, served on request by
+  // `load_skill` and `load_skill_file` (ADR-053 A3, R1 D3).
+  'skill',
+  'skill_file',
+  // The threads of a managing persona's view, named by handle (ADR-020 A1.4).
+  'memory_threads',
 ] as const;
 
 const AUTHENTIC = new WeakSet<Message>();

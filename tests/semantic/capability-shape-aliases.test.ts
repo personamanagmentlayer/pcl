@@ -20,9 +20,7 @@ import type * as AST from '../../src/ast';
 import { generateJSON, generateYAML } from '../../src/codegen';
 import { shapeDifference } from '../../src/compose/capability-identity';
 import { programAsLoaded } from '../../src/compose/loaded-program';
-import { parseSource } from '../../src/loader';
 import { loadProgramFile } from '../../src/loader/program-loader';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { toolFor } from '../../src/runtime/capabilities';
 import { analyze } from '../../src/semantic';
@@ -30,6 +28,12 @@ import type {
   CapabilityImplementationResolver,
   PCLError,
 } from '../../src/types';
+import {
+  parseAnalysed,
+  parseSourceAnalysed,
+  itByHost,
+  hostVouched,
+} from '../helpers/analysed';
 
 const IMPLEMENTED: CapabilityImplementationResolver = {
   resolve: (name) => [`/p/capabilities/${name}.ts`],
@@ -60,8 +64,8 @@ function pair(type: string, output = 'Bool'): string {
 }
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -107,7 +111,8 @@ function expectSameCapability(prog: AST.Program): void {
 describe('an alias in a capability block resolves exactly as in a fn signature', () => {
   it.each([
     ['a literal-union type', 'Mode', ['fast', 'deep']],
-    ['an enum, as the union of its member literals', 'Sev', ['low', 'high']],
+    // An enum is offered as its member names, the data a run carries (F-U4).
+    ['an enum, as the union of its member names', 'Sev', ['Low', 'High']],
     ['an alias of an alias', 'Nested', ['fast', 'deep']],
     ['an alias of an alias of an alias', 'Twice', ['fast', 'deep']],
   ])('%s: accepted, one tool schema', (_label, type, values) => {
@@ -213,15 +218,18 @@ describe('an alias that does not resolve to a field type is refused once, in bot
     }
   });
 
-  it('the runtime refuses the block at load, as it refuses the fn', () => {
-    const runtime = createRuntime();
-    const source =
-      TYPES +
-      'capability tagAlt {\n  input { l: Bad }\n  output { ok: Bool }\n}\n';
-    expect(() => runtime.load(program(source))).toThrow(
-      /capability declarations whose shapes cannot be built: "tagAlt" \(alias-outside-vocabulary\)/
-    );
-  });
+  itByHost(
+    'the runtime refuses the block at load, as it refuses the fn',
+    () => {
+      const runtime = createRuntime();
+      const source =
+        TYPES +
+        'capability tagAlt {\n  input { l: Bad }\n  output { ok: Bool }\n}\n';
+      expect(() => runtime.load(program(source), hostVouched())).toThrow(
+        /capability declarations whose shapes cannot be built: "tagAlt" \(alias-outside-vocabulary\)/
+      );
+    }
+  );
 });
 
 describe('a name nothing declares is an unknown type, not an uncarried one', () => {
@@ -256,7 +264,13 @@ describe('a name nothing declares is an unknown type, not an uncarried one', () 
       'E_TYPE_002',
     ],
     ['a declared persona name', 'Critic', 'E_SEMANTIC_043'],
-    ['a reserved word', 'Map<String, Int>', 'E_TYPE_002'],
+    // A built-in form is known: carried (ADR-072 T3), or refused by its own
+    // rule — never "unknown".
+    [
+      'a built-in form breaking its own rule',
+      'Map<Int, String>',
+      'E_SEMANTIC_210',
+    ],
   ])('%s: the same code in both spellings', (_label, type, code) => {
     const source = pair(type) + 'persona Critic { intent: "c" }\n';
     expect(check(source).map((error) => error.code)).toEqual([code, code]);
@@ -331,7 +345,7 @@ describe('the documented examples say what the code does', () => {
       capability(programAsLoaded(program(source)), 'Triage')
     );
     expect(tool.parameters.properties).toEqual({
-      severity: { type: 'string', enum: ['low', 'high'] },
+      severity: { type: 'string', enum: ['Low', 'High'] },
       depth: { type: 'string', enum: ['fast', 'deep'] },
     });
   });
@@ -363,7 +377,7 @@ describe('a capability block written with an alias is a document fixed point', (
       format === 'json' ? generateJSON(prog) : generateYAML(prog);
 
     const first = write(program(source));
-    const read = parseSource(first, { format });
+    const read = parseSourceAnalysed(first, { format });
     if (!read.ok) throw new Error(`${format} did not re-read`);
     expect(read.value.errors.map((error) => error.message)).toEqual([]);
     expect(write(read.value.program)).toBe(first);

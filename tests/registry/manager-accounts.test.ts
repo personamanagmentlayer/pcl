@@ -208,6 +208,22 @@ describe('RegistryManager account administration (ADR-065)', () => {
     expect(!again.ok && again.error.code).toBe('NOT_FOUND');
   });
 
+  it('removes the stars an already-erased id left, when swept', async () => {
+    const draft = await owned('Starred', { published: true });
+    // Stars of ids with no account any more: what an erasure left before the
+    // backends removed stars with the account.
+    await backend.setStar(draft.id, 'user_old', true);
+    await backend.setStar(draft.id, 'user_cid', true);
+    const swept = await admin.deleteAccount('user_old');
+    expect(!swept.ok && swept.error.code).toBe('NOT_FOUND');
+    const after = await backend.read(draft.id);
+    expect(after.ok && after.value?.stats.stars).toBe(1);
+    const deleted = await admin.deleteAccount('user_cid');
+    expect(deleted.ok).toBe(true);
+    const none = await backend.read(draft.id);
+    expect(none.ok && none.value?.stats.stars).toBe(0);
+  });
+
   it('deletes the sessions of the deleted account', async () => {
     const digest = `sha256:${'a'.repeat(64)}`;
     await backend.saveSession(

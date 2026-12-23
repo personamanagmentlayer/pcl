@@ -109,6 +109,8 @@ kept as written — no escape is processed here"""
 
 Any other escape is an error (`E_PARSE_004`), never kept as its bare character.
 
+There is no raw string: `r"C:\path"` is `E_PARSE_004`. Write `"C:\\path"`, or keep a backslash-heavy text in a file that `const X from "./x.md"` reads verbatim (ADR-076 D4).
+
 #### Numeric Literals
 
 ```ebnf
@@ -233,6 +235,7 @@ PersonaMember ::=
   | 'on_violation' ':' Identifier
   | 'on_stream' ':' Identifier
   | 'capabilities' ':' '[' Identifier (',' Identifier)* ']'
+  | MetaBlock                 (* meta { author: "…"  created: "…" } — provenance, ADR-085 *)
   | FunctionDeclaration       (* fn name(…) -> { … }: declares a capability and grants it *)
 
 ProvidersBlock ::= 'providers' '{' ProviderSource+ ProviderKey* '}'
@@ -276,6 +279,7 @@ read it back. A property a plain document value cannot carry — one an interfac
 declares, an enum member, a typed value — travels under `properties:` as its PCL
 source (`properties: { score: "Int = 3" }`).
 
+Who wrote a persona and when has a home: [`meta { }`](#metadata-meta).
 Free-form data has a home: the ARAL `metadata: { … }` section, which every
 document export carries; a label goes in `tags { }`; a field every implementer
 must state belongs in an `interface`. `memory`, `share` and `cache` written as
@@ -304,7 +308,12 @@ by `pcl check` as by loading: composition never widens a capability.
 `extends` **inherits** one parent's values: a scalar the child does not declare
 comes from the parent, `skills`, `tags` and `constraints` are unioned with the
 parent's attributed, `requires(...)` is inherited, and an ARAL boundary is
-inherited **narrowing only** (`E_SEMANTIC_034`). A persona has a single parent —
+inherited **narrowing only** (`E_SEMANTIC_034`). An inherited `requires(...)`
+names what it names where the ancestor wrote it: `requires(Careful)` in
+`module M { export persona Base … }` composes `M::Careful` into every persona
+that extends `M::Base`, and `pcl check`, the runtime and every target resolve
+it there alike. Two skills written alike stay two compositions; one skill
+composed twice is refused (`E_SEMANTIC_227`). A persona has a single parent —
 a second is refused by the grammar, a cycle by the analyzer
 (`E_SEMANTIC_032`) — and an undeclared parent is refused (`E_SEMANTIC_031`).
 
@@ -418,13 +427,17 @@ persona Reviewer implements Regional {
 }
 ```
 
-**Inline block forms.** `skills`, `constraints` and `tags` accept a list after a
-colon, producing exactly the block the runtime applies:
+**Inline block forms.** `constraints` and `tags` accept a list after a
+colon, producing exactly the block the runtime applies. `skills: [ … ]` is not
+the brace form written inline: it lists skill **references** the loader
+resolves, while `skills { … }` describes ([Skill Block](#skill-block),
+ADR-081):
 
 ```pcl
-skills: ["Threat modeling", "Code review"]   // same as skills { … }
 tags: ["security", "review"]
 constraints: ["Always assume breach"]
+skills: [threat-modeling-expert]          // a reference: composes that skill
+skills { "Threat modeling" }              // a description: reaches the prompt as words
 ```
 
 **Full example:**
@@ -506,26 +519,186 @@ exactly what a governed persona must never emit) and is not worth overselling.
 
 ### Skill Block
 
+Two constructions with two roles (ADR-081 D2): **braces describe, brackets
+reference.** Both produce a skills block; only the kind of item differs.
+
 ```ebnf
-SkillBlock ::= 'skills' '{' ((StringLiteral | Identifier) ','?)* '}'
-             | 'skills' ':' '[' (StringLiteral ','?)* ']'
+SkillBlock     ::= 'skills' '{' ((StringLiteral | Identifier) ','?)* '}'
+                 | 'skills' ':' '[' (SkillReference (',' SkillReference)* ','?)? ']'
+SkillReference ::= StringLiteral | SkillName
+SkillName      ::= (Identifier | Keyword | Integer | Boolean | Null | '-')+   (* contiguous tokens *)
 ```
 
-`skills { review }` and `skills { "review" }` name the same skill. An item is
-an expertise label, written into the prompt as is: a text spelled like a skill
-reference — `"@claude-code/code-review"` — is refused
-([E_SEMANTIC_128](ERROR-CODES.md#e_semantic_128-skill-reference-refused)),
-because nothing would resolve it. A SKILL.md is composed with
-[`skill … from`](#skills-from-a-skillmd).
+#### `skills { … }` — descriptions
+
+`skills { review }` and `skills { "review" }` name the same expertise. An item
+is a description, written into the prompt as is ("Your expertise includes:
+…"): a text spelled like a skill reference — `"@claude-code/code-review"` — is
+refused ([E_SEMANTIC_128](ERROR-CODES.md#e_semantic_128-skill-reference-refused)),
+because nothing would resolve it. A bare item in braces is **never** resolved,
+even when `.claude/skills/review/` exists. A description that is exactly the
+name of a skill the project resolves is said
+([E_SEMANTIC_229](ERROR-CODES.md#e_semantic_229-description-names-an-installed-skill),
+a warning): to compose it, use the reference list.
+
+**An item spelled like a path composes the skill it names** (ADR-053 A2):
+`"stdlib/languages/python-expert"`, `"./skills/review/SKILL.md"`. It is read
+by the same loader, with the same forms and checks, as
+[`skill … from`](#skills-from-a-skillmd), and composed exactly as
+`skill <path> from "<path>"` plus `requires(<path>)` would be: its text in the
+system prompt, attributed by its path (`From the stdlib/languages/python-expert
+skill: …`), its `allowed-tools` held to the persona's tool policy, inherited by
+a child. The item is no longer a label: its words do not reach the prompt.
+
+A path the loader **cannot read** in braces does not stop the build: the item
+stays a label, and a warning says why
+([E_SEMANTIC_201](ERROR-CODES.md#e_semantic_201-skill-path-unresolved)). This
+is the one deliberate exception to "an unresolved reference is refused", and it
+holds in braces only.
+
+An item is a path when it has no space and starts with `./`, `../`, `stdlib/`
+or `/`, ends in `.md`, holds a `\`, a drive (`C:`) or a scheme (`https://`), or
+is lowercase words joined by `/` (`languages/python-expert`). `"CI/CD"`,
+`"TypeScript/JavaScript"` and `"A/B testing"` stay labels, and so does every
+unquoted item (`review`).
+
+#### `skills: [ … ]` — references
+
+Every item is a reference the loader resolves and composes (ADR-081 D1):
+
+| Item                                               | Resolved as                                     |
+| -------------------------------------------------- | ----------------------------------------------- |
+| `python-basics` (bare) or `"python-basics"`        | a skill name — see the order below              |
+| `"stdlib/<category>/<name>"`                       | that standard library skill                     |
+| `"./skills/review/SKILL.md"`                       | a SKILL.md relative to the declaring file       |
+| `"@org/package/name"`, `"@org/package/name@1.2.0"` | a remote skill, under `pcl.json` `skillSources` |
+
+A bare name is the source text of **contiguous** tokens (`5g-expert`,
+`foo-in`, `null-safety` are names) and must be lowercase letters and digits
+joined by single hyphens, at most 64 characters. `PythonBasics`,
+`python_basics`, `python - basics` and `a--b` are refused
+([E_SEMANTIC_128](ERROR-CODES.md#e_semantic_128-skill-reference-refused)) with
+the correction each calls for. A quoted string that is none of the forms above
+is a description, and is refused in the brackets
+([E_SEMANTIC_222](ERROR-CODES.md#e_semantic_222-description-in-a-skill-reference-list)):
+write it `skills { "…" }` — the editor offers that move as a quick fix.
+
+**What a reference means.** Exactly what an author would write by hand: the
+loader desugars it into `skill <provenance> from "<reference>"` plus
+`requires(<provenance>)`, where the provenance is what was read —
+`.claude/skills/python-basics/SKILL.md`, `stdlib/languages/go-expert`,
+`@acme/skills/python-basics@1.2.0`. No identifier is spelled so, so it never
+collides with a declared skill. Everything `requires` is held to applies: the
+tool policy (a refusal says "remove `python-basics` from `skills: [ … ]`"), the
+prompt size bound, inheritance (a child inherits the composition). The SKILL.md
+text reaches the system prompt attributed to its provenance; the reference
+itself never appears in "Your expertise includes". A reference nothing
+resolves is an **error**, never a warning — `E_SEMANTIC_165` (with what was
+searched), `166` or `167` — and a reference that reaches the runtime or a
+target without being resolved is refused there too.
+
+**Resolving a name** (ADR-081 D5), in order:
+
+1. the project: `<root>/.claude/skills/<name>/SKILL.md`. When a
+   `.pcl-install.json` sits beside it (what `pcl skill install` writes), the
+   SHA-256 of the canonical text — BOM removed, CRLF turned into LF — must equal
+   its `sha256`
+   ([E_SEMANTIC_225](ERROR-CODES.md#e_semantic_225-skill-pin-mismatch));
+2. the standard library: `stdlib/<category>/<name>`, in one category only
+   ([E_SEMANTIC_223](ERROR-CODES.md#e_semantic_223-skill-name-ambiguous) when
+   two have it). When the project has the name too, the project wins, said
+   ([E_SEMANTIC_224](ERROR-CODES.md#e_semantic_224-project-skill-shadows-the-standard-library))
+   unless its install pin records that very stdlib text;
+3. a remote skill, **only when `pcl.json` configures a registry**, read from
+   the cache `pcl-lock.json` pins (see below). A name found locally **and**
+   pinned is ambiguous (`E_SEMANTIC_223`).
+
+Without a registry in `pcl.json` there is no third step: no network, no lock
+read, and a name found nowhere is refused with "no remote registry is
+configured in pcl.json". `skill X from "name"` follows the same order.
+
+**Remote skills** (ADR-081 D6–D8) are opted into in `pcl.json`:
+
+```json
+{
+  "skillSources": {
+    "registry": {
+      "backend": "acme",
+      "scope": "@acme/skills",
+      "orgs": ["@acme", "@partner"],
+      "signers": { "@acme": ["acme-release=keys/acme-release.ed25519.pub"] }
+    }
+  }
+}
+```
+
+- `backend` names a backend of your **global** configuration
+  (`~/.pcl/config.json`); a project's `.pcl/config.json` defining the same name
+  is refused
+  ([E_SEMANTIC_228](ERROR-CODES.md#e_semantic_228-skill-sources-configuration-invalid)).
+- `scope` is the one `@org/package` a bare name lives under: `python-basics`
+  is exactly `@acme/skills/python-basics` — never a search.
+- `orgs` is the closed list of organisations an explicit `"@org/…"`
+  reference may name (the scope's is implied). A `.pcl` file cannot widen it;
+  removing an organisation revokes what it pinned at the next load
+  ([E_SEMANTIC_226](ERROR-CODES.md#e_semantic_226-remote-skill-refused)).
+- `signers` (optional) is the signature policy: for each organisation it
+  lists, the public keys a skill from it must be signed with, written
+  `<signer label>=<key file>` — the spelling `--trusted-signer` takes, the
+  keys `pcl keygen` writes, a path relative to the project. For such an
+  organisation a skill without a signature is refused, and its signature must
+  name the very version fetched (`@org/package/name@version`) with the
+  SHA-256 of its text and verify against **that organisation's** keys
+  ([E_SEMANTIC_230](ERROR-CODES.md#e_semantic_230-remote-skill-signature-refused)).
+  The signature is kept beside the cache, `.pcl/skills/<sha256>.sig`, and
+  verified again **at every load** — the lock's `signer` is a record of that
+  verification, compared, never believed. An organisation `signers` does not
+  list keeps trust on first use.
+
+The compiler, the LSP, hot reload and `compile()` never touch the network. A
+**typed command** (`pcl check`, `gen`, `build`, `run`, `serve`, `repl`/`cmd`,
+`sign`, `eval`, `install`) fetches, once, before it loads the program — and
+before a watch or a server starts: a reference a reload introduces that is not
+pinned yet is refused ("not pinned"). On first use (trust on first use, no
+publisher signature required) the registry's checks apply — exact slug, a
+claimed organisation, published, not yanked, an exact version, the `name`
+declared — then the text passes the loader's own checks, is written to
+`.pcl/skills/<sha256>.md` and pinned in `pcl-lock.json` (`source`, `version`,
+`sha256`, `signer`, and `url`: where it was fetched, without credentials,
+provenance only). Every fetch says `fetched @acme/skills/x@1.2.0 (sha256 …) —
+pinned in pcl-lock.json` on stderr; the command prefixes a first trust with
+`TRUST`, set apart from a pin fetched again and matching. A fetch that runs
+out of time writes, pins and says nothing, even when the registry answers
+later. For an organisation without a signature policy, a signature the
+artefact carries is informational — one present that does not cover the text
+of that version is still refused. `--offline` fetches nothing; `--locked`
+(CI) refuses any new or changed pin and a missing lock. Commit
+`pcl-lock.json`.
+
+**One skill, once per persona.** The same skill — the same file and SHA-256 —
+composed twice into one persona is refused
+([E_SEMANTIC_227](ERROR-CODES.md#e_semantic_227-skill-composed-twice)):
+`requires(A, A)`, a reference and a `requires` of the same SKILL.md, a
+repeated reference, a child recomposing what its parent composes.
+
+**In a document** (JSON, YAML), one `skills` list carries both roles: a string
+is a description, an object with the single key `skill` is a reference —
+`"skills": ["Python expertise", { "skill": "python-basics" }]`.
 
 **Example:**
 
 ```pcl
-skills {
-  "Threat modeling"
-  "Vulnerability assessment"
-  "Code review"
-  "Security best practices"
+persona SecurityReviewer {
+  intent: "Review changes for security defects"
+  skills {
+    "Threat modeling"
+    "Code review"
+  }
+  skills: [
+    // composed from the project, the standard library or a pinned registry
+    security-expert,
+    "stdlib/security/threat-modeling-expert",
+  ]
 }
 ```
 
@@ -550,22 +723,75 @@ SkillMember ::=
   | ConstraintBlock
   | PersonaVerify
   | 'description'  ':' StringLiteral
+  | 'frontmatter'  ':' FrontmatterMapping
+
+FrontmatterMapping ::= '{' (FrontmatterKey ':' PlainValue ','?)* '}'
+PlainValue ::= StringLiteral | NumberLiteral | '-' NumberLiteral
+             | 'true' | 'false' | 'null'
+             | '[' (PlainValue ','?)* ']' | '{' ((Identifier | StringLiteral) ':' PlainValue ','?)* '}'
 ```
 
 `constraints { }` and `verify { }` are the persona's own blocks, parsed by the
 same code: what a skill shares can be **checked**, not only described.
 
-**A skill is these members and one property, `description`, and nothing
-else.** `description` is the text `pcl skill export` and every document target
-carry. Any other property — `name`, `version`, `author`, `license`, `input:`,
-`output:`, `metadata: { … }`, `files: [ … ]` — is refused
-([E_SEMANTIC_140](ERROR-CODES.md#e_semantic_140-unknown-skill-property)): it
-compiled in silence, the JSON and YAML targets wrote it, and the skill document
-reader refused it on the way back. A skill's name is its identifier; a version,
-an author and a license are SKILL.md frontmatter, with no `.pcl` spelling. Every
-member but `constraints { }` is written once
+**A skill is these members and two properties, `description` and
+`frontmatter`, and nothing else.** `description` is the text `pcl skill export`
+and every document target carry. Any other property — `name`, `version`,
+`author`, `license`, `input:`, `output:`, `metadata: { … }`, `files: [ … ]`
+— is refused ([E_SEMANTIC_140](ERROR-CODES.md#e_semantic_140-unknown-skill-property)):
+it compiled in silence, the JSON and YAML targets wrote it, and the skill
+document reader refused it on the way back. A SKILL.md field goes in
+`frontmatter: { … }`. Every member but `constraints { }` is written once
 ([E_SEMANTIC_104](ERROR-CODES.md#e_semantic_104-duplicate-declaration)): two
 `instructions:` reached the compiled prompt twice and the executed one once.
+
+#### Skill frontmatter
+
+`frontmatter: { … }` holds the SKILL.md fields no member holds, so a skill
+converts between a SKILL.md and a `.pcl` without loss
+(`pcl skill export`, `pcl skill convert`). It is **carried, never applied**:
+nothing in it reaches a prompt, a runtime setting or a tool, and a hook in it
+is a command PCL never runs. `model`, `context`, `agent` and `conflicts` are
+reported as not applied ([E_SEMANTIC_168](ERROR-CODES.md#e_semantic_168-skill-source-not-applied)),
+as for a SKILL.md read with `from`; a skill whose frontmatter declares
+`hooks` may be declared and exported, but `requires(...)` refuses to compose
+it ([E_SEMANTIC_167](ERROR-CODES.md#e_semantic_167-skill-source-invalid)) —
+composing it would drop a guard — and so does `Runtime.load`.
+
+```pcl
+skill python_expert {
+  description: "Python review"
+  instructions: "Review for correctness, then style."
+  frontmatter: {
+    version: "1.2.0"
+    license: "MIT"
+    "user-invocable": false
+    model: "claude-opus-5-5"
+    hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "./check.sh" }] }] }
+    metadata: { team: "core" }
+  }
+}
+```
+
+| Key                                                               | Value                                                                                                                                                            |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                                                            | text: the exact SKILL.md name, when the identifier cannot say it (an underscore, a space, a keyword)                                                             |
+| `version`, `compatibility`, `author`, `license`, `model`, `agent` | text                                                                                                                                                             |
+| `complexity`                                                      | `"beginner"`, `"intermediate"`, `"advanced"` or `"expert"`                                                                                                       |
+| `conflicts`                                                       | a list of skill names                                                                                                                                            |
+| `"user-invocable"`                                                | `true` or `false` (quoted key: it holds a hyphen)                                                                                                                |
+| `context`                                                         | `"fork"`                                                                                                                                                         |
+| `hooks`                                                           | a mapping, as Claude Code's `hooks:`                                                                                                                             |
+| `metadata`                                                        | a mapping of text to text, no key that is a field of its own (`version`, …)                                                                                      |
+| `extra`                                                           | a mapping of the top-level SKILL.md keys PCL has no name for (Claude Code's `argument-hint`, `disable-model-invocation`, a vendor's own), as the YAML holds them |
+
+The value is plain data: a literal, a list, a mapping. A name, a template or
+an expression is refused ([E_SEMANTIC_007](ERROR-CODES.md#e_semantic_007-type-mismatch-semantic)),
+as is a value of the wrong shape (`version: 3`, `"user-invocable": "false"`,
+`complexity: "hard"`); an unknown key is
+[E_SEMANTIC_140](ERROR-CODES.md#e_semantic_140-unknown-skill-property). The
+JSON and YAML targets write it as a `frontmatter` mapping and read it back
+under the same rules (`E_PARSE_011`, `E_PARSE_012`).
 
 What each member reaches:
 
@@ -578,6 +804,7 @@ What each member reaches:
 | `verify`                                              | contracts the persona gains                     | —               | yes         | via the composing persona  |
 | `tools`                                               | composition refused if the policy denies one    | —               | yes         | —                          |
 | `description`, `category`, `dependencies`, `examples` | —                                               | —               | yes         | — (and `pcl skill export`) |
+| `frontmatter`                                         | —                                               | —               | yes         | — (and `pcl skill export`) |
 
 **Example:**
 
@@ -613,51 +840,127 @@ persona Reviewer requires(CodeReview, Style) {
 }
 ```
 
-**The reference** is one of two forms, and nothing else:
+**The reference** takes the same forms as an item of
+[`skills: [ … ]`](#skills----references), decided by the same function — a
+name resolved in the order of ADR-081 D5 (project, then standard library, then
+a remote skill pinned in `pcl-lock.json` when `pcl.json` configures one), a
+relative path, `stdlib/<category>/<name>`, or an explicit `@org/package/name`
+under `skillSources` (ADR-081 D6, which amends ADR-053 D2):
 
-| Written                                                                                          | Read from                                                                         |
-| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| an installed name — lowercase letters and digits joined by single hyphens, at most 64 characters | `<project root>/.claude/skills/<name>/SKILL.md`, where `pcl skill install` writes |
-| a path starting with `./` or `../`, using `/`, ending in `.md`                                   | relative to the file declaring the skill                                          |
+| Written                                                                                     | Read from                                                                                                                        |
+| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| a skill name — lowercase letters and digits joined by single hyphens, at most 64 characters | `<project root>/.claude/skills/<name>/SKILL.md` (its install pin checked), else the standard library, else a pinned remote skill |
+| a path starting with `./` or `../`, using `/`, ending in `.md`                              | relative to the file declaring the skill                                                                                         |
+| `stdlib/<category>/<name>`, both installed-name spellings                                   | `<category>/<name>/SKILL.md` in the standard library of this PCL installation; `name` must match                                 |
 
-A registry reference (`@org/package/skill`), a URL or an absolute path is
-refused ([E_SEMANTIC_165](ERROR-CODES.md#e_semantic_165-skill-source-unresolved)):
-loading a program reads no registry and downloads nothing — install the skill
-first (`pcl skill install @org/package/skill`), then reference it by name.
+The standard library is the one shipped with the PCL running the program —
+the npm package and a source checkout both carry it — so a `stdlib/…`
+reference reads the skills of that PCL version: upgrading PCL can change the
+text a persona composes.
+
+A URL or an absolute path is refused
+([E_SEMANTIC_165](ERROR-CODES.md#e_semantic_165-skill-source-unresolved)):
+loading a program downloads nothing. A registry reference
+(`@org/package/name`) is accepted only under `pcl.json` `skillSources`, from
+the cache a typed command pinned
+([E_SEMANTIC_226](ERROR-CODES.md#e_semantic_226-remote-skill-refused)
+otherwise) — or install the skill (`pcl skill install @org/package/name`) and
+reference it by name.
 
 **Who reads it.** The loader — `pcl check`, `gen`, `build`, `run`, `serve`, the
 session, hot reload, `pcl eval` and the editor — never the compiler. The file
 must be inside the project (`pcl.json` or `.pcl/`), with the confinement
 `import` uses: real path, no link out, exact case
 ([E_SEMANTIC_166](ERROR-CODES.md#e_semantic_166-skill-source-outside-the-project)).
-A program with no project around it — an HTTP body, a registry artefact, a
-file being signed — cannot read one, and the reference is refused. A
+A program with no project around it — an HTTP body, a registry artefact —
+cannot read one, and the reference is refused. `pcl sign` and `pcl verify`
+load the file as `pcl run` does, inside its project, so the composed text is in
+what they sign. A
 declaration nobody read is refused again by `Runtime.load` and by every target
 that composes it: it never composes as an empty fragment.
 
 **What is composed, what is reported, what is refused:**
 
-| In the SKILL.md                                                                     | Becomes                       |                                                                                                     |
-| ----------------------------------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- |
-| the Markdown text                                                                   | the fragment's `instructions` | composed: `From the CodeReview skill: …` in the system prompt                                       |
-| `allowed-tools`                                                                     | the fragment's `tools`        | composition refused if the persona's tool policy excludes one — never added to an allowlist         |
-| `description`                                                                       | the skill's `description`     | the editor's hover, the documents                                                                   |
-| `name`                                                                              | —                             | must equal an installed name ([E_SEMANTIC_167](ERROR-CODES.md#e_semantic_167-skill-source-invalid)) |
-| `hooks`                                                                             | —                             | refused (E_SEMANTIC_167): PCL never runs them, and composing without them could drop a guard        |
-| `model`, `context`, `agent`, `dependencies`, `conflicts`, files beside the SKILL.md | —                             | reported as not applied ([E_SEMANTIC_168](ERROR-CODES.md#e_semantic_168-skill-source-not-applied))  |
+| In the SKILL.md                                                                                                                                                                                   | Becomes                       |                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- |
+| the Markdown text                                                                                                                                                                                 | the fragment's `instructions` | composed: `From the CodeReview skill: …` in the system prompt                                       |
+| `allowed-tools`                                                                                                                                                                                   | the fragment's `tools`        | composition refused if the persona's tool policy excludes one — never added to an allowlist         |
+| `description`                                                                                                                                                                                     | the skill's `description`     | the editor's hover, the documents                                                                   |
+| `name`                                                                                                                                                                                            | —                             | must equal an installed name ([E_SEMANTIC_167](ERROR-CODES.md#e_semantic_167-skill-source-invalid)) |
+| `hooks`, in the frontmatter or as `claude-code.hooks` metadata                                                                                                                                    | —                             | refused (E_SEMANTIC_167): PCL never runs them, and composing without them could drop a guard        |
+| `model`, `context`, `agent`, `dependencies`, `conflicts` (in the frontmatter or an Agent Skills `metadata` map), PCL members a SKILL.md exported from a `.pcl` carries, files beside the SKILL.md | —                             | reported as not applied ([E_SEMANTIC_168](ERROR-CODES.md#e_semantic_168-skill-source-not-applied))  |
 
 A SKILL.md without frontmatter, `name` or `description`, with no text, or over
 256 KiB is refused (E_SEMANTIC_167).
 
-Composition is **immediate**: the whole text is in the system prompt of every
-persona that composes the skill. There is no loading on demand from the
-`description`, as Claude Code does. A skill read from a SKILL.md has no body
-in the file — `skill X from "…" { … }` is a parse error: to add checks, declare
-a second `skill` with `verify { }` and require both.
+Composition is **immediate** by default: the whole text is in the system
+prompt of every persona that composes the skill. A skill read from a SKILL.md
+has no body in the file — `skill X from "…" { … }` is a parse error: to add
+checks, declare a second `skill` with `verify { }` and require both.
+
+#### On-demand skills
+
+`on_demand` after the reference, or after the name of a skill with a body,
+loads the skill in three tiers instead (ADR-053 A3), as Agent Skills and
+Claude Code do:
+
+```pcl
+skill Pdf from "pdf-processing" on_demand
+skill Review on_demand {
+  description: "Reviews a diff line by line"
+  instructions: "…"
+}
+
+persona Reader requires(Pdf, Review) {
+  intent: "Read documents"
+  max_capability_rounds: 4
+}
+```
+
+| Tier | What                                                                             | When it reaches the model                                                                        |
+| ---- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 1    | the skill's name, its `description`, and the files of its directory (path, size) | always: the system prompt, the same text `pcl gen --target prompt` prints                        |
+| 2    | its instructions                                                                 | when the model calls `load_skill` with the skill's name: served as an attributed `<skill>` block |
+| 3    | one listed file                                                                  | when the model calls `load_skill_file` with the skill and the exact listed path                  |
+
+What is guaranteed, and what is not:
+
+- **Read at load, never at run time.** The loader reads the SKILL.md and its
+  directory once, with the confinement of every project text (no link out,
+  `.gitignore` applies, strict UTF-8, no invisible character, no secret); the
+  standard library's skills are confined to the library. The list is closed
+  there: a path the model asks for is compared exactly with it, and nothing
+  else is served. A hidden, ignored, binary or empty file, or a link, is **not
+  listed**, and counted in an `E_SEMANTIC_168` warning. A file over 64 KiB,
+  more than 64 files, more than 1 MiB for the skill, or a secret refuses the
+  skill (`E_SEMANTIC_167`), never a silent cut. Scripts are listed and served
+  as text; PCL runs nothing.
+- **Bounded at compile time.** Each load is a capability round
+  (`max_capability_rounds`, whose default of 1 is a single load); the bytes
+  every on-demand skill of a persona can serve are summed and refused over
+  4 MiB (`E_SEMANTIC_219`). The tools never widen a tool policy: a persona
+  whose policy excludes `load_skill` (or `load_skill_file`, when files are
+  listed) cannot compose an on-demand skill (`E_SEMANTIC_220`), and no
+  capability may be declared under either name (`E_SEMANTIC_221`).
+- **Not fixed at compile time.** For an on-demand skill the compiled prompt
+  holds tier 1, and what the model loads afterwards depends on what it asks
+  for: the guarantee becomes the capability loop's — bounded and audited (each
+  load is recorded with a digest of what was served, never the text). A
+  persona whose provider cannot call tools cannot use one, and is refused.
+- **Signed.** The fragment a signature covers carries tier 2's text and each
+  tier-3 file's path, size and SHA-256.
+- **Remembered like any tool result.** A loaded text enters the persona's
+  conversation and memory like a capability result, and `forget()` erases it;
+  once trimmed out of the fitted history it may be loaded again.
+
+An inline `on_demand` skill states its `description` and its `instructions`
+(`E_SEMANTIC_219`). Documents write `on_demand: true` on the skill and read it
+back.
 
 **Documents** carry the reference, not the text: `skills: { CodeReview: {
 from: "code-review" } }` in JSON and YAML, read back and resolved again in the
-project the document is read in.
+project the document is read in. A path written as a `skills { }` item stays
+an item of the persona's `skills:` list, read back and composed the same way.
 
 #### Skill preconditions
 
@@ -853,6 +1156,19 @@ MergeMode ::= 'primary' | 'consensus' | 'majority' | 'dissent' | 'compare'
             | 'debate' '(' 'rounds' ':' IntLiteral (',' 'consensus' ':' NumberLiteral)? ')'
             | 'custom' '(' Identifier ')'   (* a strategy the project implements *)
 ```
+
+A team's members are personas: a member that resolves to a team is refused
+([E_SEMANTIC_232](ERROR-CODES.md#e_semantic_232-nested-team)) — the runtime
+runs no team inside a team; compose teams in a workflow instead. A
+`PersonaReference` resolves whatever the line order: a team may list a persona
+declared further down the file, and a team inside a module may list a persona
+the file declares below that module. The nearest
+declaration wins, as everywhere else — a module's own `P` shadows the file's
+`P`. `primary:` names one of the members, by the persona it resolves to:
+`members: [Review::Critic]` with `primary: Review::Critic` is one member. A
+`primary:` that is not among them is
+[E_SEMANTIC_002](ERROR-CODES.md#e_semantic_002-invalid-primary-persona); one
+that names a team is [E_TYPE_001](ERROR-CODES.md#e_type_001-type-mismatch).
 
 ### Merge modes
 
@@ -1574,7 +1890,7 @@ its right. A composed workflow runs with its own gates, retry, `on_failure`,
 `timeout` (scoped to that workflow), `when` and `fallback`. A composition
 cycle — a workflow composing itself, directly or through others — is a
 compile error
-([E_SEMANTIC_004](ERROR-CODES.md#e_semantic_004-circular-team-reference)),
+([E_SEMANTIC_004](ERROR-CODES.md#e_semantic_004-circular-reference)),
 and the runtime refuses it again before the run starts. Nesting deeper than
 10 levels is refused before the run starts.
 
@@ -1948,15 +2264,28 @@ clauses is narrower, not wider.
 
 **What the analyzer refuses**, all decidable from the file:
 
-| Code             | Refused                                                                              |
-| ---------------- | ------------------------------------------------------------------------------------ |
-| `E_SEMANTIC_047` | no `fallback` — dispatch must be total                                               |
-| `E_SEMANTIC_048` | a target that is not a persona or a team; **a router may not route to a router**     |
-| `E_SEMANTIC_049` | no rule, a rule with no predicate, a rule with no target, `rules`/`fallback` twice   |
-| `E_SEMANTIC_050` | a rule an earlier rule already subsumes                                              |
-| `E_SEMANTIC_051` | a field that is not `topic`, `tags` or `priority`, or a value outside its vocabulary |
-| `E_SEMANTIC_052` | a name already taken by a router, a persona or a team                                |
-| `E_SEMANTIC_055` | every rule and the fallback naming one target — the router would decide nothing      |
+| Code             | Refused                                                                                                                                                                                            |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `E_SEMANTIC_047` | no `fallback` — dispatch must be total                                                                                                                                                             |
+| `E_SEMANTIC_048` | a target that is not a persona or a team; **a router may not route to a router**                                                                                                                   |
+| `E_SEMANTIC_049` | no rule, a rule with no predicate, a rule with no target, an empty list, `rules`/`fallback` twice                                                                                                  |
+| `E_SEMANTIC_050` | a rule an earlier rule already subsumes                                                                                                                                                            |
+| `E_SEMANTIC_051` | a field that is not `topic`, `tags` or `priority` (`condition:`, `confidence_threshold:`), a value that is not a word or a string (`topic: 0.8`, `priority: 3`), or a value outside its vocabulary |
+| `E_SEMANTIC_052` | a name already taken by a router, a persona or a team                                                                                                                                              |
+| `E_SEMANTIC_055` | every rule and the fallback naming one target — the router would decide nothing                                                                                                                    |
+
+A rule reads any `key: value` — a number, a mapping or an expression
+included — so that the analyzer names what is wrong instead of the parse
+failing and the rule losing its predicate; a value is kept by its nature and
+never converted to text (ADR-076 D2). There is no `fallback_chain:` in a router
+(`E_PARSE_001`): a router names one `fallback:`, and a chain of backups is a
+workflow's `fallback:`, or `providers { }` for models.
+
+`Runtime.load` holds a program that skipped `analyze()` to the same rule
+reading, before anything is installed: a rule with no predicate or no target,
+an unknown field, a value of another nature, an empty list or a priority
+outside the vocabulary refuses the program, and so does a router the parser
+read past an error (ADR-076 C1, C2).
 
 **A router confers nothing.** The selected persona runs with exactly its own
 contract, tool policy and capabilities: selection changes _who answers_, never
@@ -2029,7 +2358,7 @@ workflow Welcome {
 
 It is dispatched as a router is: `sendVia('Onboarding', content, metadata, {
 caller })`, a workflow step `route(Onboarding)`, or a router rule
-`{ topic: "onboarding", route: Onboarding }`. `pcl explain Onboarding` states
+`{ topic: "onboarding", route: Onboarding }`. `/persona explain Onboarding` states
 its arms and shares and every router that can select it. A team or an
 experiment is signed by `pcl sign` like a persona, and a runtime that requires
 signatures refuses an unsigned or altered one (ADR-067 U5).
@@ -2267,10 +2596,14 @@ persona Gatekeeper {
 ```
 
 - **`order`** (`sequential`, `fastest`, `health-based`) orders a fallback chain.
-  `sequential` is declaration order. `fastest` uses observed health-check
-  latency, and a source with **no measurement ranks last, not first** — an
-  unknown latency is not a fast one. Declaration order is the final tiebreak of
-  every ordering, so a chain is deterministic for identical health data.
+  `sequential` is declaration order. `fastest` ranks by observed health-check
+  latency and `health-based` by health status, with declaration order as the
+  final tiebreak — and a source with **no measurement ranks last, not first**.
+  **In a chain declared in a `.pcl` file, no source is measured**: the runtime
+  builds that chain without health monitors (`buildDeclaredChain`,
+  `src/runtime/providers/declared-chain.ts`), so `fastest` and `health-based`
+  currently order it exactly as `sequential` does. Only a chain a host builds
+  itself with `ProviderRegistry` carries monitors.
 - **`route`** (`cost`, `quality`, `latency`) picks the one source that answers,
   by a deterministic rule: lowest metric wins, declaration order breaks a tie.
   Deliberately not spelled `strategy`: that word already names the ordering of a
@@ -2297,9 +2630,9 @@ persona Gatekeeper {
   dressed as a measurement. `qualityRank` (lower preferred) is the host's
   **declared preference**: nothing in PCL measures the quality of an answer per
   request, and this is not a benchmark. `latencyMs` is the host's expectation
-  from its own observability — note that `order: fastest` on a _chain_ uses
-  **measured** health-check latency instead: two mechanisms, two data sources,
-  both named.
+  from its own observability. `order: fastest` on a _chain_ is a different
+  mechanism, which would read **measured** health-check latency — and which, as
+  stated above, has no measurement to read in a chain declared in a file.
 
   A route whose metric the host did not supply for **every** candidate fails at
   load, naming the ones that are missing it. A provider with no metric is not a
@@ -2629,7 +2962,7 @@ type Mode = "fast" | "deep"
 type Depth = Mode
 
 capability Triage {
-  input  { severity: Severity, depth: Depth }   // offered as enum ["low","high"], ["fast","deep"]
+  input  { severity: Severity, depth: Depth }   // offered as enum ["Low","High"] (the names), ["fast","deep"]
   output { ok: Bool }
 }
 ```
@@ -2662,7 +2995,23 @@ against the same tree (`readonly l: { readonly name: string; readonly color?: st
 
 Aliases are resolved by the same function for a `capability` block and a `fn`
 signature, so both spellings of one capability produce the same shape and the
-same tool schema. Nothing outside this vocabulary is carried: a shape has to be
+same tool schema. The [collection and sum types](#collection-and-sum-types) are
+carried as well, at any depth, each with one JSON Schema (ADR-072 D2):
+`Option<T>` as `anyOf: [T, null]`, `Map<String, V>` as `additionalProperties`
+(a `Map` keyed by string literals or an enum lists each key as an optional
+property and refuses every other), `Set<T>` with `uniqueItems`, a tuple with
+`prefixItems` and its exact length, and `Result<T, E>` as its two closed
+branches. The runtime holds a value to the same rule as any field: a `Set`
+duplicate is refused at its position (`"tags[1]" repeats an earlier item`),
+never dropped, and `null` is admitted only where `Option` says so. A form that
+breaks its own rule is reported with that rule's code
+(`E_SEMANTIC_210`–`214`, `E_SEMANTIC_103`), exactly as in a `type` alias.
+Whether a given provider's tool-schema dialect accepts `anyOf`,
+`prefixItems`, `uniqueItems` or `additionalProperties` is the provider's to
+say: the schema is sent unchanged, never degraded, and a service that refuses
+a keyword refuses the request.
+
+Nothing outside this vocabulary is carried: a shape has to be
 convertible to a tool schema and checkable in both directions, and a type that
 is "mostly" checked is a check that silently does not happen. Refused, each
 naming the path to the part at fault, with
@@ -2671,7 +3020,9 @@ naming the path to the part at fault, with
 (`who: SomePersona`, or `{ by: SomePersona }`), a generic alias (`Box<String>`:
 a schema has no type parameters), an alias cycle — a recursive shape
 (`type Node = { next?: Node }`) included, since a schema has a fixed depth — a
-resource type inside an object or an array, and, inside an object, a method, an
+resource type inside an object, an array or one of the five forms
+(`Option<Path<read>>` included: `null` is no path a policy decides), and,
+inside an object, a method, an
 index signature, a quoted field name, a field declared twice or `readonly`
 (which would change nothing the runtime checks). A name that nothing declares,
 at any depth, is [E_TYPE_002](ERROR-CODES.md#e_type_002-unknown-type), not
@@ -2714,20 +3065,21 @@ rounds.
 
 What a signature cannot say is refused, each with its own code:
 
-| Written                                                                                                                                                                  | Diagnostic                                                                                                                                 |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| a body `{ … }`                                                                                                                                                           | [E_SEMANTIC_060](ERROR-CODES.md#e_semantic_060-fn-carries-a-body), names the file to create                                                |
-| no implementation file in the project                                                                                                                                    | [E_SEMANTIC_061](ERROR-CODES.md#e_semantic_061-fn-without-implementation), lists every path looked for                                     |
-| two implementation files for one name, or a `fn` and a `capability` (or two `fn`) of one name                                                                            | [E_SEMANTIC_062](ERROR-CODES.md#e_semantic_062-fn-capability-collision)                                                                    |
-| no `-> …`                                                                                                                                                                | `E_SEMANTIC_043`: nothing would validate the result                                                                                        |
-| a declared non-type, at any depth (`x: SomePersona`, `x: { by: SomePersona }`), a resource type inside an object or an array, `readonly` or a duplicate inside an object | `E_SEMANTIC_043`, naming the path (`x.by`)                                                                                                 |
-| an undeclared name, or a reserved one (`x: Nope`, `x: Map<String, Int>`)                                                                                                 | [E_TYPE_002](ERROR-CODES.md#e_type_002-unknown-type)                                                                                       |
-| `-> Int`, `-> Array<String>`                                                                                                                                             | [E_SEMANTIC_065](ERROR-CODES.md#e_semantic_065-fn-signature-not-a-shape)                                                                   |
-| a `type` alias that resolves outside the vocabulary (a generic alias, a shape with a field that is not carried) or is cyclic                                             | `E_SEMANTIC_065`, naming the path — the same alias in an `input { }` / `output { }` block is `E_SEMANTIC_043`                              |
-| `-> { readonly a: T }`                                                                                                                                                   | `E_SEMANTIC_065`: `readonly` would change nothing the runtime checks                                                                       |
-| a default value, `...rest`, a destructured or untyped parameter                                                                                                          | `E_SEMANTIC_065`                                                                                                                           |
-| `async`, a modifier                                                                                                                                                      | `E_SEMANTIC_065`                                                                                                                           |
-| a type parameter, a decorator — refused on every declaration alike (ADR-039)                                                                                             | [E_SEMANTIC_125](ERROR-CODES.md#e_semantic_125-type-parameters-refused), [E_SEMANTIC_124](ERROR-CODES.md#e_semantic_124-decorator-refused) |
+| Written                                                                                                                                                                          | Diagnostic                                                                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| a body `{ … }`                                                                                                                                                                   | [E_SEMANTIC_060](ERROR-CODES.md#e_semantic_060-fn-carries-a-body), names the file to create                                                |
+| no implementation file in the project                                                                                                                                            | [E_SEMANTIC_061](ERROR-CODES.md#e_semantic_061-fn-without-implementation), lists every path looked for                                     |
+| two implementation files for one name, or a `fn` and a `capability` (or two `fn`) of one name                                                                                    | [E_SEMANTIC_062](ERROR-CODES.md#e_semantic_062-fn-capability-collision)                                                                    |
+| no `-> …`                                                                                                                                                                        | `E_SEMANTIC_043`: nothing would validate the result                                                                                        |
+| a declared non-type, at any depth (`x: SomePersona`, `x: { by: SomePersona }`), a resource type inside an object, an array or a form, `readonly` or a duplicate inside an object | `E_SEMANTIC_043`, naming the path (`x.by`)                                                                                                 |
+| an undeclared name (`x: Nope`)                                                                                                                                                   | [E_TYPE_002](ERROR-CODES.md#e_type_002-unknown-type) — `x: Map<String, Int>` and the other forms of ADR-072 are carried                    |
+| one of the five forms breaking its own rule (`x: Map<Int, String>`, `x: Set<Float>`, `x: Option<Option<Int>>`)                                                                   | its rule's code: `E_SEMANTIC_210`–`214`, `E_SEMANTIC_103` for an arity                                                                     |
+| `-> Int`, `-> Array<String>`                                                                                                                                                     | [E_SEMANTIC_065](ERROR-CODES.md#e_semantic_065-fn-signature-not-a-shape)                                                                   |
+| a `type` alias that resolves outside the vocabulary (a generic alias, a shape with a field that is not carried) or is cyclic                                                     | `E_SEMANTIC_065`, naming the path — the same alias in an `input { }` / `output { }` block is `E_SEMANTIC_043`                              |
+| `-> { readonly a: T }`                                                                                                                                                           | `E_SEMANTIC_065`: `readonly` would change nothing the runtime checks                                                                       |
+| a default value, `...rest`, a destructured or untyped parameter                                                                                                                  | `E_SEMANTIC_065`                                                                                                                           |
+| `async`, a modifier                                                                                                                                                              | `E_SEMANTIC_065`                                                                                                                           |
+| a type parameter, a decorator — refused on every declaration alike (ADR-039)                                                                                                     | [E_SEMANTIC_125](ERROR-CODES.md#e_semantic_125-type-parameters-refused), [E_SEMANTIC_124](ERROR-CODES.md#e_semantic_124-decorator-refused) |
 
 #### Where a `fn` is implemented
 
@@ -3134,6 +3486,71 @@ form of RAG, governed exactly as above, round by round.
 
 Refusals: [E_SEMANTIC_190](ERROR-CODES.md#e_semantic_190-retrieval-invalid).
 
+### Metadata (`meta`)
+
+`meta { }` states who wrote a persona, under which licence, and when (ADR-085).
+It is a static declaration: every value is a string literal the author wrote,
+and no path of the compiler, the runtime or the registry ever writes into it.
+
+```pcl
+persona Reviewer {
+  intent: "Review pull requests"
+  meta {
+    author: "Ada Lovelace"
+    authorEmail: "ada@example.org"
+    organization: "Analytical Engines"
+    license: "Apache-2.0"
+    created: "2026-11-02"
+    modified: "2026-12-20T09:30:00Z"
+  }
+}
+```
+
+| Key                                                | Value                                                                                    | What PCL does with it                                                                                                    |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `author`, `authorEmail`, `organization`, `license` | a string; `authorEmail` an address the registry accepts                                  | **published** — `pcl registry create` sends them as artifact metadata, exactly as their flat spelling (`author: "…"`) is |
+| `created`, `modified`                              | an RFC 3339 date: `"2026-12-20"`, or `"2026-12-20T09:30:00Z"` with seconds and an offset | **carried** — stated by the author; never computed, updated or acted on by PCL, and never compared with the clock        |
+
+**One key, one place.** A key may be written in `meta { }`, as a flat property,
+or in the ARAL `metadata: { }` section — never in two of them, so no reader
+resolves two values by precedence. The flat spelling stays valid; `name`,
+`version`, `description` and `slug` are the persona's registry identity and stay
+flat properties.
+
+**What it refuses.** Execution data (`lastUsed`, `runs`, `stats`, …): a `.pcl`
+is a declaration nothing writes back into — runs are recorded by the runtime
+(`PersonaStats`, shown by `/persona debug inspect`), the audit log and the
+registry (`ArtifactStats`). Signature material (`signature`,
+`signature_algorithm`, `public_key`, …): a signature is detached from the
+declaration it signs, and `meta { }` is part of that declaration —
+`pcl sign` writes `<file>.pcl.sig`, which covers the block too. A date that is
+not RFC 3339 or not on the calendar, `modified` before `created`, a key twice,
+a value that is not a string, and the block anywhere but a persona body.
+
+**Semantics.** Never inherited: a parent's author and dates describe the parent.
+Never in the system prompt: the prompt is byte for byte the one of the same
+persona without the block, so no value reaches a model provider. `/persona
+explain` and the Markdown target state each key with its status, published or
+carried. The TypeScript and JavaScript targets carry it in the generated
+`PersonaConfig`; `configure` refuses it and a snapshot `restore` never brings
+one back. It is part of the signed declaration: changing a date changes the
+digest `pcl sign` covers; reformatting does not.
+
+**Visibility.** `meta { }` grants and changes no visibility. A declaration is
+private unless it is `export`ed (ADR-035) and a registry artefact is readable by
+those its access list names (ADR-059); the block is visible exactly where its
+persona is, and a locked persona's block is as fixed as the rest of it.
+
+**Writing `modified`.** `pcl stamp <file> [--persona <Name>] [--date <date>]`
+writes it — today in UTC by default — replacing the literal, adding the entry,
+or adding the block, and changing nothing else; it never writes `created`, and
+refuses a stamp that would not compile. It runs only when the author runs it.
+
+**Documents**: `meta: { author: "Ada Lovelace", created: "2026-11-02" }`,
+written and read back; each value stays a string.
+
+Refusals: [E_SEMANTIC_231](ERROR-CODES.md#e_semantic_231-metadata-invalid).
+
 ### Resource authorization
 
 `tools.allowlist` decides which capability a persona is **offered**. `access { }`
@@ -3379,7 +3796,15 @@ contract, policies, access rules and session settings are B's, nothing
 governing travels with the judgements, and statistics stay on each persona.
 The conversation itself does not move (decided 2026-12-07): it stays the
 session journal's — one source of truth — and the journal records the
-handover. Under `store: disk(…)`, the move is written through: B's store
+handover. B's own view (`see: own`) reads what A held from the journal, by
+custody: A's exchanges up to the handover — and whatever A had itself been
+handed — arrive as delimited, attributed data, never as B's own words; what A
+says after handing over never follows, and A, whose conversation the handover
+took, holds none of it until it is handed back (A → B → A brings A its first
+epoch back). A persona no handover reached sees none of it, and erasing A
+(`runtime.forget({ persona: 'A' })`) removes A's words from every view at once,
+since nothing was copied. The view announces it as `persona:memory-view` with
+`layer: "lineage"`. Under `store: disk(…)`, the move is written through: B's store
 gains the judgements, A's loses them, so a restart never hands them back to
 the side that no longer holds them. The rights delta — tools and access
 rules, `gained`, `lost`, `unchanged`, and `undecided` where PCL cannot decide
@@ -3632,7 +4057,7 @@ commas, semicolons or newlines, and `?` after a field's type makes it optional
 
 ```pcl
 type UserId = String
-type Result = Success | Error
+type Outcome = "success" | "error"
 type Profile = { name: String, age: Int? }
 type Address = {
   street: String
@@ -4000,7 +4425,7 @@ the PCL source after the colon (`'"Acme Corp"'`, `'Int = 3'`,
 `{ template: "…" }`. They read back as the same program — see
 [PERSONA-FORMATS.md](PERSONA-FORMATS.md#named-values). The prompt, TypeScript
 and Markdown targets carry the folded values; Markdown lists the constants and
-`pcl explain` states each constant a persona sees and what each folded
+`/persona explain` states each constant a persona sees and what each folded
 property read.
 
 #### Text from a project file (`const X from`)
@@ -4408,7 +4833,7 @@ admitted.
 
 Without slots, every prompt a persona can run is listable at compile time.
 With a slot, what is listable is the **family**: the text of the template with
-each slot a typed, bounded hole. `pcl explain`, the prompt target and the
+each slot a typed, bounded hole. `/persona explain`, the prompt target and the
 Markdown target show it:
 
 ```
@@ -4583,6 +5008,82 @@ A hook is not a decorator: `@onActivate(notify)` alone in a body is a
 declaration follows is a command, refused as
 [E_SEMANTIC_026](ERROR-CODES.md#e_semantic_026-command-in-a-file).
 
+### Loading a program into a runtime
+
+Every rule on this page is checked by `analyze()`. `Runtime.load` installs
+only a program `analyze()` **accepted** — no error, warnings allowed — and
+that has not changed since (ADR-080). Any other program is refused before
+anything is installed:
+
+```text
+Runtime.load refuses a program analyze() did not accept, or one changed since
+it was accepted (ADR-080). …
+```
+
+A host obtains an accepted program one of three ways:
+
+| Path                                                        | When                                                                                                 |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `loadProgramFile(path, text)` or `compile(source, options)` | the usual one: both analyse, and return the program the runtime loads                                |
+| `analyze(program, options)`, then act on `value.errors`     | a host that parses itself: `analyze()` returns `ok: true` even with errors, so read the list         |
+| `runtime.load(program, { analysed: 'by-host' })`            | the host analysed it elsewhere and vouches for it — the module the TypeScript target emits does this |
+
+What counts:
+
+- **The program is checked as it is at load.** A program changed after it
+  was accepted — a statement added, a field edited — is refused: the
+  acceptance is held outside the program with its SHA-256 digest, and the
+  digest is compared at load.
+- **A program the reader resumed past a syntax error is never accepted**, even
+  if its analysis reports nothing ([Refused forms](#refused-forms)).
+- **The programs PCL derives from an accepted one stay accepted**: the
+  loader's merged closure of a file and its imports, the program with its
+  texts and SKILL.md read, the one with its named values folded.
+- **`runtime.replacePersonas(declarations)` and `runtime.saveWorkflow(declaration)`**
+  take declarations taken from an accepted program, under the same rule.
+  `runWorkflow(declaration)` too; `runWorkflow(name)` runs what was loaded.
+- **`{ analysed: 'by-host' }`** is the only option `load` reads; any other key,
+  or any other value, is refused. The load emits
+  [`runtime:load-unanalysed`](../api/EVENTS.md#the-runtimeevent-union), an
+  actionable warning. With `digest` (64 lowercase hexadecimal characters),
+  the program must have that digest, or it is refused: the module the
+  TypeScript target emits passes the digest of the program it embeds, so a
+  program edited in the generated file is refused.
+
+#### Inline workflows
+
+`workflow A -> B` and `workflow A -> B as N` (the
+[workflow commands](COMMANDS.md#workflow)) build a workflow nobody analysed.
+It is analysed **in the runtime's context**: the programs the runtime
+loaded, as `analyze()` accepted them, the swaps and saves since, and the new
+workflow, analysed together. Every resolution those analyses made — imports,
+`fn` implementations, SKILL.md files, texts read with `from`, the approval
+default — is replayed from what they recorded: **no file is read**, and a
+file changed on disk since does not change the analysis. Then:
+
+- a runtime that loaded a program `{ analysed: 'by-host' }` has no inline
+  workflows: there is no accepted form to analyse with. An application
+  generated by the TypeScript target loads that way, so **it has no inline
+  workflows**; declare the workflow in the file instead;
+- two loaded programs that read one file under two contents are refused, and
+  the refusal names the file;
+- an `approval(…)` step in an inline workflow names its own timeout
+  (`approval("ship", 30m, requester)`): each loaded program's approvals were
+  checked against its own project default, and an inline workflow has none;
+- `as N` replaces only a workflow saved inline earlier. It never replaces a
+  workflow a loaded program declares, and never takes the name of a persona,
+  a team or a router. `workflow import "file"` follows the same rule;
+- a saved inline workflow is analysed against the declarations of that
+  moment. After a load, a persona swap or an unloaded team, `workflow run N` refuses every
+  inline workflow until it is saved again; after a workflow is saved or
+  deleted, it refuses those whose steps reach that workflow, directly or
+  through another inline workflow;
+- an inline workflow has at most 64 nodes in its steps, 8 levels of nesting
+  and a name of 64 characters; a runtime keeps at most 64 inline workflows,
+  and evicts none. These bounds are checked before any analysis;
+- each analysis and each save emits `workflow:inline`, without the steps;
+  a save that replaces an inline workflow is a warning.
+
 ---
 
 ## Type System
@@ -4660,12 +5161,21 @@ EnumReference   ::= (Identifier '::')* Identifier '.' Identifier
                     (* a value: Channel.Sms, or Review::Channel.Sms through modules *)
 ```
 
-An `enum` is a **closed set of named literals**: the named form of a literal
-union. A member with no value has its own name as value:
-`enum Channel { Email, Sms = "text", Fax = 3 }` admits exactly `"Email"`,
-`"text"` and `3`, and is interchangeable with `"Email" | "text" | 3` wherever a
-type is written. It is structural: the literal `"text"` is a `Channel` as much
-as `Channel.Sms` is.
+An `enum` is a **closed set of member names**, each with a value that is text.
+A member with no value has its own name as value:
+`enum Channel { Email, Sms = "text", Fax = 3 }` has the members `Email`,
+`Sms` and `Fax`, whose values are `"Email"`, `"text"` and `3`.
+
+**On the wire an enum is its member's name** (ADR-043 D7): everything a run
+carries and checks against an enum type — a workflow's `input` and `output`,
+a capability's arguments and result (the tool schema offers the model the
+names), a `Map` key, a `Set` item — is `"Email"`, `"Sms"` or `"Fax"`. A
+member's value is never accepted there: `{ "channel": "text" }` is refused,
+`"input.channel" is not a member of Channel`, naming neither the value sent nor
+the members. A member's **value is text**: what `${Channel.Sms}` writes in a
+prompt, and what a property such as `max_tokens: Limits.Big` applies. Who wants
+values on the wire writes the literal union, `type Wire = "text" | 3`, which
+is a different type.
 
 **What is refused**, each at the place it is written:
 
@@ -4698,19 +5208,35 @@ workflow Notify {
 }
 ```
 
-**`Enum.Member` is a value** — the member's literal, written by its name. It is
-accepted wherever a literal is: a property value (`channel: Channel.Sms`, typed
-or not, in a list or an object — of a property the persona may declare, such as
-one an interface asks for), a workflow `when:`, a step condition
-(`if input.channel == Channel.Email then …`) and a loop condition. The analyzer
-types it as the member's literal, so `input.channel == Other.Zed` against a
-`Channel` input is refused as a comparison that never holds
-([E_TYPE_003](ERROR-CODES.md#e_type_003-type-not-assignable)), and
-`Channel.Fax` when `Channel` declares no `Fax` is refused at the member, with
-the members listed ([E_TYPE_004](ERROR-CODES.md#e_type_004-missing-property)).
-Before the runtime or any target reads the program, each reference is replaced
-by its literal — the condition evaluator sees `input.channel == "text"`, so a
-run decides on the member's value, never on its name.
+**`Enum.Member` names the member.** It is accepted in a property value
+(`channel: Channel.Sms`, typed or not, in a list or an object), a workflow
+`when:`, a step condition (`if input.channel == Channel.Email then …`) and a
+loop condition. In a property it is the member's value, as text. In a
+condition it is compared with what the run carries — the member's **name** —
+so a run decides on the name, never on the value: the condition evaluator sees
+`input.channel == "Sms"`, and an input `{ "channel": "Sms" }` takes the
+branch.
+
+**In a condition, a member is the one spelling.** A string compared with an
+enum-typed value is refused, whatever it holds: `input.channel == "Sms"` — a
+member's name — is a type mismatch, with `Channel.Sms` named as the fix
+([E_TYPE_001](ERROR-CODES.md#e_type_001-type-mismatch)), and it survives the
+member being renamed where the string would not; `input.channel == "text"` — a
+member's value — and any other literal never hold
+([E_TYPE_003](ERROR-CODES.md#e_type_003-type-not-assignable)). A constant
+compared with one is refused the same way: it folds to its value's text, never
+to a member's name. `input.channel == Other.Zed` against a `Channel` input is
+refused as a comparison that never holds (E_TYPE_003), and `Channel.Fax` when
+`Channel` declares no `Fax` is refused at the member, with the members listed
+([E_TYPE_004](ERROR-CODES.md#e_type_004-missing-property)). A value typed
+`String` compared with a member — `input.c == Channel.Sms` with
+`input: { c: String }`, the member on either side — is refused too
+([E_TYPE_001](ERROR-CODES.md#e_type_001-type-mismatch)): the run carries the
+member's name, the field any text, and an author who sends the value never
+takes the branch. Type the field by the enum: `input: { c: Channel }` (an
+imported one by its path, `input: { c: Review::Channel }`). A JSON or YAML
+document writes a condition with the member as written (`input.channel ==
+Channel.Sms`) and reads it back to the same condition.
 
 **Scope.** An enum declared in a `module` is visible inside it and shadows an
 enum of the same name outside. From outside its module, an exported enum is
@@ -4753,23 +5279,26 @@ imported like any declaration (`import { Channel } from "./channels.pcl"`); one
 that is not exported is refused at the import
 ([E_SEMANTIC_113](ERROR-CODES.md#e_semantic_113-name-not-exported)).
 
-**In a `fn` signature** an enum stands for its literal union: `fn notify(channel:
-Channel) -> { ok: Bool, via: Channel }` offers the model the JSON Schema
-`{ "type": "string", "enum": ["Email", "text"] }` for `channel`, exactly as
-`channel: "Email" | "text"` would, and the runtime refuses an argument or a
-result outside the set. (A `capability { input { … } }` block takes the shape
-vocabulary written inline, and names neither an enum nor a `type` alias.)
+**In a `fn` signature** an enum stands for the union of its member names:
+`fn notify(channel: Channel) -> { ok: Bool, via: Channel }` offers the model the
+JSON Schema `{ "type": "string", "enum": ["Email", "Sms"] }` for `channel`,
+exactly as `channel: "Email" | "Sms"` would, and the runtime refuses an
+argument or a result outside the names — a member's value (`"text"`) included.
+A capability argument bound to a persona parameter (`fn f(x: Region = region)`)
+is given the member's name too. (A `capability { input { … } }` block takes the
+shape vocabulary written inline, and names neither an enum nor a `type` alias.)
 
-**Targets.** TypeScript emits a value and a type of one name —
-`export const Channel = { Email: "Email", Sms: "text" } as const;` and
-`export type Channel = (typeof Channel)[keyof typeof Channel];` — rather than a
-TypeScript `enum`, which is nominal and would refuse the literal `"text"` that
-PCL accepts. The JSON and YAML documents carry it under `enums:`, each member
-with its value or `null` when it has none
+**Targets.** TypeScript emits the type of the names and, apart, each name's
+value — `export type Channel = "Email" | "Sms";` and
+`export const ChannelValues: Readonly<Record<Channel, string | number | boolean>> = { Email: "Email", Sms: "text" };`
+— never a TypeScript `enum`, whose members are values, and never one name for
+both: `Channel.Sms` would then be `"text"`, a value the `Channel` type refuses.
+The JSON and YAML documents carry it under `enums:`, each member with its value
+or `null` when it has none
 ([program documents](PERSONA-FORMATS.md#several-personas-in-one-file)); a
-condition naming a member is written with the literal it denotes, and a
-hand-written document may name the member instead. Markdown lists it under
-_Types_ as written. An enum changes no persona's compiled prompt.
+condition naming a member is written with the member (`Channel.Sms`), as in the
+source, and read back to the same condition. Markdown lists it under _Types_ as
+written. An enum changes no persona's compiled prompt.
 
 #### Literal types
 
@@ -4813,11 +5342,69 @@ workflow Delivery {
 - **Not a float.** `1.5` as a type is refused (`E_PARSE_003`): an exact float
   does not survive a JSON round trip. Use `Float`, or integer literals.
 
+#### Collection and sum types
+
+Six names are built-in types applied to arguments (ADR-072). Each denotes a
+JSON value, checked strictly wherever a value meets it — a workflow's `input`
+and `output`, a typed constant, a capability's arguments and result (offered to
+the model as JSON Schema, see [nested shapes](#declared-capabilities)) —
+nothing coerced. A persona `param` is the one place they are refused: a
+parameter chooses one member of an `enum`
+([E_SEMANTIC_149](ERROR-CODES.md#e_semantic_149-parameter-not-an-enum)).
+
+| Written                           | A value is                                                                  | Rules                                                                                                                                                                                                         |
+| --------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Array<T>` (or `T[]`)             | a list of `T`                                                               | —                                                                                                                                                                                                             |
+| `Set<T>`                          | a list of `T` whose items are distinct, compared as JSON (`1` is not `"1"`) | `T` is `String`, `Int`, `Bool`, a literal, an `enum`, or a union of those ([E_SEMANTIC_211](ERROR-CODES.md#e_semantic_211-set-element-not-comparable)); a repeated item is refused, never dropped             |
+| `Map<K, V>`                       | an object whose keys are `K` and values `V`                                 | `K` is `String` (any key), a union of string literals, or an `enum` — its member names — each key then optional, no other key admitted ([E_SEMANTIC_210](ERROR-CODES.md#e_semantic_210-map-key-not-a-string)) |
+| `Tuple<A, B, …>` (or `[A, B, …]`) | a list of exactly those positions                                           | 2 to 16 elements in either spelling ([E_SEMANTIC_212](ERROR-CODES.md#e_semantic_212-tuple-arity))                                                                                                             |
+| `Option<T>`                       | a `T`, or `null`                                                            | the only spelling of `null`; `T` must not already admit it ([E_SEMANTIC_213](ERROR-CODES.md#e_semantic_213-option-of-a-nullable-type))                                                                        |
+| `Result<T, E>`                    | `{ ok: true, value: T }` or `{ ok: false, error: E }`                       | both arguments written; a `Result` is **data**: `ok: false` is a successful answer, never a failure that triggers `on_failure`                                                                                |
+
+```pcl
+type Counts = Map<String, Int>
+type ByLang = Map<"python" | "go", Int>
+type Tags = Set<String>
+type Span = Tuple<Int, Int>
+type Reviewed = Result<{ verdict: String }, String>
+
+persona Reviewer { intent: "Review a change" }
+
+workflow Review {
+  input: { tags: Tags, counts: Counts, owner: Option<String>, span: Span }
+  output: Reviewed
+  steps: Reviewer
+}
+```
+
+`?` and `Option` are independent: `?` says a **key** may be absent, `Option`
+that its **value** may be `null`.
+
+| Declared        | key absent | `null`   | a `T`    |
+| --------------- | ---------- | -------- | -------- |
+| `a: T`          | refused    | refused  | admitted |
+| `a?: T`         | admitted   | refused  | admitted |
+| `a: Option<T>`  | refused    | admitted | admitted |
+| `a?: Option<T>` | admitted   | admitted | admitted |
+
+Assignability is structural: two aliases of one form are the same type. A
+`Set<T>` is an `Array<T>`, never the reverse (nothing proves an array's items
+distinct); an object whose fields are `V` is a `Map<String, V>`, never the
+reverse. A generic alias whose parameter is a `Map` key or a `Set` element
+constrains it (`type D<K extends String, V> = Map<K, V>`); an `Option` over a
+parameter is checked on the argument, where the alias is used. No declaration
+may take one of the six names
+([E_SEMANTIC_104](ERROR-CODES.md#e_semantic_104-duplicate-declaration)).
+
+The TypeScript and JavaScript targets emit each expansion — `Record<string,
+V>`, `Partial<Record<K, V>>` for literal keys, `Array<T>` for a `Set` (the value
+travels as JSON, where a JavaScript `Set` cannot), `T | null`, `[A, B]`, and
+the two-branch union for `Result` — never JavaScript's global `Map` or `Set`.
+JSON, YAML and Markdown keep the spelling written.
+
 #### What is not a type
 
-`Map<K, V>`, `Set<T>`, `Tuple<…>`, `Option<T>` and `Result<T, E>` are reserved
-by the lexer and are not types: `type M = Map<String, Int>` reports
-`E_TYPE_002: Unknown type: Map`. A
+A
 function type — `(x: Int) -> String` or `(x: Int) => String` — is refused by the
 parser ([E_PARSE_003](ERROR-CODES.md#e_parse_003-invalid-syntax)): a function
 is not a value in PCL, and a computation is a
@@ -4897,6 +5484,7 @@ persona PersonaName {
 - `requires(...)` clause (skill fragments to compose)
 - Property assignments, from the [closed vocabulary](#properties-a-persona-may-declare)
 - `lock: "reason"` or `lock: true` ([the lock](#the-lock))
+- `meta { }` ([who wrote it, and when](#metadata-meta))
 - Skills block
 - Constraints block
 - `fn` signatures

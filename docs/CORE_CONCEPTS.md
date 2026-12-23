@@ -1,6 +1,15 @@
 # PCL Core Concepts
 
-**Understanding the fundamental building blocks of PCL**
+The building blocks of a `.pcl` file — personas, teams, workflows, skills,
+constraints, routers, state — what each one means and how they fit together.
+Each section links to the [Language Reference](reference/LANGUAGE.md) for the
+exact grammar and every diagnostic.
+
+A `.pcl` file declares; it never computes. PCL accepts a construct only when
+its worst-case cost and its observable effect are decided at compile time
+([The language boundary](reference/LANGUAGE.md#the-language-boundary)), which
+is why every loop below carries a bound and every failure policy is a
+declaration.
 
 ---
 
@@ -31,14 +40,22 @@ pub persona ARCHI {
 
 ### Persona Properties
 
-- **id**: Unique identifier
-- **name**: Human-readable name
-- **intent**: Purpose and goal
-- **tone**: Communication style
-- **skills**: List of capabilities
-- **constraints**: Behavioral rules
-- **model**: AI provider and model (optional)
-- **temperature**: Creativity level (0.0-1.0)
+A persona's identity is its name (`ARCHI` above); there is no `id` property.
+The properties it may declare form a closed vocabulary, and a property outside
+it is refused (`E_SEMANTIC_138`) rather than carried and ignored:
+
+- **Settings the runtime applies**: `intent`, `tone`, `depth`, `verbosity`,
+  `output_format`, `temperature`, `max_tokens`, `tier`, `prompt_cache`,
+  `max_capability_rounds`, `context`, `provider`, `model`, `lock`,
+  `autonomous`. `maxTokens`, `outputFormat`, `maxCapabilityRounds` and
+  `instructions` (for `intent`) are accepted second spellings.
+- **Registry metadata**: `name`, `version`, `description`, `author`,
+  `authorEmail`, `organization`, `license`, `slug`.
+- **Properties an implemented interface declares**, and the
+  [ARAL manifest sections](reference/LANGUAGE.md#aral-manifest-sections).
+
+`skills { }`, `skills: [ … ]` and `constraints { }` are blocks, not properties;
+they are described below.
 
 ### Persona with Functions
 
@@ -82,6 +99,11 @@ project, supplies the code. The two are compared side by side in
 ### Basic Team
 
 ```pcl
+persona ARCHI  { intent: "design robust, scalable systems" }
+persona SEC    { intent: "identify security vulnerabilities" }
+persona DEV    { intent: "write and debug code" }
+persona CRITIC { intent: "point out what a review missed" }
+
 pub team ArchitectureReview {
   members: [ARCHI, SEC, DEV, CRITIC]
   primary: ARCHI
@@ -111,6 +133,12 @@ A backup when the team fails is a workflow's `fallback:`, not a team's.
 ### Advanced Team
 
 ```pcl
+persona SEC      { intent: "identify security vulnerabilities" }
+persona AUDIT    { intent: "verify compliance with policy" }
+persona ARCHI    { intent: "design robust, scalable systems" }
+persona CRITIC   { intent: "point out what a review missed" }
+persona SIMPLIFY { intent: "produce a reduced answer when the full one is unavailable" }
+
 pub team SecurityReview {
   members: [SEC, AUDIT, ARCHI, CRITIC]
   merge: dissent
@@ -132,6 +160,10 @@ pub workflow GuardedReview {
 ### Sequential Workflow
 
 ```pcl
+persona DEV   { intent: "write and debug code" }
+persona ARCHI { intent: "design robust, scalable systems" }
+persona SEC   { intent: "identify security vulnerabilities" }
+
 pub workflow SimpleReview {
   steps: DEV -> ARCHI -> SEC
 }
@@ -140,6 +172,10 @@ pub workflow SimpleReview {
 ### Parallel Workflow
 
 ```pcl
+persona ARCHI { intent: "design robust, scalable systems" }
+persona SEC   { intent: "identify security vulnerabilities" }
+persona AUDIT { intent: "verify compliance with policy" }
+
 pub workflow ParallelReview {
   steps: (ARCHI || SEC || AUDIT)
 }
@@ -148,6 +184,12 @@ pub workflow ParallelReview {
 ### Complex Workflow
 
 ```pcl
+persona DEV      { intent: "write and debug code" }
+persona ARCHI    { intent: "design robust, scalable systems" }
+persona SEC      { intent: "identify security vulnerabilities" }
+persona CRITIC   { intent: "point out what a review missed" }
+persona SIMPLIFY { intent: "produce a reduced answer when the full one is unavailable" }
+
 pub workflow CodeReview {
   steps: DEV -> (ARCHI || SEC) -> merge(consensus) -> CRITIC
   timeout: 60s
@@ -180,7 +222,9 @@ uses. It applies `consensus`, `append`, `compare`, `vote` and `random`; a
 debate is rounds of exchange (`A <->(3) B`), and modes that need a primary,
 a confidence or weights belong to a team used as the step.
 
-**Conditional:** `if critical then SEC -> AUDIT else DEV`
+**Conditional:** `if result.severity == "critical" then SEC -> AUDIT else DEV`
+(only `input` and `result` may be referenced in the condition — `E_SEMANTIC_019`
+otherwise)
 
 ```
 Choose path based on condition
@@ -197,6 +241,10 @@ Choose path based on condition
 **Lead persona decides, others advise**
 
 ```pcl
+persona ANALYST { intent: "analyse data" }
+persona EXPERT  { intent: "give domain expertise" }
+persona CRITIC  { intent: "point out what a review missed" }
+
 team Research {
   members: [ANALYST, EXPERT, CRITIC]
   primary: ANALYST
@@ -211,6 +259,10 @@ Use when: One persona has final authority
 **Synthesize all perspectives**
 
 ```pcl
+persona ARCHI { intent: "design robust, scalable systems" }
+persona UX    { intent: "review usability and accessibility" }
+persona SEC   { intent: "identify security vulnerabilities" }
+
 team DesignReview {
   members: [ARCHI, UX, SEC]
   merge: consensus
@@ -224,6 +276,10 @@ Use when: All voices should be heard equally
 **The most confident answer wins**
 
 ```pcl
+persona PM       { intent: "weigh product trade-offs" }
+persona TECH     { intent: "weigh technical trade-offs" }
+persona BUSINESS { intent: "weigh business trade-offs" }
+
 team DecisionMakers {
   members: [PM, TECH, BUSINESS]
   merge: majority
@@ -244,6 +300,10 @@ Use when: Democratic decision-making needed
 **Weight × confidence**
 
 ```pcl
+persona PM       { intent: "weigh product trade-offs" }
+persona TECH     { intent: "weigh technical trade-offs" }
+persona BUSINESS { intent: "weigh business trade-offs" }
+
 team WeightedDecision {
   members: [PM, TECH, BUSINESS]
   merge: weighted
@@ -258,6 +318,10 @@ Use when: Some members' judgement should count for more
 **Visible deliberation**
 
 ```pcl
+persona OPTIMIST  { intent: "argue the best case" }
+persona PESSIMIST { intent: "argue the worst case" }
+persona REALIST   { intent: "weigh the two against the evidence" }
+
 team Strategists {
   members: [OPTIMIST, PESSIMIST, REALIST]
   merge: debate
@@ -271,6 +335,10 @@ Use when: Multiple rounds of discussion needed
 **Side-by-side comparison**
 
 ```pcl
+persona CRITIC_A { intent: "review for correctness" }
+persona CRITIC_B { intent: "review for style" }
+persona CRITIC_C { intent: "review for security" }
+
 team Evaluators {
   members: [CRITIC_A, CRITIC_B, CRITIC_C]
   merge: compare
@@ -284,6 +352,10 @@ Use when: User should see all perspectives
 **Sequential transformation**
 
 ```pcl
+persona RESEARCHER { intent: "gather the relevant facts" }
+persona ANALYST    { intent: "analyse data" }
+persona WRITER     { intent: "draft an article" }
+
 team Pipeline {
   members: [RESEARCHER, ANALYST, WRITER]
   merge: chain
@@ -297,6 +369,12 @@ Use when: Output of each feeds to next
 ## Skills
 
 **Skills are reusable instruction blocks** that enhance persona capabilities.
+A skill is either declared in a `.pcl` file (`skill X { … }`) or read from a
+`SKILL.md` (the standard library ships 203; `pcl skill install` adds more);
+either way it is composed into a persona, its text attributed in the prompt and
+its tools held to the persona's tool policy. The full story — spellings, lookup
+order, registry skills, pins — is the
+[Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md).
 
 ### Defining Skills
 
@@ -316,6 +394,11 @@ skill CodeReview {
 ### Using Skills
 
 ```pcl
+skill CodeReview {
+  description: "Reviews a change for quality and bugs"
+  instructions: "Check code quality, identify bugs, suggest improvements, rate overall quality"
+}
+
 persona Developer requires(CodeReview) {
   intent: "write and review application code"
 
@@ -331,14 +414,30 @@ persona Developer requires(CodeReview) {
 
 ### External Skills (SKILL.md)
 
-A skill published as a `SKILL.md` (Claude Code, Agent Skills) is installed into
-the project, then declared once and composed like any other skill:
+A skill published as a `SKILL.md` (Claude Code, Agent Skills) is named in a
+persona's `skills: [ … ]` list, which only holds references, each composed:
+
+```pcl
+persona WebDev {
+  intent: "build React front-ends in TypeScript"
+  skills: [typescript-expert, react-expert]   // looked up in the project, then the standard library
+}
+```
+
+A name is looked up in the project's `.claude/skills/<name>/SKILL.md`, then the
+standard library, then — only when `pcl.json` configures a registry — a
+registry skill pinned in `pcl-lock.json`. A reference nothing resolves is an
+error. To name the skill yourself, install it and declare it once:
 
 ```bash
 pcl skill install python-expert        # writes .claude/skills/python-expert/SKILL.md
 ```
 
 ```pcl
+// ⛔ compiles inside a project (a pcl.json at the root) that has these two
+// SKILL.md files — verified by running `pcl check` from such a project
+// (2026-12-20); parsed with no project, both `from` references are
+// E_SEMANTIC_166.
 skill PythonExpert from "python-expert"              // .claude/skills/python-expert/SKILL.md
 skill Review from "./skills/review/SKILL.md"         // or a path relative to this file
 
@@ -351,10 +450,22 @@ The SKILL.md is read by the loader (`pcl check`, `run`, `gen`, `eval`, the
 editor), never by the compiler, and only inside the project. Its text is added
 to the system prompt with attribution; its `allowed-tools` are held to the
 persona's tool policy. A reference that cannot be read — not installed, outside
-the project, a registry or URL reference — is an error, never a silent string.
+the project, a URL, a registry reference the project has not opted into — is an
+error, never a silent string.
 
-A `skills { }` item is prose: `skills { "@claude-code/code-review" }` is
-refused (`E_SEMANTIC_128`), because nothing would resolve it. See
+A skill of the standard library this PCL installation carries is read the
+same way: `skill TypeScriptExpert from "stdlib/languages/typescript-expert"`.
+(The standard library is the one shipped with the PCL running the program:
+its text follows the PCL version.)
+
+A `skills { }` item describes: it is prose, or a path the loader reads:
+`skills { "stdlib/languages/python-expert" }` or
+`skills { "./skills/review/SKILL.md" }` composes that SKILL.md exactly as
+`skill … from` plus `requires(...)` would. A path it cannot read compiles,
+stays a label, and is reported (`E_SEMANTIC_201`, a warning — the only
+unresolved reference that does not stop the build).
+`skills { "@claude-code/code-review" }` is refused (`E_SEMANTIC_128`),
+because nothing would resolve it. See
 [`skill … from`](reference/LANGUAGE.md#skills-from-a-skillmd) for what is
 composed and what is only reported.
 
@@ -468,14 +579,14 @@ the runtime enforces.
 
 ```pcl
 persona BaseAgent {
-  skills: ["Basic reasoning", "Communication"]
+  skills { "Basic reasoning", "Communication" }
   constraints {
     "Be helpful and harmless"
   }
 }
 
 persona SpecializedAgent extends BaseAgent {
-  skills: ["Domain expertise"]
+  skills { "Domain expertise" }
   // Inherits skills and constraints from BaseAgent
 }
 ```
@@ -666,6 +777,11 @@ diagnostics are in the [language reference](reference/LANGUAGE.md#state-machines
 ### Snapshot and Restore
 
 ```pcl
+persona Step1 { intent: "gather the input data" }
+persona Step2 { intent: "validate the gathered data" }
+persona Step3 { intent: "transform the validated data" }
+persona Step4 { intent: "publish the transformed data" }
+
 workflow LongRunning {
   steps: Step1 -> Step2 -> Step3 -> Step4
   timeout: 3600s
@@ -723,6 +839,9 @@ workflow Resilient {
 ### Fallback Chains
 
 ```pcl
+persona PRIMARY { intent: "handle the request in full" }
+persona BACKUP  { intent: "produce a reduced answer when the primary is unavailable" }
+
 workflow ReliableExecution {
   steps: PRIMARY
   fallback: BACKUP
@@ -734,12 +853,9 @@ workflow ReliableExecution {
 
 ## Learn More
 
-- **Type System _(not written)_** - Types in PCL
-- **Commands Reference _(not written)_** - CLI commands
-- **[Getting Started](guides/GETTING-STARTED-CURRENT.md)** - Practical tutorial
-- **[Skills Guide](skills/SKILLS_INTEGRATION_GUIDE.md)** - Working with skills
-- **Workflow Patterns _(not written)_** - Common patterns
-
----
-
-**Last Updated:** 2026-02-02
+- **[Getting Started: Writing Personas](guides/GETTING-STARTED.md)** — the tutorial after the Quick Start
+- **[Language Reference](reference/LANGUAGE.md)** — every construct, with its diagnostics; [Type System](reference/LANGUAGE.md#type-system)
+- **[Command reference](reference/COMMANDS.md)** — driving a live runtime
+- **[Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md)** — composing skills
+- **[Governed Execution](guides/GOVERNED-EXECUTION.md)** — gates, verifiers and failure policies in a host
+- **[How PCL Works](HOW_PCL_WORKS.md)** — the compiler and the runtime behind these concepts

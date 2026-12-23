@@ -89,7 +89,11 @@ team DevTeam {
           )
         )
       ).toEqual([
-        d('E_PARSE_001', '5:1', 'Expected "/" in quorum expression at 5:1'),
+        d(
+          'E_PARSE_001',
+          '5:1',
+          '`quorum` is a share of the team, not a count at 5:1'
+        ),
       ]);
     });
 
@@ -144,7 +148,7 @@ team TestTeam {
       });
     });
 
-    it('should detect circular team references, from both teams', () => {
+    it('should refuse each team member that is a team, which refuses the cycle', () => {
       expect(
         compileReport(
           `
@@ -165,14 +169,14 @@ team TeamB {
         parse: [],
         errors: [
           d(
-            'E_SEMANTIC_004',
-            '3:1',
-            'Circular team reference detected: TeamA -> TeamB -> TeamA'
+            'E_SEMANTIC_232',
+            '4:20',
+            'TeamB is a team, not a persona — nested teams are not supported'
           ),
           d(
-            'E_SEMANTIC_004',
-            '8:1',
-            'Circular team reference detected: TeamB -> TeamA -> TeamB'
+            'E_SEMANTIC_232',
+            '9:20',
+            'TeamA is a team, not a persona — nested teams are not supported'
           ),
         ],
         warnings: [],
@@ -280,7 +284,7 @@ persona Person${i} {
       expect(Date.now() - analyzeStarted).toBeLessThan(2000);
     });
 
-    it('should handle deeply nested team structures without a false cycle', () => {
+    it('should refuse each level of a nested team structure once, at its member', () => {
       const program = programOf(
         `
 persona Alice { description: "A" }
@@ -304,7 +308,9 @@ team Level3 {
       `.trim()
       );
 
-      expect(diagnosticsOf(analyze(program))).toEqual([]);
+      expect(
+        diagnosticsOf(analyze(program)).map((x) => `${x.code} ${x.at}`)
+      ).toEqual(['E_SEMANTIC_232 11:18', 'E_SEMANTIC_232 16:20']);
     });
   });
 

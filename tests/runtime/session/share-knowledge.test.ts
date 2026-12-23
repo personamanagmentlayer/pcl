@@ -14,7 +14,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../../src/parser';
 import {
   createRuntime,
   type Message,
@@ -37,6 +36,7 @@ import {
   type AuditEntry,
 } from '../../../src/audit';
 import { MemorySink } from '../../audit/helpers';
+import { parseAnalysed } from '../../helpers/analysed';
 
 class MemoryKnowledgeStore implements KnowledgeStore {
   readonly entries = new Map<string, SharedKnowledge>();
@@ -70,8 +70,8 @@ function message(content: string): Message {
 }
 
 function setUp(script: Script, source = CAST) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   const provider = new ScriptedProvider({ script });
   const sent: GenerationRequest[] = [];
@@ -392,8 +392,8 @@ describe('the host’s path: Runtime.share', () => {
 
 describe('without a knowledge store', () => {
   it('a program that declares share { } is refused at load', () => {
-    const parsed = parse(CAST);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(CAST);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     const runtime = createRuntime({});
     expect(() => runtime.load(parsed.value.program)).toThrow(
       'pass RuntimeConfig.knowledgeStore'

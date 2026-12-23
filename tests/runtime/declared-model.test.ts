@@ -13,7 +13,6 @@
  */
 
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   type Message,
@@ -26,10 +25,11 @@ import {
 } from '../../src/runtime/providers';
 import { MockProvider } from '../../src/runtime/providers/mock';
 import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 function program(source: string) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -70,7 +70,7 @@ function load(
 ) {
   const runtime = createRuntime(config);
   if (provider !== null) runtime.setDefaultProvider(provider);
-  runtime.load(program(source));
+  runtime.load(program(source), hostVouched());
   return runtime;
 }
 
@@ -140,26 +140,32 @@ describe('ownership at load (D7.3)', () => {
     ).toThrow(ModelNotOwnedError);
   });
 
-  it('refuses a load whose id is malformed even without the analyzer (E_SEMANTIC_161)', () => {
-    expect(() => load(PINNED('two words'), owning('two'))).toThrow(
-      /E_SEMANTIC_161/
-    );
-  });
+  itByHost(
+    'refuses a load whose id is malformed even without the analyzer (E_SEMANTIC_161)',
+    () => {
+      expect(() => load(PINNED('two words'), owning('two'))).toThrow(
+        /E_SEMANTIC_161/
+      );
+    }
+  );
 
-  it('refuses model and tier on one persona, in the body or by inheritance (E_SEMANTIC_162)', () => {
-    expect(() =>
-      load(
-        'persona R { intent: "x" tier: deep model: "mock-turbo" }',
-        owning('mock-')
-      )
-    ).toThrow(/E_SEMANTIC_162/);
-    expect(() =>
-      load(
-        'persona Base { intent: "x" tier: deep }\npersona R extends Base { intent: "y" model: "mock-turbo" }',
-        owning('mock-')
-      )
-    ).toThrow(/E_SEMANTIC_162/);
-  });
+  itByHost(
+    'refuses model and tier on one persona, in the body or by inheritance (E_SEMANTIC_162)',
+    () => {
+      expect(() =>
+        load(
+          'persona R { intent: "x" tier: deep model: "mock-turbo" }',
+          owning('mock-')
+        )
+      ).toThrow(/E_SEMANTIC_162/);
+      expect(() =>
+        load(
+          'persona Base { intent: "x" tier: deep }\npersona R extends Base { intent: "y" model: "mock-turbo" }',
+          owning('mock-')
+        )
+      ).toThrow(/E_SEMANTIC_162/);
+    }
+  );
 });
 
 describe('ownership before a provider setter mutates (D7.7)', () => {

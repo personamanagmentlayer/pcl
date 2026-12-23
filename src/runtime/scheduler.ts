@@ -11,6 +11,8 @@
  * @version 1.0.0
  */
 
+import { requireHandler } from './events/dispatch';
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPES
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -22,7 +24,20 @@ export interface Task<T = unknown> {
   readonly priority: TaskPriority;
   readonly fn: () => Promise<T>;
   readonly signal?: AbortSignal;
-  readonly timeout?: number;
+  /**
+   * Milliseconds the task may run once started; `null` sets no timer, for
+   * work whose own signal bounds it (the scheduler cannot cancel what it
+   * runs, so a timer would only orphan it). Absent: `defaultTimeout`.
+   */
+  readonly timeout?: number | null;
+}
+
+/** A slot asked for with {@link TaskScheduler.acquire}. */
+export interface SlotRequest {
+  readonly id?: string;
+  readonly priority?: TaskPriority;
+  /** Aborted while queued, the request is withdrawn and refused. */
+  readonly signal?: AbortSignal;
 }
 
 export interface ScheduledTask<T = unknown> extends Task<T> {
@@ -106,11 +121,54 @@ export class TaskScheduler {
 
   constructor(options: Partial<SchedulerOptions> = {}) {
     this.options = { ...DEFAULT_OPTIONS, ...options };
+    const { maxConcurrent, defaultTimeout } = this.options;
+    // A limit of 0 queued every task forever; NaN admitted every one.
+    if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1) {
+      throw new RangeError(
+        `maxConcurrent must be a positive integer; got ${String(maxConcurrent)}`
+      );
+    }
+    if (!Number.isFinite(defaultTimeout) || defaultTimeout <= 0) {
+      throw new RangeError(
+        `defaultTimeout must be a positive number of milliseconds; got ${String(defaultTimeout)}`
+      );
+    }
+  }
+
+  /**
+   * Waits for a slot and holds it until the returned function is called —
+   * for work that is not one promise, such as a stream consumed elsewhere.
+   * The slot counts toward `maxConcurrent`, is queued by priority, and is
+   * reported like any task; releasing twice is harmless.
+   */
+  acquire(request: SlotRequest = {}): Promise<() => void> {
+    return new Promise((granted, refused) => {
+      let done!: () => void;
+      const held = new Promise<void>((resolve) => {
+        done = resolve;
+      });
+      let released = false;
+      const release = (): void => {
+        if (released) return;
+        released = true;
+        done();
+      };
+      this.schedule<void>({
+        ...(request.id !== undefined && { id: request.id }),
+        priority: request.priority ?? 'normal',
+        ...(request.signal !== undefined && { signal: request.signal }),
+        timeout: null,
+        fn: () => {
+          granted(release);
+          return held;
+        },
+      }).catch(refused);
+    });
   }
 
   /** Subscribe to what happens to each task; returns the unsubscribe. */
   on(handler: SchedulerEventHandler): () => void {
-    this.handlers.add(handler);
+    this.handlers.add(requireHandler(handler, 'scheduler.on()'));
     return () => this.handlers.delete(handler);
   }
 
@@ -135,11 +193,19 @@ export class TaskScheduler {
         priority: task.priority,
         fn: task.fn,
         signal: task.signal,
-        timeout: task.timeout ?? this.options.defaultTimeout,
+        timeout:
+          task.timeout === undefined
+            ? this.options.defaultTimeout
+            : task.timeout,
         resolve: resolve as (value: unknown) => void,
         reject,
         enqueuedAt: new Date(),
       };
+
+      if (scheduledTask.signal?.aborted) {
+        reject(new Error(`Task ${scheduledTask.id} aborted`));
+        return;
+      }
 
       // Add to queue
       this.queue.push(scheduledTask);
@@ -148,6 +214,22 @@ export class TaskScheduler {
         taskId: scheduledTask.id,
         priority: scheduledTask.priority,
       });
+      // Aborted while it waits: withdrawn, not left to start and fail.
+      scheduledTask.signal?.addEventListener(
+        'abort',
+        () => {
+          const index = this.queue.indexOf(scheduledTask);
+          if (index === -1) return;
+          this.queue.splice(index, 1);
+          this.emit({
+            type: 'task:cancelled',
+            taskId: scheduledTask.id,
+            priority: scheduledTask.priority,
+          });
+          reject(new Error(`Task ${scheduledTask.id} aborted`));
+        },
+        { once: true }
+      );
 
       // Sort by priority (higher priority first)
       this.sortQueue();
@@ -313,7 +395,8 @@ export class TaskScheduler {
   }
 
   private async executeWithTimeout<T>(task: ScheduledTask<T>): Promise<T> {
-    const timeout = task.timeout ?? this.options.defaultTimeout;
+    const timeout =
+      task.timeout === undefined ? this.options.defaultTimeout : task.timeout;
 
     // The timer and the abort listener are released however the race ends:
     // left armed, every completed task kept a timer alive for its whole
@@ -321,9 +404,11 @@ export class TaskScheduler {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
     const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        reject(new Error(`Task ${task.id} timed out after ${timeout}ms`));
-      }, timeout);
+      if (timeout !== null) {
+        timer = setTimeout(() => {
+          reject(new Error(`Task ${task.id} timed out after ${timeout}ms`));
+        }, timeout);
+      }
       onAbort = () => reject(new Error(`Task ${task.id} aborted`));
       if (task.signal?.aborted) onAbort();
       else task.signal?.addEventListener('abort', onAbort, { once: true });

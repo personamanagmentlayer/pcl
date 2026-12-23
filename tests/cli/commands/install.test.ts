@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from 'fs';
 import { mkdir, writeFile, readFile, rm } from 'fs/promises';
 import { join } from 'path';
 import { installCommand } from '../../../src/cli/commands/install';
+import { updateLockFile } from '../../../src/build/lock-file';
 import type {
   PCLPackage,
   PCLLockFile,
@@ -36,6 +37,35 @@ async function registryWith(
   });
 
   for (const entry of published) {
+    // A scoped name is one artifact whose versions follow one another: its
+    // slug is its name, unique among live artifacts (ADR-079).
+    if (entry.name.startsWith('@')) {
+      const held = await registry.readBySlug(entry.name);
+      if (!held.ok) throw new Error(held.error.message);
+      const written =
+        held.value === null
+          ? await registry.create({
+              type: ArtifactType.SKILL,
+              metadata: { name: entry.name, version: entry.version, tags: [] },
+              source:
+                entry.source ?? `skill ${entry.name} { category: "test" }`,
+              stats: { downloads: 0, stars: 0, views: 0 },
+              published: true,
+              deleted: false,
+            })
+          : await registry.update(held.value.id, {
+              metadata: { version: entry.version },
+              source:
+                entry.source ??
+                `skill ${entry.name} { category: "test" } // ${entry.version}`,
+            });
+      if (!written.ok) {
+        throw new Error(
+          `Could not publish ${entry.name}@${entry.version}: ${written.error.message}`
+        );
+      }
+      continue;
+    }
     const created = await registry.create({
       type: ArtifactType.SKILL,
       metadata: {
@@ -81,6 +111,52 @@ vi.mock('fs');
 vi.mock('fs/promises');
 
 /**
+ * The lock is written by `updateLockFile` (ADR-081 R4.7) — an exclusive
+ * `pcl-lock.json.lock` around a read-modify-write through a temporary file of
+ * unique name, proven on a real disk in `tests/build/lock-file.test.ts`. With
+ * `fs` mocked here, it is replaced by a recorder that reads the lock the
+ * mocked `readFileSync` serves, applies the install's update, and keeps what
+ * would be written in `writtenLocks`.
+ */
+const { writtenLocks } = vi.hoisted(() => ({
+  writtenLocks: [] as { root: string; lock: PCLLockFile }[],
+}));
+vi.mock('../../../src/build/lock-file', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../../src/build/lock-file')>();
+  const fs = await import('fs');
+  const path = await import('path');
+  return {
+    ...actual,
+    updateLockFile: vi.fn(
+      async (
+        root: string,
+        update: (current: PCLLockFile | null) => unknown,
+        options: { onUnreadable?: (message: string) => unknown } = {}
+      ) => {
+        const file = path.join(root, 'pcl-lock.json');
+        const text = fs.existsSync(file)
+          ? String(fs.readFileSync(file, 'utf-8'))
+          : null;
+        const read = actual.parseLockText(text);
+        let current: PCLLockFile | null;
+        if (read.ok) current = read.lock;
+        else if (options.onUnreadable !== undefined) {
+          current = options.onUnreadable(read.message) as PCLLockFile | null;
+        } else throw new actual.LockFileError(read.message);
+        const next = (await update(current)) as PCLLockFile | null;
+        if (next !== null) writtenLocks.push({ root, lock: next });
+      }
+    ),
+  };
+});
+// The remote-skill step (ADR-081 D8) has its own suite: these projects
+// configure no `skillSources`, and it is answered as a no-op.
+vi.mock('../../../src/cli/commands/remote-skills', () => ({
+  installRemoteSkills: vi.fn(async () => true),
+}));
+
+/**
  * Everything these tests name, in a manifest or on the command line.
  *
  * A dependency absent from this list is refused by `installCommand`, which is
@@ -100,8 +176,8 @@ const PUBLISHED = [
   { name: 'new-lib', version: '1.0.0' },
   { name: 'dev-lib', version: '1.0.0' },
   { name: 'some-lib', version: '1.0.0' },
-  { name: '@scope/package', version: '1.0.0' },
-  { name: '@scope/package', version: '2.0.0' },
+  { name: '@scope/package/tool', version: '1.0.0' },
+  { name: '@scope/package/tool', version: '2.0.0' },
 ];
 
 describe('PCL Install Command', () => {
@@ -116,6 +192,7 @@ describe('PCL Install Command', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    writtenLocks.length = 0;
     consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -179,11 +256,7 @@ describe('PCL Install Command', () => {
           recursive: true,
         }
       );
-      expect(writeFile).toHaveBeenCalledWith(
-        join(mockCwd, 'pcl-lock.json.tmp'),
-        expect.any(String),
-        'utf-8'
-      );
+      expect(writtenLocks.map((entry) => entry.root)).toEqual([join(mockCwd)]);
     });
 
     it('should load and validate pcl.json successfully', async () => {
@@ -468,13 +541,13 @@ describe('PCL Install Command', () => {
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
 
-      await installCommand(['@scope/package'], {
+      await installCommand(['@scope/package/tool'], {
         save: true,
         registry: await registryWith(PUBLISHED),
       });
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('@scope/package')
+        expect.stringContaining('@scope/package/tool')
       );
     });
 
@@ -489,13 +562,13 @@ describe('PCL Install Command', () => {
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
 
-      await installCommand(['@scope/package@2.0.0'], {
+      await installCommand(['@scope/package/tool@2.0.0'], {
         save: true,
         registry: await registryWith(PUBLISHED),
       });
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('@scope/package@2.0.0')
+        expect.stringContaining('@scope/package/tool@2.0.0')
       );
     });
 
@@ -540,11 +613,8 @@ describe('PCL Install Command', () => {
 
       await installCommand([], { registry: await registryWith(PUBLISHED) });
 
-      expect(writeFile).toHaveBeenCalledWith(
-        expect.stringContaining('pcl-lock.json'),
-        expect.any(String),
-        'utf-8'
-      );
+      expect(writtenLocks).toHaveLength(1);
+      expect(writtenLocks[0]!.lock.dependencies?.['lib-a']).toBeDefined();
     });
 
     it('should use existing lock file versions', async () => {
@@ -589,16 +659,10 @@ describe('PCL Install Command', () => {
       // "resolve" it: `maxSatisfying` never ran over `^1.0.0`, which a
       // registry that later stopped publishing 1.2.3 could otherwise have
       // silently resolved to a different version than the one locked.
-      const generateLockFileRun = vi
-        .mocked(writeFile)
-        .mock.calls.find(
-          ([path]) =>
-            typeof path === 'string' && path.endsWith('pcl-lock.json.tmp')
-        );
-      expect(generateLockFileRun).toBeDefined();
-      const writtenLock = JSON.parse(String(generateLockFileRun![1]));
-      expect(writtenLock.dependencies['lib-a'].version).toBe('1.2.3');
-      expect(writtenLock.dependencies['lib-a'].integrity).toBe(
+      expect(writtenLocks).toHaveLength(1);
+      const writtenLock = writtenLocks[0]!.lock;
+      expect(writtenLock.dependencies!['lib-a']!.version).toBe('1.2.3');
+      expect(writtenLock.dependencies!['lib-a']!.integrity).toBe(
         sha256Integrity(defaultArtifactSource('lib-a'))
       );
     });
@@ -699,15 +763,10 @@ describe('PCL Install Command', () => {
         expect.stringContaining('✓ lib-a@1.3.0')
       );
 
-      const generateLockFileRun = vi
-        .mocked(writeFile)
-        .mock.calls.find(
-          ([path]) =>
-            typeof path === 'string' && path.endsWith('pcl-lock.json.tmp')
-        );
-      const writtenLock = JSON.parse(String(generateLockFileRun![1]));
-      expect(writtenLock.dependencies['lib-a'].version).toBe('1.3.0');
-      expect(writtenLock.dependencies['lib-a'].integrity).toBe(
+      expect(writtenLocks).toHaveLength(1);
+      const writtenLock = writtenLocks[0]!.lock;
+      expect(writtenLock.dependencies!['lib-a']!.version).toBe('1.3.0');
+      expect(writtenLock.dependencies!['lib-a']!.integrity).toBe(
         sha256Integrity(defaultArtifactSource('lib-a'))
       );
     });
@@ -735,7 +794,7 @@ describe('PCL Install Command', () => {
       );
     });
 
-    it('should handle corrupted lock file gracefully', async () => {
+    it('should refuse a corrupted lock file instead of silently re-resolving', async () => {
       const pkg: PCLPackage = {
         name: 'test-package',
         version: '1.0.0',
@@ -753,10 +812,49 @@ describe('PCL Install Command', () => {
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
 
-      await installCommand([], { registry: await registryWith(PUBLISHED) });
+      await expect(
+        installCommand([], { registry: await registryWith(PUBLISHED) })
+      ).rejects.toThrow('process.exit(1)');
+
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('could not be parsed')
+      );
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining('--update')
+      );
+      // Nothing was installed and the lock was never rewritten.
+      expect(writeFile).not.toHaveBeenCalled();
+      expect(writtenLocks).toEqual([]);
+    });
+
+    it('should re-resolve and regenerate a corrupted lock file under --update', async () => {
+      const pkg: PCLPackage = {
+        name: 'test-package',
+        version: '1.0.0',
+        dependencies: {
+          'lib-a': '1.0.0',
+        },
+      };
+
+      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(readFileSync).mockImplementation((path) => {
+        if (path === mockConfigPath) return JSON.stringify(pkg);
+        if (path === mockLockPath) return 'invalid json{';
+        return '';
+      });
+      vi.mocked(mkdir).mockResolvedValue(undefined);
+      vi.mocked(writeFile).mockResolvedValue(undefined);
+
+      await installCommand([], {
+        update: true,
+        registry: await registryWith(PUBLISHED),
+      });
 
       expect(consoleWarnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Could not parse pcl-lock.json')
+        expect.stringContaining('could not be parsed')
+      );
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining('✓ Updated pcl-lock.json')
       );
     });
   });
@@ -804,7 +902,7 @@ describe('PCL Install Command', () => {
       vi.mocked(writeFile).mockResolvedValue(undefined);
 
       await expect(
-        installCommand(['lib-a@1.0.0', 'lib-b@1.0.0'], {
+        installCommand(['lib-a@1.0.0', 'lib-b@2.0.0'], {
           save: true,
           registry: await registryWith(PUBLISHED),
         })
@@ -813,6 +911,32 @@ describe('PCL Install Command', () => {
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining('1 succeeded, 1 failed')
       );
+    });
+
+    it('writes nothing when one requested package cannot be resolved (ADR-077 D5)', async () => {
+      const pkg: PCLPackage = { name: 'test-package', version: '1.0.0' };
+      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(readFileSync).mockReturnValue(JSON.stringify(pkg));
+      vi.mocked(mkdir).mockResolvedValue(undefined);
+      vi.mocked(writeFile).mockResolvedValue(undefined);
+
+      await expect(
+        installCommand(['lib-a@1.0.0', 'lib-b@1.0.0'], {
+          save: true,
+          registry: await registryWith(PUBLISHED),
+        })
+      ).rejects.toThrow('process.exit(1)');
+
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'No published version of "lib-b" satisfies 1.0.0. Available: 2.0.0'
+        )
+      );
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Nothing was installed.')
+      );
+      expect(vi.mocked(mkdir)).not.toHaveBeenCalled();
+      expect(vi.mocked(writeFile)).not.toHaveBeenCalled();
     });
 
     it('should exit with code 1 on any installation failure', async () => {
@@ -898,10 +1022,12 @@ describe('PCL Install Command', () => {
         registry: await registryWith(PUBLISHED),
       });
 
+      // A temporary name unique to this write, created exclusively, then
+      // renamed over pcl.json: two commands never share one (ADR-081 R4.7).
       expect(writeFile).toHaveBeenCalledWith(
-        expect.stringContaining('.tmp'),
+        expect.stringMatching(/pcl\.json\.\d+\.[0-9a-f]{12}\.tmp$/),
         expect.any(String),
-        'utf-8'
+        expect.objectContaining({ flag: 'wx' })
       );
     });
 
@@ -923,11 +1049,15 @@ describe('PCL Install Command', () => {
 
       await installCommand([], { registry: await registryWith(PUBLISHED) });
 
-      expect(writeFile).toHaveBeenCalledWith(
-        expect.stringContaining('pcl-lock.json.tmp'),
-        expect.any(String),
-        'utf-8'
+      // Through the one lock writer: exclusive lock, unique temporary file,
+      // rename (ADR-081 R4.7) — its atomicity is proven on a real disk in
+      // tests/build/lock-file.test.ts.
+      expect(vi.mocked(updateLockFile)).toHaveBeenCalledWith(
+        join(mockCwd),
+        expect.any(Function),
+        expect.any(Object)
       );
+      expect(writtenLocks).toHaveLength(1);
     });
   });
 

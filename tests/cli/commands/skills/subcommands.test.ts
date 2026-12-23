@@ -542,7 +542,7 @@ describe('pcl skill publish and search', () => {
       );
 
       const { code, out } = await cli(
-        ['skill', 'publish', 'no-version.md'],
+        ['skill', 'publish', 'no-version.md', '--package', '@demo/kit'],
         dir
       );
 
@@ -578,6 +578,8 @@ describe('pcl skill publish and search', () => {
           'skill',
           'publish',
           '.claude/skills/demo-skill.md',
+          '--package',
+          '@demo/kit',
           '--public',
           '--tags',
           'demo,language',
@@ -604,7 +606,7 @@ describe('pcl skill publish and search', () => {
 
       expect(found.code).toBe(0);
       expect(found.out).toContain('Found 1 skill(s)');
-      expect(found.out).toContain('demo-skill');
+      expect(found.out).toContain('@demo/kit/demo-skill');
       // The compiled figures travel with the artifact, so the detail block is
       // not a row of N/A.
       expect(found.out).not.toContain('Tokens: N/A');
@@ -647,7 +649,14 @@ describe('pcl skill publish and search', () => {
 
       const arg = sub === 'search' ? 'anything' : 'versioned.md';
       const { code, out } = await cli(
-        ['skill', sub, arg, '--backend', 'nope'],
+        [
+          'skill',
+          sub,
+          arg,
+          '--backend',
+          'nope',
+          ...(sub === 'publish' ? ['--package', '@demo/kit'] : []),
+        ],
         dir
       );
 

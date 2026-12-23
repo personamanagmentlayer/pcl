@@ -58,6 +58,8 @@ export interface AnalyticsAdapterConfig {
 export const ANALYTICS_EVENT_NAMES: Readonly<Record<RuntimeEventType, string>> =
   {
     'persona:activated': 'Persona Activated',
+    'runtime:load-unanalysed': 'Program Loaded Without Analysis',
+    'workflow:inline': 'Inline Workflow Analysed or Saved',
     'hook:invoked': 'Lifecycle Hook Invoked',
     'persona:autonomous': 'Persona Loaded Autonomous',
     'persona:requirement-bypassed': 'Persona Requirement Bypassed',
@@ -92,11 +94,13 @@ export const ANALYTICS_EVENT_NAMES: Readonly<Record<RuntimeEventType, string>> =
     'team:merge': 'Team Responses Merged',
     'team:custom-merge': 'Team Custom Merge',
     'persona:memory-view': 'Persona Memory View Changed',
+    'persona:memory-managed': 'Persona Memory Managed',
     'persona:cache-hit': 'Persona Cache Hit',
     'persona:outcome': 'Persona Call Outcome',
     'persona:escalation': 'Persona Escalated on Low Confidence',
     'team:member-outcome': 'Team Member Outcome',
     'knowledge:shared': 'Knowledge Shared',
+    'persona:memory-written': 'Persona Memory Written',
     'session:forgotten': 'Session Memory Erased',
     'team:debate-round': 'Team Debate Round',
     'router:selected': 'Router Selected a Target',

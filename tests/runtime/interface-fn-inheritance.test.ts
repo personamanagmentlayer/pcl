@@ -16,7 +16,6 @@ import {
   parseEntry,
   verifyAuditLog,
 } from '../../src/audit';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   type Message,
@@ -29,6 +28,7 @@ import {
 } from '../../src/eval/scripted-provider';
 import { MemorySink } from '../audit/helpers';
 import type * as AST from '../../src/ast';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 function message(content: string): Message {
   return {
@@ -42,8 +42,8 @@ function message(content: string): Message {
 }
 
 function programOf(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -85,7 +85,7 @@ function build(options: {
   runtime.on((event) => {
     events.push(event);
   });
-  runtime.load(programOf(options.source));
+  runtime.load(programOf(options.source), hostVouched());
   return { runtime, provider, events, sink };
 }
 
@@ -240,7 +240,7 @@ persona C extends P { intent: "c" fn search(q: String) -> { hits: Array<String> 
 });
 
 describe('a program the analyzer would refuse fails closed at load', () => {
-  it('refuses a conflict at load (E_SEMANTIC_129)', () => {
+  itByHost('refuses a conflict at load (E_SEMANTIC_129)', () => {
     expect(() =>
       build({
         source: `${SEARCHABLE}
@@ -255,21 +255,24 @@ persona A implements Searchable, Indexable { intent: "x" }`,
     ).toThrow(/E_SEMANTIC_129/);
   });
 
-  it('refuses a redefinition that changes the shape at load (E_SEMANTIC_130)', () => {
-    expect(() =>
-      build({
-        source: `${SEARCHABLE}
+  itByHost(
+    'refuses a redefinition that changes the shape at load (E_SEMANTIC_130)',
+    () => {
+      expect(() =>
+        build({
+          source: `${SEARCHABLE}
 persona A implements Searchable { intent: "x" fn search(path: String) -> { found: Bool } }`,
-        script: {},
-        handlers: {
-          'Searchable::search': async () => ({ hits: [] }),
-          'A::search': async () => ({ found: true }),
-        },
-      })
-    ).toThrow(/E_SEMANTIC_130/);
-  });
+          script: {},
+          handlers: {
+            'Searchable::search': async () => ({ hits: [] }),
+            'A::search': async () => ({ found: true }),
+          },
+        })
+      ).toThrow(/E_SEMANTIC_130/);
+    }
+  );
 
-  it('refuses an implements naming no interface at load', () => {
+  itByHost('refuses an implements naming no interface at load', () => {
     expect(() =>
       build({
         source: 'persona A implements Nope { intent: "x" }',
@@ -292,18 +295,21 @@ persona A implements Searchable { intent: "x" fn search(path: String) -> { found
 });
 
 describe('the tool policy, by tool name (T13)', () => {
-  it('never offers nor invokes an inherited capability the denylist names', async () => {
-    const { ran, handlers } = recording();
-    const h = build({
-      source: `${SEARCHABLE}
+  itByHost(
+    'never offers nor invokes an inherited capability the denylist names',
+    async () => {
+      const { ran, handlers } = recording();
+      const h = build({
+        source: `${SEARCHABLE}
 persona Librarian implements Searchable { intent: "x" tools: { denylist: [{ id: "search" }] } }`,
-      script: SEARCH_ONCE('Librarian'),
-      handlers,
-    });
-    await h.runtime.getPersona('Librarian')!.process(message('find'));
-    expect(h.provider.requests[0]!.tools).toEqual([]);
-    expect(ran).toEqual([]);
-  });
+        script: SEARCH_ONCE('Librarian'),
+        handlers,
+      });
+      await h.runtime.getPersona('Librarian')!.process(message('find'));
+      expect(h.provider.requests[0]!.tools).toEqual([]);
+      expect(ran).toEqual([]);
+    }
+  );
 });
 
 describe('swaps reach what an override or an interface changes (T20)', () => {
@@ -406,17 +412,20 @@ describe('the optional `override` marker at run time (ADR-040 addendum)', () => 
     );
   });
 
-  it('refuses at load an override that redefines nothing (E_SEMANTIC_133), unanalyzed', () => {
-    expect(() =>
-      build({
-        source: `${SEARCHABLE}
+  itByHost(
+    'refuses at load an override that redefines nothing (E_SEMANTIC_133), unanalyzed',
+    () => {
+      expect(() =>
+        build({
+          source: `${SEARCHABLE}
 persona A implements Searchable { intent: "x" override fn serch(q: String) -> { hits: Array<String> } }`,
-        script: {},
-        handlers: {
-          'Searchable::search': async () => ({ hits: [] }),
-          serch: async () => ({ hits: [] }),
-        },
-      })
-    ).toThrow(/"serch" \(override-without-inherited\).*133/);
-  });
+          script: {},
+          handlers: {
+            'Searchable::search': async () => ({ hits: [] }),
+            serch: async () => ({ hits: [] }),
+          },
+        })
+      ).toThrow(/"serch" \(override-without-inherited\).*133/);
+    }
+  );
 });

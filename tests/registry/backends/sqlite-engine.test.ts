@@ -537,7 +537,7 @@ describe('SQLiteBackend.connect() migrates the database', () => {
     expect(declared.length).toBeGreaterThan(20);
 
     inspect((db) => {
-      expect(userVersion(db)).toBe(5);
+      expect(userVersion(db)).toBe(10);
       const present = objects(db);
       // 005: the files of artefacts and versions (ADR-067 D12).
       for (const table of ['artifacts', 'versions']) {
@@ -549,6 +549,8 @@ describe('SQLiteBackend.connect() migrates the database', () => {
           ).map((column) => column.name)
         ).toContain('files');
       }
+      // 007: organisations (ADR-079).
+      expect(present).toContain('organizations');
       // 004: accounts, sessions, and the yank columns of versions.
       expect(present).toContain('accounts');
       expect(present).toContain('sessions');
@@ -563,8 +565,35 @@ describe('SQLiteBackend.connect() migrates the database', () => {
         // Dropped by 002 and 003 respectively.
         if (name === 'trigger_artifacts_version_snapshot') continue;
         if (name === 'trigger_artifacts_updated_at') continue;
+        // Dropped with the 001 audit table, which 006 rebuilds.
+        if (name.startsWith('idx_audit_log_')) continue;
         expect(present).toContain(name);
       }
+      // 006: the audit trail, rebuilt with its own indexes (ADR-075).
+      const auditColumns = (
+        db.prepare('PRAGMA table_info(audit_log)').all() as { name: string }[]
+      ).map((column) => column.name);
+      expect(auditColumns).toEqual([
+        'id',
+        'at',
+        'principal',
+        'action',
+        'outcome',
+        'artifact_id',
+        'details',
+        'ip_address',
+        'user_agent',
+      ]);
+      for (const index of [
+        'idx_audit_log_at',
+        'idx_audit_log_artifact',
+        'idx_audit_log_principal',
+      ]) {
+        expect(present).toContain(index);
+      }
+      expect(db.prepare('PRAGMA foreign_key_list(audit_log)').all()).toEqual(
+        []
+      );
       // 003: the star relation exists, and no trigger rewrites updated_at.
       expect(present).toContain('artifact_stars');
       expect(present).not.toContain('trigger_artifacts_updated_at');
@@ -649,7 +678,7 @@ describe('SQLiteBackend.connect() migrates the database', () => {
     await backend.disconnect();
 
     inspect((db) => {
-      expect(userVersion(db)).toBe(5);
+      expect(userVersion(db)).toBe(10);
       expect(objects(db)).not.toContain('trigger_artifacts_version_snapshot');
     });
   });
@@ -708,7 +737,7 @@ describe('SQLiteBackend.connect() migrates the database', () => {
     expect(listed.ok && listed.value.map((a) => a.id)).toEqual(['v3']);
     await backend.disconnect();
 
-    inspect((db) => expect(userVersion(db)).toBe(5));
+    inspect((db) => expect(userVersion(db)).toBe(10));
   });
 
   it('keeps accounts, sessions and a yank across closing and reopening the file', async () => {
@@ -780,15 +809,290 @@ describe('SQLiteBackend.connect() migrates the database', () => {
     await third.disconnect();
   });
 
+  it('upgrades a version-5 database to 6, carrying a 001 audit row into the rebuilt trail', async () => {
+    inspect((db) => {
+      for (const name of [
+        '001_initial_schema.sql',
+        '002_object_access.sql',
+        '003_artifact_stars.sql',
+        '004_accounts_and_yank.sql',
+        '005_artifact_files.sql',
+      ]) {
+        db.exec(readFileSync(join(MIGRATIONS_DIR, name), 'utf8'));
+      }
+      db.prepare(
+        "INSERT INTO audit_log (id, user_id, artifact_id, action, details, created_at) VALUES ('old-1', 'local:ada', NULL, 'artifact.delete', '{}', '2026-12-01 10:00:00')"
+      ).run();
+      expect(userVersion(db)).toBe(5);
+    });
+
+    const backend = new SQLiteBackend({ filename: file });
+    const connected = await backend.connect();
+    if (!connected.ok) throw new Error(connected.error.message);
+    const page = await backend.queryAudit({ offset: 0, limit: 10 });
+    await backend.disconnect();
+
+    expect(page.ok && page.value).toEqual([
+      {
+        id: 'old-1',
+        at: new Date('2026-12-01T10:00:00.000Z'),
+        principal: 'local:ada',
+        action: 'artifact.delete',
+        outcome: 'completed',
+        artifactId: null,
+        details: {},
+        ipAddress: null,
+        userAgent: null,
+      },
+    ]);
+    inspect((db) => expect(userVersion(db)).toBe(10));
+  });
+
+  it('applies 006 only together with the version it records', () => {
+    expect(
+      readFileSync(join(MIGRATIONS_DIR, '006_audit_trail.sql'), 'utf8').trim()
+    ).toMatch(/PRAGMA user_version = 6;$/);
+  });
+
+  it('applies 007 only together with the version it records', () => {
+    expect(
+      readFileSync(join(MIGRATIONS_DIR, '007_organizations.sql'), 'utf8').trim()
+    ).toMatch(/PRAGMA user_version = 7;$/);
+  });
+
+  it('applies 008 only together with the version it records', () => {
+    expect(
+      readFileSync(
+        join(MIGRATIONS_DIR, '008_package_manifest.sql'),
+        'utf8'
+      ).trim()
+    ).toMatch(/PRAGMA user_version = 8;$/);
+  });
+
+  it('applies 009 only together with the version it records', () => {
+    expect(
+      readFileSync(join(MIGRATIONS_DIR, '009_full_text.sql'), 'utf8').trim()
+    ).toMatch(/PRAGMA user_version = 9;$/);
+  });
+
+  it('applies 010 only together with the version it records', () => {
+    expect(
+      readFileSync(
+        join(MIGRATIONS_DIR, '010_artifact_reports.sql'),
+        'utf8'
+      ).trim()
+    ).toMatch(/PRAGMA user_version = 10;$/);
+  });
+
+  it('upgrades a version-9 database to 10: what it held is kept, and reports are stored', async () => {
+    inspect((db) => {
+      for (const name of [
+        '001_initial_schema.sql',
+        '002_object_access.sql',
+        '003_artifact_stars.sql',
+        '004_accounts_and_yank.sql',
+        '005_artifact_files.sql',
+        '006_audit_trail.sql',
+        '007_organizations.sql',
+        '008_package_manifest.sql',
+        '009_full_text.sql',
+      ]) {
+        db.exec(readFileSync(join(MIGRATIONS_DIR, name), 'utf8'));
+      }
+      expect(userVersion(db)).toBe(9);
+      expect(objects(db)).not.toContain('artifact_reports');
+      db.prepare(
+        "INSERT INTO artifacts (id, type, name, slug, version, source, published, access_owner) VALUES ('v9', 'persona', 'Nine', 'nine', '1.0.0', 'persona Nine {}', 1, 'alice')"
+      ).run();
+    });
+
+    const backend = new SQLiteBackend({ filename: file });
+    if (!(await backend.connect()).ok) throw new Error('connect failed');
+    const read = await backend.read('v9');
+    expect(read.ok && read.value?.access?.owner).toBe('alice');
+    const filedAt = new Date('2026-12-19T10:00:00.000Z');
+    const filed = await backend.fileReport(
+      {
+        id: '5d6f9b0e-1c2a-4e3b-8f4d-0a1b2c3d4e5f',
+        artifactId: 'v9',
+        version: null,
+        reporterPrincipalId: 'user_bob',
+        reason: 'Ships a hard-coded token in its source',
+        filedAt,
+      },
+      { since: new Date(filedAt.getTime() - 86_400_000), limit: 20 }
+    );
+    expect(filed.ok).toBe(true);
+    await backend.disconnect();
+
+    inspect((db) => {
+      expect(userVersion(db)).toBe(10);
+      expect(objects(db)).toEqual(
+        expect.arrayContaining([
+          'artifact_reports',
+          'idx_artifact_reports_open',
+          'idx_artifact_reports_reporter',
+        ])
+      );
+    });
+  });
+
+  it('upgrades a version-7 database to 8: what it held has no manifest, and a new one round-trips', async () => {
+    inspect((db) => {
+      for (const name of [
+        '001_initial_schema.sql',
+        '002_object_access.sql',
+        '003_artifact_stars.sql',
+        '004_accounts_and_yank.sql',
+        '005_artifact_files.sql',
+        '006_audit_trail.sql',
+        '007_organizations.sql',
+      ]) {
+        db.exec(readFileSync(join(MIGRATIONS_DIR, name), 'utf8'));
+      }
+      expect(userVersion(db)).toBe(7);
+      db.prepare(
+        "INSERT INTO artifacts (id, type, name, slug, version, source, published, access_owner) VALUES ('v7', 'persona', 'Seven', 'seven', '1.0.0', 'persona Seven {}', 1, 'alice')"
+      ).run();
+      db.prepare(
+        "INSERT INTO versions (id, artifact_id, version, source, published) VALUES ('ver7', 'v7', '1.0.0', 'persona Seven {}', 1)"
+      ).run();
+    });
+
+    const backend = new SQLiteBackend({ filename: file });
+    const connected = await backend.connect();
+    if (!connected.ok) throw new Error(connected.error.message);
+    const old = await backend.read('v7');
+    expect(old.ok && old.value !== null && 'manifest' in old.value).toBe(false);
+    const oldVersion = await backend.getVersion('v7', '1.0.0');
+    // Recorded before 008: unknown, never an invented empty manifest.
+    expect(
+      oldVersion.ok &&
+        oldVersion.value !== null &&
+        'manifest' in oldVersion.value
+    ).toBe(false);
+
+    const manifest = {
+      dependencies: { 'code-review': '^1.0.0' },
+      peerDependencies: { base: '>=2.0.0' },
+    };
+    const updated = await backend.update('v7', {
+      metadata: { version: '1.1.0' },
+      manifest,
+    });
+    expect(updated.ok && updated.value.manifest).toEqual(manifest);
+    const recorded = await backend.createVersion({
+      artifactId: 'v7',
+      version: '1.1.0',
+      source: 'persona Seven {}',
+      manifest,
+      published: true,
+    });
+    expect(recorded.ok && recorded.value.manifest).toEqual(manifest);
+    await backend.disconnect();
+
+    inspect((db) => expect(userVersion(db)).toBe(10));
+
+    const reopened = new SQLiteBackend({ filename: file });
+    if (!(await reopened.connect()).ok) throw new Error('reconnect failed');
+    const head = await reopened.read('v7');
+    expect(head.ok && head.value?.manifest).toEqual(manifest);
+    const version = await reopened.getVersion('v7', '1.1.0');
+    expect(version.ok && version.value?.manifest).toEqual(manifest);
+    // Removed from the head with null; the recorded version keeps its own.
+    const removed = await reopened.update('v7', { manifest: null });
+    expect(removed.ok && 'manifest' in removed.value).toBe(false);
+    const kept = await reopened.getVersion('v7', '1.1.0');
+    expect(kept.ok && kept.value?.manifest).toEqual(manifest);
+    await reopened.disconnect();
+  });
+
+  it('refuses a manifest it would not store, and one it reads back malformed', async () => {
+    const backend = new SQLiteBackend({ filename: file });
+    if (!(await backend.connect()).ok) throw new Error('connect failed');
+    const created = await backend.create({
+      type: 'persona' as never,
+      metadata: { name: 'Bad', version: '1.0.0', tags: [] },
+      source: 'persona Bad {}',
+      manifest: { dependencies: { x: 'not a range' } },
+      stats: { downloads: 0, stars: 0, views: 0 },
+      published: false,
+      deleted: false,
+    });
+    expect(created.ok).toBe(false);
+    if (!created.ok) {
+      expect(created.error.code).toBe('VALIDATION_ERROR');
+      expect(created.error.message).toContain('Invalid manifest');
+    }
+    await backend.disconnect();
+
+    inspect((db) => {
+      db.prepare(
+        "INSERT INTO artifacts (id, type, name, slug, version, source, published, access_owner, manifest) VALUES ('m1', 'persona', 'Tampered', 'tampered', '1.0.0', 'persona T {}', 0, 'alice', '{\"scripts\":{}}')"
+      ).run();
+    });
+    const reopened = new SQLiteBackend({ filename: file });
+    if (!(await reopened.connect()).ok) throw new Error('reconnect failed');
+    const read = await reopened.read('m1');
+    expect(read.ok).toBe(false);
+    await reopened.disconnect();
+  });
+
+  it('upgrades a version-6 database to 7, keeping its artefacts, accounts and audit trail', async () => {
+    // A file exactly as 001-006 left it.
+    inspect((db) => {
+      for (const name of [
+        '001_initial_schema.sql',
+        '002_object_access.sql',
+        '003_artifact_stars.sql',
+        '004_accounts_and_yank.sql',
+        '005_artifact_files.sql',
+        '006_audit_trail.sql',
+      ]) {
+        db.exec(readFileSync(join(MIGRATIONS_DIR, name), 'utf8'));
+      }
+      expect(userVersion(db)).toBe(6);
+      db.prepare(
+        "INSERT INTO artifacts (id, type, name, slug, version, source, published, access_owner) VALUES ('v6', 'persona', 'Six', 'six', '1.0.0', 'persona Six {}', 1, 'alice')"
+      ).run();
+      db.prepare(
+        "INSERT INTO accounts (id, username, username_key, email, email_key, password_hash, roles, created_at, updated_at) VALUES ('user_six', 'Six', 'six', 'six@x.test', 'six@x.test', 'hash', '[\"user\"]', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')"
+      ).run();
+    });
+
+    const backend = new SQLiteBackend({ filename: file });
+    const connected = await backend.connect();
+    if (!connected.ok) throw new Error(connected.error.message);
+    const read = await backend.read('v6');
+    expect(read.ok && read.value?.access?.owner).toBe('alice');
+    const account = await backend.readAccount('user_six');
+    expect(account.ok && account.value?.username).toBe('Six');
+    const none = await backend.readOrg('acme');
+    expect(none.ok && none.value).toBeNull();
+    const claimed = await backend.claimOrg('acme', 'user_six');
+    expect(claimed.ok && claimed.value.claimed).toBe(true);
+    await backend.disconnect();
+
+    inspect((db) => expect(userVersion(db)).toBe(10));
+
+    // The claim survives closing and reopening the file.
+    const reopened = new SQLiteBackend({ filename: file });
+    if (!(await reopened.connect()).ok) throw new Error('reconnect failed');
+    const again = await reopened.claimOrg('acme', 'user_eve');
+    expect(again.ok && again.value.claimed).toBe(false);
+    expect(again.ok && again.value.org.members).toEqual(['user_six']);
+    await reopened.disconnect();
+  });
+
   it('refuses a database at a newer schema version', async () => {
-    inspect((db) => db.exec('PRAGMA user_version = 6'));
+    inspect((db) => db.exec('PRAGMA user_version = 11'));
 
     const backend = new SQLiteBackend({ filename: file });
     const connected = await backend.connect();
     expect(connected.ok).toBe(false);
     if (!connected.ok) {
       expect(connected.error.code).toBe('CONNECTION_ERROR');
-      expect(connected.error.message).toContain('schema version 6');
+      expect(connected.error.message).toContain('schema version 11');
       expect(connected.error.cause).toBeInstanceOf(Error);
     }
     inspect((db) => expect(objects(db)).toEqual([]));

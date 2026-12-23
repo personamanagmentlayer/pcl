@@ -371,7 +371,7 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '6:19',
-          message: 'Expected "/" in quorum expression at 6:19',
+          message: '`quorum` is a share of the team, not a count at 6:19',
         },
         // Read past the quorum now, the body's other faults are reported.
         {

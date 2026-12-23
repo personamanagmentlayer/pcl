@@ -251,6 +251,10 @@ __marimo__/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+*.egg-info/
+# The engine a wheel carries is a build artefact (scripts/build-engine-sea.mjs), never source.
+sdk/python/src/pcl_sdk/_engine/
 
 # SBOM, regenerated from the lockfile by `npm run security:sbom`
 sbom.json

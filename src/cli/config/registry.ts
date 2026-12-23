@@ -9,6 +9,8 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { homedir, userInfo } from 'os';
 import { join, dirname, isAbsolute, resolve } from 'path';
 import type { IBackend, Principal } from '../../registry/index.js';
+import { auditRetentionProblem } from '../../registry/audit.js';
+import { credentialFreeUrl } from '../../build/skill-sources.js';
 import { globalConfigDir, projectConfigPath } from './project-root.js';
 import {
   MemoryBackend,
@@ -16,6 +18,9 @@ import {
   SQLiteBackend,
   PostgreSQLBackend,
   MongoDBBackend,
+  ElasticsearchBackend,
+  OpenSearchBackend,
+  MeilisearchBackend,
   RegistryManager,
 } from '../../registry/index.js';
 
@@ -46,6 +51,11 @@ export interface BackendConfig {
    */
   password?: string;
   max?: number;
+  /**
+   * Days the registry keeps an audit entry (ADR-075): 1 to 3650, default 90.
+   * Applied by every command and server that opens this backend.
+   */
+  auditRetentionDays?: number;
 }
 
 /**
@@ -60,7 +70,64 @@ export const REGISTRY_PASSWORD_ENV = 'PCL_REGISTRY_PASSWORD';
 export interface CLIRegistryConfig {
   default?: string;
   backends: Record<string, BackendConfig>;
+  /**
+   * The search engine every registry opened from this configuration answers
+   * `search` with (ADR-074 D2). Absent: the backend's own full-text index.
+   */
+  search?: SearchConfig;
 }
+
+/**
+ * The registry's search engine (ADR-074 D2): Elasticsearch, OpenSearch or
+ * Meilisearch. Credentials never live here: a key naming one (`apiKey`,
+ * `masterKey`, `username`, `password`, `auth`) is refused, as is a URL
+ * carrying `user:password@`. Each engine reads its own from the environment
+ * — never another engine's, so a credential is only ever sent to the kind of
+ * server it was issued by:
+ *
+ * - `elasticsearch`: {@link SEARCH_API_KEY_ENV}, or
+ *   {@link SEARCH_USERNAME_ENV} with {@link SEARCH_PASSWORD_ENV};
+ * - `opensearch`: {@link OPENSEARCH_USERNAME_ENV} with
+ *   {@link OPENSEARCH_PASSWORD_ENV} (HTTP basic);
+ * - `meilisearch`: {@link MEILISEARCH_API_KEY_ENV}.
+ */
+export interface SearchConfig {
+  type: SearchEngineType;
+  /** `https://…`; `http://` only to a loopback host. */
+  node: string;
+  /** Index name (default `pcl-artifacts`). */
+  index?: string;
+}
+
+export type SearchEngineType = 'elasticsearch' | 'opensearch' | 'meilisearch';
+
+const SEARCH_ENGINE_TYPES: readonly SearchEngineType[] = [
+  'elasticsearch',
+  'opensearch',
+  'meilisearch',
+];
+
+export const SEARCH_API_KEY_ENV = 'PCL_REGISTRY_ES_API_KEY';
+export const SEARCH_USERNAME_ENV = 'PCL_REGISTRY_ES_USERNAME';
+export const SEARCH_PASSWORD_ENV = 'PCL_REGISTRY_ES_PASSWORD';
+export const OPENSEARCH_USERNAME_ENV = 'PCL_REGISTRY_OPENSEARCH_USERNAME';
+export const OPENSEARCH_PASSWORD_ENV = 'PCL_REGISTRY_OPENSEARCH_PASSWORD';
+export const MEILISEARCH_API_KEY_ENV = 'PCL_REGISTRY_MEILISEARCH_API_KEY';
+
+/** Where the credentials of an engine come from, as a refusal names them. */
+const SEARCH_CREDENTIAL_SOURCE: Readonly<Record<SearchEngineType, string>> = {
+  elasticsearch: `${SEARCH_API_KEY_ENV}, or ${SEARCH_USERNAME_ENV} and ${SEARCH_PASSWORD_ENV}`,
+  opensearch: `${OPENSEARCH_USERNAME_ENV} and ${OPENSEARCH_PASSWORD_ENV}`,
+  meilisearch: MEILISEARCH_API_KEY_ENV,
+};
+
+/** The search engines a configuration can name, initialized. */
+export type ConfiguredSearchEngine =
+  | ElasticsearchBackend
+  | OpenSearchBackend
+  | MeilisearchBackend;
+
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 export interface ProviderConfig {
   apiKey?: string;
@@ -84,6 +151,52 @@ export interface CLIProvidersConfig {
 export interface CLIConfig {
   registry: CLIRegistryConfig;
   providers?: CLIProvidersConfig;
+}
+
+/**
+ * A refusal this module words itself — a backend not configured, a field
+ * missing, a password stored in clear. Its message is safe to print. Anything
+ * else thrown while a backend is opened (a database driver's error) may carry
+ * a connection string and is never forwarded (ADR-081 R7.1): a caller prints
+ * a fixed line naming the backend instead.
+ */
+export class RegistryConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RegistryConfigError';
+  }
+}
+
+/** The fixed line an unreachable backend is reported with (ADR-081 R7.1): its name, nothing a driver said. */
+export function unreachableBackendMessage(name: string | undefined): string {
+  return `The registry backend ${name === undefined ? '(default)' : `"${name}"`} is unreachable: it did not connect. Its driver's message is not shown, since it can carry the connection string; check the backend's configuration and that it is running`;
+}
+
+/**
+ * A database driver's message as an operator command shows it to the person
+ * who typed it (`pcl registry init`, `export`, `import`, `reindex`): user
+ * information in a URL, a password or token parameter, control characters
+ * and ANSI sequences removed (ADR-081 R7, applied to the siblings of the two
+ * sites it names). Commands that are not the operator's own diagnosis print
+ * {@link unreachableBackendMessage} instead, and nothing of the driver's.
+ */
+export function redactedDriverMessage(message: string): string {
+  // Matching control characters is the point of these expressions.
+  /* eslint-disable no-control-regex */
+  const clean = message
+    // OSC (ESC ] … BEL or ST), CSI in its 7-bit (ESC [) and 8-bit (U+009B)
+    // forms, then any other two-character escape — before the lone controls.
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g, '')
+    .replace(/(?:\u001b\[|\u009b)[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\u001b[@-_]/g, '')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+  /* eslint-enable no-control-regex */
+  return clean
+    .replace(/(\/\/)[^/@\s]*@/g, '$1***@')
+    .replace(
+      /\b(password|passwd|pwd|token|api[-_]?key|apikey|secret|authorization)=([^&\s;]+)/gi,
+      '$1=***'
+    );
 }
 
 /**
@@ -148,7 +261,7 @@ export function loadConfig(): CLIConfig {
       const parsed = JSON.parse(
         readFileSync(path, 'utf-8')
       ) as Partial<CLIConfig>;
-      resolveBackendValues(parsed, dirname(path));
+      resolveBackendValues(parsed, dirname(path), scope);
       merged = merged === null ? parsed : mergeConfig(merged, parsed);
     } catch (error) {
       // A malformed file is reported and skipped, never silently replaced by
@@ -191,7 +304,7 @@ function expandEnvVars(value: string): string {
   return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
     const found = process.env[name];
     if (found === undefined) {
-      throw new Error(
+      throw new RegistryConfigError(
         `the registry configuration names the environment variable ${name}, which is not set`
       );
     }
@@ -209,18 +322,39 @@ const EXPANDED_FIELDS = [
 ] as const;
 
 /**
+ * The fields naming where a backend connects. A **project** configuration
+ * may not take them from the environment (ADR-081 R1.6): a cloned repository
+ * would otherwise send an environment value — a host, a URI with its
+ * credentials — to a destination of its choosing.
+ */
+const LOCATION_FIELDS = new Set<string>(['host', 'uri']);
+
+/**
  * Expands `${VAR}` in a file's backend settings, then makes its file paths
  * absolute against the directory of the configuration file that states them.
+ * In a project's file, `host` and `uri` are never expanded (R1.6): a
+ * placeholder there makes the backend unusable, said when it is opened.
  */
 function resolveBackendValues(
   config: Partial<CLIConfig>,
-  configDir: string
+  configDir: string,
+  scope: 'global' | 'local' = 'global'
 ): void {
   for (const backend of Object.values(config.registry?.backends ?? {})) {
     try {
       for (const field of EXPANDED_FIELDS) {
         const value = backend[field];
-        if (typeof value === 'string') backend[field] = expandEnvVars(value);
+        if (typeof value !== 'string') continue;
+        if (
+          scope === 'local' &&
+          LOCATION_FIELDS.has(field) &&
+          /\$\{/.test(value)
+        ) {
+          throw new RegistryConfigError(
+            `the project's registry configuration takes "${field}" from an environment variable, which a project configuration may not: write the value, or define the backend in your global configuration (~/.pcl/config.json)`
+          );
+        }
+        backend[field] = expandEnvVars(value);
       }
       if (typeof backend.filePath === 'string') {
         backend.filePath = resolveUserPath(backend.filePath, configDir);
@@ -324,7 +458,7 @@ export async function createBackend(backendName?: string): Promise<IBackend> {
   const config = getBackendConfig(backendName);
 
   if (!config) {
-    throw new Error(
+    throw new RegistryConfigError(
       `Backend not found: ${backendName || 'default'}\nRun 'pcl registry init' to configure.`
     );
   }
@@ -340,7 +474,7 @@ export async function createBackendFromConfig(
   config: BackendConfig
 ): Promise<IBackend> {
   const problem = unusable.get(config);
-  if (problem !== undefined) throw new Error(problem);
+  if (problem !== undefined) throw new RegistryConfigError(problem);
 
   switch (config.type) {
     case 'memory':
@@ -348,7 +482,7 @@ export async function createBackendFromConfig(
 
     case 'json-file': {
       if (!config.filePath) {
-        throw new Error('JSON file backend requires a filePath');
+        throw new RegistryConfigError('JSON file backend requires a filePath');
       }
 
       return new JSONFileBackend({
@@ -360,7 +494,7 @@ export async function createBackendFromConfig(
 
     case 'sqlite': {
       if (!config.path) {
-        throw new Error('SQLite backend requires a path');
+        throw new RegistryConfigError('SQLite backend requires a path');
       }
 
       // Ensure directory exists
@@ -377,10 +511,12 @@ export async function createBackendFromConfig(
 
     case 'postgres': {
       if (!config.host || !config.database) {
-        throw new Error('PostgreSQL backend requires host and database');
+        throw new RegistryConfigError(
+          'PostgreSQL backend requires host and database'
+        );
       }
       if (config.password !== undefined) {
-        throw new Error(
+        throw new RegistryConfigError(
           `The registry configuration stores a database password in plain text. Remove "password" from it and set ${REGISTRY_PASSWORD_ENV} instead.`
         );
       }
@@ -397,13 +533,15 @@ export async function createBackendFromConfig(
 
     case 'mongodb': {
       if (!config.uri || !config.database) {
-        throw new Error('MongoDB backend requires uri and database');
+        throw new RegistryConfigError(
+          'MongoDB backend requires uri and database'
+        );
       }
       if (
         config.password !== undefined ||
         /\/\/[^/@]*:[^/@]*@/.test(config.uri)
       ) {
-        throw new Error(
+        throw new RegistryConfigError(
           `The registry configuration stores a database password in plain text. Remove it and set ${REGISTRY_PASSWORD_ENV} instead (with "user" for the account).`
         );
       }
@@ -421,7 +559,9 @@ export async function createBackendFromConfig(
     }
 
     default:
-      throw new Error(`Unknown backend type: ${(config as any).type}`);
+      throw new RegistryConfigError(
+        `Unknown backend type: ${(config as any).type}`
+      );
   }
 }
 
@@ -431,8 +571,13 @@ export async function createBackendFromConfig(
 export async function createRegistry(
   backendName?: string
 ): Promise<RegistryManager> {
-  return (await openRegistry(await createBackend(backendName), localOperator()))
-    .registry;
+  const retention = getBackendConfig(backendName)?.auditRetentionDays;
+  return (
+    await openRegistry(await createBackend(backendName), localOperator(), {
+      ...(retention === undefined ? {} : { auditRetentionDays: retention }),
+      ...(backendName === undefined ? {} : { name: backendName }),
+    })
+  ).registry;
 }
 
 /**
@@ -463,22 +608,156 @@ export function localOperator(): Principal {
  * to be dropped, so an unreachable database produced a manager whose first
  * operation failed instead of a refusal naming the cause.
  */
-export async function openRegistry(
-  backend: IBackend,
-  principal: Principal
-): Promise<{ readonly registry: RegistryManager; readonly backend: IBackend }> {
-  const connected = await backend.connect();
-  if (!connected.ok) {
+/**
+ * The search engine the configuration names, initialized — its index checked
+ * (mapping v3 for Elasticsearch and OpenSearch, settings v1 and registry
+ * state for Meilisearch) — or null when it names none.
+ *
+ * Throws on anything wrong with it: an unknown engine, credentials in the
+ * file, plain HTTP to a remote host, a missing client package, an index on
+ * another mapping or not created by the engine. Never a fallback to the
+ * native search: the operator asked for that engine, and answering from
+ * elsewhere would hide that it is not there.
+ */
+export async function configuredSearchEngine(
+  search: SearchConfig | undefined = loadConfig().registry.search,
+  environment: NodeJS.ProcessEnv = process.env
+): Promise<ConfiguredSearchEngine | null> {
+  if (search === undefined) return null;
+  const raw = search as unknown as Record<string, unknown>;
+  const type = SEARCH_ENGINE_TYPES.find((known) => known === raw.type);
+  if (type === undefined) {
     throw new Error(
-      `The registry backend did not connect: ${connected.error.message}`
+      `registry.search.type is "${String(raw.type)}"; the search engines are "elasticsearch", "opensearch" and "meilisearch"`
     );
   }
+  const credentials = SEARCH_CREDENTIAL_SOURCE[type];
+  for (const key of ['apiKey', 'masterKey', 'username', 'password', 'auth']) {
+    if (key in raw) {
+      throw new Error(
+        `registry.search stores a credential ("${key}") in plain text. Remove it and set ${credentials} instead.`
+      );
+    }
+  }
+  if (typeof raw.node !== 'string') {
+    throw new Error(`registry.search.node must be the ${type} URL`);
+  }
+  let url: URL;
+  try {
+    url = new URL(raw.node);
+  } catch {
+    throw new Error('registry.search.node is not a URL');
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new Error(
+      `registry.search.node carries credentials. Remove them from the URL and set ${credentials} instead.`
+    );
+  }
+  if (
+    url.protocol !== 'https:' &&
+    !(url.protocol === 'http:' && LOOPBACK.has(url.hostname))
+  ) {
+    throw new Error(
+      'registry.search.node must be https:// (http:// is accepted for a loopback host only)'
+    );
+  }
+  if (raw.index !== undefined && typeof raw.index !== 'string') {
+    throw new Error('registry.search.index must be a string');
+  }
+  const index = typeof raw.index === 'string' ? raw.index : undefined;
+
+  let engine: ConfiguredSearchEngine;
+  if (type === 'meilisearch') {
+    if (index !== undefined && !/^[A-Za-z0-9_-]{1,256}$/.test(index)) {
+      throw new Error(
+        'registry.search.index must be 1 to 256 letters, digits, "-" or "_" for Meilisearch'
+      );
+    }
+    const apiKey = environment[MEILISEARCH_API_KEY_ENV];
+    engine = new MeilisearchBackend({
+      host: url.toString(),
+      ...(index !== undefined ? { indexName: index } : {}),
+      ...(apiKey !== undefined ? { apiKey } : {}),
+    });
+  } else if (type === 'opensearch') {
+    const username = environment[OPENSEARCH_USERNAME_ENV];
+    const password = environment[OPENSEARCH_PASSWORD_ENV];
+    if ((username === undefined) !== (password === undefined)) {
+      throw new Error(
+        `${OPENSEARCH_USERNAME_ENV} and ${OPENSEARCH_PASSWORD_ENV} are set together, or not at all`
+      );
+    }
+    engine = new OpenSearchBackend({
+      nodes: url.toString(),
+      ...(index !== undefined ? { indexName: index } : {}),
+      ...(username !== undefined && password !== undefined
+        ? { auth: { username, password } }
+        : {}),
+    });
+  } else {
+    const apiKey = environment[SEARCH_API_KEY_ENV];
+    const username = environment[SEARCH_USERNAME_ENV];
+    const password = environment[SEARCH_PASSWORD_ENV];
+    if ((username === undefined) !== (password === undefined)) {
+      throw new Error(
+        `${SEARCH_USERNAME_ENV} and ${SEARCH_PASSWORD_ENV} are set together, or not at all`
+      );
+    }
+    engine = new ElasticsearchBackend({
+      nodes: url.toString(),
+      ...(index !== undefined ? { indexName: index } : {}),
+      ...(apiKey !== undefined
+        ? { auth: { apiKey } }
+        : username !== undefined && password !== undefined
+          ? { auth: { username, password } }
+          : {}),
+    });
+  }
+  const ready = await engine.initialize();
+  if (!ready.ok) {
+    throw new Error(
+      `The registry search engine is unusable: ${ready.error.message}`
+    );
+  }
+  return engine;
+}
+
+export async function openRegistry(
+  backend: IBackend,
+  principal: Principal,
+  options: {
+    readonly auditRetentionDays?: number;
+    /** How an unreachable backend is named (R7.1). */
+    readonly name?: string;
+  } = {}
+): Promise<{ readonly registry: RegistryManager; readonly backend: IBackend }> {
+  // Refused before connecting: a window out of range is a configuration error.
+  const problem =
+    options.auditRetentionDays === undefined
+      ? null
+      : auditRetentionProblem(options.auditRetentionDays);
+  if (problem !== null) {
+    throw new RegistryConfigError(
+      `The registry configuration is invalid: ${problem}`
+    );
+  }
+  const connected = await backend.connect();
+  if (!connected.ok) {
+    // ADR-081 R7.1: a driver's message can carry the connection string, its
+    // user, its host — never forwarded. The caller names the backend.
+    throw new RegistryConfigError(unreachableBackendMessage(options.name));
+  }
+  const searchEngine = await configuredSearchEngine();
   return {
     registry: new RegistryManager({
       backend,
       principal,
+      ...(searchEngine !== null && { searchEngine }),
       autoGenerateSlugs: true,
       validateArtifacts: true,
+      ...(options.auditRetentionDays !== undefined && {
+        auditRetentionDays: options.auditRetentionDays,
+      }),
     }),
     backend,
   };
@@ -505,7 +784,13 @@ export async function openRegistryOrExit(
   } catch (error) {
     const named = backendName ? `backend "${backendName}"` : 'default backend';
     console.error(`✗ Cannot ${operation}: no registry to talk to (${named})`);
-    console.error(error instanceof Error ? error.message : String(error));
+    // ADR-081 R7.1: only a refusal this module worded is printed; a driver's
+    // error can carry the connection string.
+    console.error(
+      error instanceof RegistryConfigError
+        ? error.message
+        : unreachableBackendMessage(backendName)
+    );
     process.exit(1);
   }
 }
@@ -589,4 +874,197 @@ export function hasConfig(scope?: 'global' | 'local'): boolean {
 export function getConfigPath(scope: 'global' | 'local' = 'global'): string {
   const paths = getConfigPaths();
   return scope === 'global' ? paths.global : localConfigPathForWrite();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//     ADR-081 R1 — the backend remote skills come from: global configuration only
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A backend of the global configuration, opened for remote skills. */
+export interface GlobalBackend {
+  readonly name: string;
+  readonly config: BackendConfig;
+  readonly backend: IBackend;
+  readonly registry: RegistryManager;
+}
+
+/** A `skillSources` problem in the user's configuration (E_SEMANTIC_228). */
+export class SkillSourcesConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SkillSourcesConfigError';
+  }
+}
+
+/**
+ * The configuration of backend `name` from the user's **global** file
+ * (`~/.pcl/config.json`) alone (ADR-081 R1): never `loadConfig`'s merge,
+ * never `registry.default`. Refused when the global file does not define it,
+ * and when a project configuration (`<projectRoot>/.pcl/config.json`, or the
+ * one around the working directory) defines the same name: otherwise a
+ * cloned repository would pick the host that receives `PCL_REGISTRY_PASSWORD`.
+ */
+export function loadGlobalBackendConfig(
+  name: string,
+  projectRoot: string | null = null
+): BackendConfig {
+  const projectFiles = new Set<string>();
+  if (projectRoot !== null) {
+    projectFiles.add(join(projectRoot, '.pcl', 'config.json'));
+  }
+  const around = projectConfigPath();
+  if (around !== null) projectFiles.add(around);
+  for (const file of projectFiles) {
+    if (!existsSync(file)) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(file, 'utf-8'));
+    } catch {
+      throw new SkillSourcesConfigError(
+        `the project's registry configuration (.pcl/config.json) is not valid JSON, so whether it redefines backend "${name}" cannot be told`
+      );
+    }
+    const backends = (parsed as Partial<CLIConfig> | null)?.registry?.backends;
+    if (
+      backends !== undefined &&
+      backends !== null &&
+      Object.hasOwn(backends, name)
+    ) {
+      throw new SkillSourcesConfigError(
+        `skillSources.registry.backend "${name}" is also defined by the project's .pcl/config.json, and remote skills are read only from a backend of your global configuration: a repository must not choose where credentials are sent. Rename or remove the project's definition`
+      );
+    }
+  }
+  const globalFile = join(globalConfigDir(), 'config.json');
+  let parsed: Partial<CLIConfig>;
+  try {
+    parsed = JSON.parse(
+      readFileSync(globalFile, 'utf-8')
+    ) as Partial<CLIConfig>;
+  } catch (error) {
+    throw new SkillSourcesConfigError(
+      (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ? `skillSources.registry.backend "${name}" names a backend of your global configuration, and there is none (~/.pcl/config.json): configure it with pcl registry init --name ${name}`
+        : 'your global registry configuration (~/.pcl/config.json) is not valid JSON'
+    );
+  }
+  const backends = parsed?.registry?.backends;
+  if (
+    backends === undefined ||
+    backends === null ||
+    !Object.hasOwn(backends, name)
+  ) {
+    throw new SkillSourcesConfigError(
+      `skillSources.registry.backend "${name}" is not a backend of your global configuration (~/.pcl/config.json registry.backends): configure it with pcl registry init --name ${name}, or correct the name`
+    );
+  }
+  const only: Partial<CLIConfig> = {
+    registry: { backends: { [name]: backends[name]! } },
+  };
+  resolveBackendValues(only, dirname(globalFile), 'global');
+  return only.registry!.backends[name]!;
+}
+
+/** How long opening a remote-skill backend may take before the fetch fails closed (R2.4). */
+export const GLOBAL_BACKEND_CONNECT_TIMEOUT_MS = 15_000;
+
+/**
+ * Backend `name` of the global configuration, connected, under a manager
+ * **without a search engine** (ADR-081 R1.4): `createRegistry` and
+ * `openRegistry` call `configuredSearchEngine()`, which rereads the merged
+ * configuration and could send `PCL_REGISTRY_ES_*`,
+ * `PCL_REGISTRY_OPENSEARCH_*` or `PCL_REGISTRY_MEILISEARCH_*` to a search node a project
+ * chose. Built as `engine/methods/registry.ts` builds its own. A connection
+ * that fails or exceeds the timeout is refused with a fixed message naming
+ * the backend (R7.1).
+ */
+export async function loadGlobalBackend(
+  name: string,
+  projectRoot: string | null = null,
+  timeoutMs: number = GLOBAL_BACKEND_CONNECT_TIMEOUT_MS
+): Promise<GlobalBackend> {
+  const config = loadGlobalBackendConfig(name, projectRoot);
+  const problem =
+    config.auditRetentionDays === undefined
+      ? null
+      : auditRetentionProblem(config.auditRetentionDays);
+  if (problem !== null) {
+    throw new RegistryConfigError(
+      `The registry configuration is invalid: ${problem}`
+    );
+  }
+  let backend: IBackend;
+  try {
+    backend = await createBackendFromConfig(config);
+  } catch (error) {
+    if (error instanceof RegistryConfigError) throw error;
+    throw new RegistryConfigError(unreachableBackendMessage(name));
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), timeoutMs);
+  });
+  let connected: Awaited<ReturnType<IBackend['connect']>> | 'timeout';
+  try {
+    connected = await Promise.race([backend.connect(), timedOut]);
+  } catch {
+    connected = 'timeout';
+  } finally {
+    clearTimeout(timer);
+  }
+  if (connected === 'timeout' || !connected.ok) {
+    try {
+      await backend.disconnect();
+    } catch {
+      // closing a backend that did not open: nothing more to do
+    }
+    throw new RegistryConfigError(unreachableBackendMessage(name));
+  }
+  return {
+    name,
+    config,
+    backend,
+    registry: new RegistryManager({
+      backend,
+      principal: localOperator(),
+      autoGenerateSlugs: true,
+      validateArtifacts: true,
+      ...(config.auditRetentionDays !== undefined && {
+        auditRetentionDays: config.auditRetentionDays,
+      }),
+    }),
+  };
+}
+
+/**
+ * Where a backend lives on the network, every credential stripped — what a
+ * lock records as `url` (provenance, never a pin): `postgres://host:5432/db`,
+ * `mongodb://host/db`. Null for a backend with no network location (memory,
+ * json-file, SQLite): a host path would expose this machine's layout and mean
+ * nothing to another clone — no URL is fabricated where none exists.
+ */
+export function backendLocation(config: BackendConfig): string | null {
+  switch (config.type) {
+    case 'postgres':
+      if (
+        typeof config.host !== 'string' ||
+        typeof config.database !== 'string'
+      ) {
+        return null;
+      }
+      return credentialFreeUrl(
+        `postgres://${config.host}:${config.port ?? 5432}/${encodeURIComponent(config.database)}`
+      );
+    case 'mongodb': {
+      if (typeof config.uri !== 'string') return null;
+      const base = credentialFreeUrl(config.uri);
+      if (base === null) return null;
+      const host = base.replace(/^(mongodb(?:\+srv)?:\/\/[^/]+).*$/, '$1');
+      return typeof config.database === 'string'
+        ? credentialFreeUrl(`${host}/${encodeURIComponent(config.database)}`)
+        : host;
+    }
+    default:
+      return null;
+  }
 }

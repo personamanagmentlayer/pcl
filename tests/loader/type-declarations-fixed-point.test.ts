@@ -16,7 +16,7 @@
 import * as AST from '../../src/ast';
 import { generateJSON, generateYAML } from '../../src/codegen';
 import { parseSource } from '../../src/loader';
-import { typeToSource } from '../../src/loader/writer';
+import { typeToSource } from '../../src/ast';
 import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { ErrorCode } from '../../src/types';

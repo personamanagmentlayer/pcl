@@ -23,13 +23,13 @@ import {
   SIGN_EXIT,
   signCommand,
 } from '../../src/cli/commands/sign';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import {
   algorithmAvailable,
   type DetachedSignature,
   type TrustedSigner,
 } from '../../src/security/signature';
+import { parseAnalysed } from '../helpers/analysed';
 
 const HAS_ML_DSA = algorithmAvailable('ml-dsa-65');
 
@@ -99,8 +99,8 @@ function signatures(): Map<string, DetachedSignature> {
 
 /** Loads `source` under the signatures `pcl sign` wrote for SOURCE. */
 function load(source: string) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   const runtime = createRuntime({
     requireSignatures: true,

@@ -9,7 +9,7 @@
  * | `audit_level` | journalled |
  * | --- | --- |
  * | `none` | nothing the persona declares asks for an entry |
- * | `standard` | the governance events: capability calls (unless `record_tool_calls: false`), access decisions, lock refusals, handovers, contract failures, approval decisions, gates, hooks, custom merges, commands, persona lifecycle, the variant a parameterised persona answers as and a refused argument (ADR-043), the target a router selects, workflow start and end |
+ * | `standard` | the governance events: capability calls (unless `record_tool_calls: false`), access decisions, lock refusals, handovers, contract failures, approval decisions, gates, hooks, custom merges, commands, persona lifecycle, the variant a parameterised persona answers as and a refused argument (ADR-043), the target a router selects, workflow start and end, every memory write, erasure and publication to `share { }` (ADR-083) |
  *
  * An agent's instantiation, a refused one and its retirement (ADR-044) are
  * journalled whatever the declared or host level — `none` included.
@@ -45,6 +45,10 @@ export const STANDARD_EVENTS: ReadonlySet<string> = new Set([
   'persona:capability',
   'persona:access',
   'persona:lock-refused',
+  // ADR-080 D3: a host vouched for a program analyze() never saw.
+  'runtime:load-unanalysed',
+  // ADR-080 B4: a command analysed or saved an inline workflow.
+  'workflow:inline',
   'persona:handover',
   'team:handover',
   'persona:contract-failed',
@@ -83,6 +87,13 @@ export const STANDARD_EVENTS: ReadonlySet<string> = new Set([
   'workflow:started',
   'workflow:completed',
   'workflow:failed',
+  // Every write to a persona's memory, an erasure and a publication to
+  // `share { }` (ADR-083): counters and identifiers only, never a key or a
+  // value — an erasure that leaves no trace is unaccountable.
+  'persona:memory-written',
+  'persona:memory-managed',
+  'knowledge:shared',
+  'session:forgotten',
 ]);
 
 /**

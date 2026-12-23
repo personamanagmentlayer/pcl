@@ -1,8 +1,16 @@
-# Governance Model for PCL Skills
+# Governance Model: what PCL enforces on a persona
 
-**PCL Standard Library v2.0.0**
+How a persona is governed: the controls it declares (tool policy, resource
+access, risk level, approval, contracts, the lock), where each is checked —
+`pcl check` or the runtime — and what stays the host's job. It describes the
+controls PCL enforces today; PCL makes no system compliant with any standard or
+regulation, and claims no conformance (see
+[Compliance and evidence](#compliance-and-evidence)).
 
-A governance model for AI personas using the PCL Standard Library. It describes the controls PCL enforces today; PCL makes no system compliant with any standard or regulation, and claims no conformance (see [Compliance and evidence](#compliance-and-evidence)).
+Skills fit under this model, not beside it: a skill a persona composes grants
+nothing, and is held to the persona's controls (see
+[Tool Permission Model](#tool-permission-model) and the
+[Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md#risk-and-governance)).
 
 ## Table of Contents
 
@@ -51,6 +59,7 @@ AI personas with expert capabilities require robust governance to:
 - **Failure policies** (`retry`, `on_failure: escalate(P, N)`, `timeout`, `fallback`, `when`) are enforced by the runtime, with compile-time bounds.
 - **A sealed, hash-chained audit log** records every governed event before the effect happens; see [Audit and Monitoring](#audit-and-monitoring).
 - **Signed persona identity** (ADR-012) — hybrid Ed25519 + ML-DSA-65 over a manifest. Off by default for a runtime as a whole (`requireSignatures`), but **always required at load for a `risk: critical` persona**, whatever the host sets; the keys and the detached signatures are the host's (see [Risk Classification Framework](#risk-classification-framework)).
+- **Composed skills cannot widen anything, and their text is pinned.** A skill's tools are checked against the persona's policy, never added to it (`E_SEMANTIC_184`); an installed SKILL.md must match its install pin at every load (`E_SEMANTIC_225`); a registry skill is pinned by SHA-256 in `pcl-lock.json`; and a persona signature covers the text of every skill it composes (ADR-012 A2). See the [Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md).
 - **Model and provider.** `tier: fast | balanced | deep` is a model class the host maps. A persona **does** choose its provider — `provider:` for one, `providers { }` for several (ADR-011, ADR-023) — and the runtime refuses to carry a tier's model across that choice.
 
 See the [governed execution guide](guides/GOVERNED-EXECUTION.md).
@@ -143,7 +152,7 @@ capability ReadFile {
 
 persona DocumentationWriter {
   intent: "write and maintain project documentation"
-  skills: ["Technical writing"]
+  skills { "Technical writing" }
   tools: {
     allowlist: [{ id: "ReadFile", purpose: "read source files to document" }]
   }
@@ -168,7 +177,7 @@ capability RunShellCommand {
 
 persona WebDeveloper {
   intent: "build and test the web application"
-  skills: ["TypeScript", "React", "Git"]
+  skills { "TypeScript", "React", "Git" }
   risk: medium because "writes application code and runs project scripts"
   capabilities: [ReadFile, WriteFile, RunShellCommand]
   access {
@@ -571,11 +580,11 @@ signing keys and checked by `pcl audit verify`. A persona declares what it
 needs journalled with the ARAL section
 `audit: { auditability: { audit_level, record_tool_calls } }`:
 
-| `audit_level` | Journalled                                                                                                                                                           |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"none"`      | nothing the persona asks for itself (the host's floor still applies)                                                                                                 |
-| `"standard"`  | capability calls, access decisions, lock refusals, handovers, contract failures, approval decisions, gates, hooks, custom merges, commands, lifecycle, workflow ends |
-| `"full"`      | every event but `error`, model calls and messages included — as digests                                                                                              |
+| `audit_level` | Journalled                                                                                                                                                                                                                                 |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `"none"`      | nothing the persona asks for itself (the host's floor still applies)                                                                                                                                                                       |
+| `"standard"`  | capability calls, access decisions, lock refusals, handovers, contract failures, approval decisions, gates, hooks, custom merges, commands, lifecycle, workflow ends, memory writes, erasures and `share { }` publications (counters only) |
+| `"full"`      | every event but `error`, model calls and messages included — as digests                                                                                                                                                                    |
 
 ```pcl
 capability Deploy {
@@ -601,27 +610,6 @@ result, or a user id in clear (a user is a keyed pseudonym). When an entry
 cannot be written, the effect does not happen. The full description — fail
 closed, what the seal guarantees and what it does not, retention — is the
 [audit log guide](guides/AUDIT-LOG.md).
-
-### Audit Log Format (historical design, not implemented)
-
-An earlier design sketched the JSON shape below, with per-field file paths,
-exit codes and a user id in clear. It was never built, and the fields that
-show arguments or a user id in clear are exactly what the real sealed log
-(above) refuses to hold. Kept as the record of that design, not as a
-specification of anything PCL does:
-
-```json
-{
-  "timestamp": "2026-01-20T10:30:45.123Z",
-  "persona_id": "fullstack-dev-001",
-  "event_type": "tool_invocation",
-  "tool": "Bash",
-  "args": ["git", "commit", "-m", "Add feature"],
-  "outcome": "success",
-  "exit_code": 0,
-  "duration_ms": 234
-}
-```
 
 ### Monitoring: the event stream, not a `monitoring { }` block
 
@@ -756,11 +744,9 @@ ordinary host integration code, with no PCL-side configuration file.
 
 ## Next Steps
 
-- Review [Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md) for skill loading
-- Read [Persona Building Guide](PERSONA_BUILDING_GUIDE.md) for composition patterns
-- Study [Example Personas](../examples/personas/) for governance implementations
+- [Access control](guides/ACCESS-CONTROL.md), [The sealed audit log](guides/AUDIT-LOG.md) and [Governed execution](guides/GOVERNED-EXECUTION.md) — each control in depth
+- [Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md) — what a composed skill may and may not change
+- [Persona Building Guide](PERSONA_BUILDING_GUIDE.md) — choosing a persona's skills and controls
+- [Example Personas](../examples/personas/) — governance implementations, each checked by the test suite
 
-## Support
-
-- Issues: <https://github.com/your-org/pcl/issues>
-- Security: <security@your-org.com>
+To report a vulnerability, see the [security policy](../SECURITY.md).

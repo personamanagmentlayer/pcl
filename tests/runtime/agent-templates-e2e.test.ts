@@ -16,7 +16,6 @@
  * - `maxTemplateInstances`, default 1024: instance 1025 is refused.
  */
 
-import { parse } from '../../src/parser';
 import type * as AST from '../../src/ast';
 import { createRuntime, type RuntimeEvent } from '../../src/runtime';
 import type { CapabilityHandler } from '../../src/runtime/capabilities';
@@ -28,6 +27,7 @@ import { createAuditLog, type AuditLog } from '../../src/audit';
 import { SlotValueError } from '../../src/runtime/workflow/errors';
 import { SLOT_LIMITS } from '../../src/types';
 import { MemorySink } from '../audit/helpers';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const SALT = 'a-host-salt-of-at-least-16-bytes';
 
@@ -43,8 +43,8 @@ persona Concierge {
 `;
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -113,7 +113,7 @@ function build(
   runtime.on((event) => {
     events.push(event);
   });
-  runtime.load(program(options.source ?? CONCIERGE));
+  runtime.load(program(options.source ?? CONCIERGE), hostVouched());
   const lines = () =>
     sink
       .segments()
@@ -722,7 +722,7 @@ describe('retirement (D5, D8)', () => {
 });
 
 describe('E_SEMANTIC_157 at load: a template where an agent is required, for an AST nobody analysed', () => {
-  it('refuses a team naming a template', () => {
+  itByHost('refuses a team naming a template', () => {
     expect(() =>
       build({
         source: `${CONCIERGE}team T { members: [Concierge] }`,
@@ -736,12 +736,15 @@ describe('E_SEMANTIC_157 at load: a template where an agent is required, for an 
     expect(!team.ok && team.error.message).toContain('E_SEMANTIC_157');
   });
 
-  it('refuses a workflow step naming a template when it runs', async () => {
-    const built = build({
-      source: `${CONCIERGE}workflow W { steps: Concierge }`,
-    });
-    const run = await built.runtime.runWorkflow('W', 'hello');
-    expect(run.ok).toBe(false);
-    expect(built.provider.requests).toHaveLength(0);
-  });
+  itByHost(
+    'refuses a workflow step naming a template when it runs',
+    async () => {
+      const built = build({
+        source: `${CONCIERGE}workflow W { steps: Concierge }`,
+      });
+      const run = await built.runtime.runWorkflow('W', 'hello');
+      expect(run.ok).toBe(false);
+      expect(built.provider.requests).toHaveLength(0);
+    }
+  );
 });

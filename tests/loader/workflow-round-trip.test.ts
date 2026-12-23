@@ -24,13 +24,13 @@ import {
   generateTypeScript,
   generateYAML,
 } from '../../src/codegen';
-import { parseSource, unwritableWorkflowMembers } from '../../src/loader';
-import { parse } from '../../src/parser';
+import { unwritableWorkflowMembers } from '../../src/loader';
 import { createRuntime } from '../../src/runtime';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { analyze } from '../../src/semantic';
 import { ErrorCode } from '../../src/types';
 import type * as AST from '../../src/ast';
+import { parseAnalysed, parseSourceAnalysed } from '../helpers/analysed';
 
 /** Every workflow member and every step type the writers emit. */
 const EVERYTHING = `
@@ -80,15 +80,16 @@ workflow Typed {
 `;
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
 }
 
 function reread(text: string, format: 'json' | 'yaml' | 'markdown') {
-  const result = parseSource(text, { format });
-  if (!result.ok) throw new Error('parseSource() is expected to return Ok');
+  const result = parseSourceAnalysed(text, { format });
+  if (!result.ok)
+    throw new Error('parseSourceAnalysed() is expected to return Ok');
   return result.value;
 }
 

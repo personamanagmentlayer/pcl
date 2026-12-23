@@ -12,7 +12,9 @@ import type {
   ModelInfo,
   CompletionRequest,
   CompletionResponse,
+  Message,
   StreamChunk,
+  TokenUsage,
 } from './provider-interface';
 import { packageVersion } from '../package-version.js';
 
@@ -22,6 +24,78 @@ import { packageVersion } from '../package-version.js';
 interface GroqConfig extends ProviderConfig {
   apiKey: string;
   baseUrl?: string;
+}
+
+interface GroqUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+interface GroqChatResponse {
+  choices?: Array<{
+    message: {
+      role: string;
+      content: string | null;
+      tool_calls?: Array<{
+        id: string;
+        type: 'function';
+        function: { name: string; arguments: string };
+      }>;
+    };
+    finish_reason: string;
+  }>;
+  usage?: GroqUsage;
+}
+
+interface GroqStreamEvent {
+  choices?: Array<{
+    delta?: { content?: string };
+    finish_reason?: string | null;
+  }>;
+  usage?: GroqUsage | null;
+  x_groq?: { usage?: GroqUsage };
+  error?: { type?: unknown; code?: unknown };
+}
+
+function textOf(content: Message['content']): string {
+  return typeof content === 'string' ? content : JSON.stringify(content);
+}
+
+function convertUsage(usage: GroqUsage | undefined): TokenUsage {
+  if (!usage) {
+    throw new Error('Provider groq: the response carries no token usage');
+  }
+  return {
+    inputTokens: usage.prompt_tokens,
+    outputTokens: usage.completion_tokens,
+    totalTokens: usage.total_tokens,
+  };
+}
+
+function parseStreamEvent(data: string): GroqStreamEvent {
+  let event: unknown;
+  try {
+    event = JSON.parse(data);
+  } catch {
+    // A dropped event is a hole in the answer that would pass as whole. The
+    // parse error is not carried: it quotes the body.
+    throw new Error('Provider groq: unreadable stream event');
+  }
+  if (typeof event !== 'object' || event === null || Array.isArray(event)) {
+    throw new Error('Provider groq: unreadable stream event');
+  }
+  const parsed = event as GroqStreamEvent;
+  if (parsed.error) {
+    // Only the error kind is named: its message may quote the request.
+    const kind = [parsed.error.type, parsed.error.code].find(
+      (value): value is string => typeof value === 'string'
+    );
+    throw new Error(
+      `Provider groq: the stream reported an error (${kind ?? 'unknown'})`
+    );
+  }
+  return parsed;
 }
 
 /**
@@ -205,38 +279,31 @@ export class GroqProvider extends BaseProvider {
         Authorization: `Bearer ${this.apiKey}`,
       },
       body: JSON.stringify(groqRequest),
+      signal: request.signal,
     });
 
     if (!response.ok) {
       await this.handleErrorResponse(response);
     }
 
-    const groqResponse = await this.parseJsonResponse<{
-      id: string;
-      choices: Array<{
-        message: {
-          role: string;
-          content: string;
-          function_call?: {
-            name: string;
-            arguments: string;
-          };
-        };
-        finish_reason: string;
-      }>;
-      usage: {
-        prompt_tokens: number;
-        completion_tokens: number;
-        total_tokens: number;
-      };
-    }>(response);
+    const groqResponse =
+      await this.parseJsonResponse<GroqChatResponse>(response);
 
     return this.convertResponse(groqResponse, request.model);
   }
 
+  /**
+   * Refuses a request with tools: a `StreamChunk` has no field for a tool
+   * call, so streaming it would end a turn on a call the caller never sees.
+   */
   protected async *doStream(
     request: CompletionRequest
   ): AsyncIterable<StreamChunk> {
+    if (request.tools && request.tools.length > 0) {
+      throw new Error(
+        "Provider groq: a streamed response cannot carry a tool call; send a request with tools through complete(), or use the runtime's GroqProvider"
+      );
+    }
     const groqRequest = this.convertRequest(request);
     groqRequest.stream = true;
 
@@ -247,6 +314,7 @@ export class GroqProvider extends BaseProvider {
         Authorization: `Bearer ${this.apiKey}`,
       },
       body: JSON.stringify(groqRequest),
+      signal: request.signal,
     });
 
     if (!response.ok) {
@@ -260,7 +328,6 @@ export class GroqProvider extends BaseProvider {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    let totalTokens = 0;
 
     try {
       while (true) {
@@ -284,52 +351,25 @@ export class GroqProvider extends BaseProvider {
             continue;
           }
 
-          try {
-            const event = JSON.parse(data) as {
-              choices: Array<{
-                delta: {
-                  content?: string;
-                  function_call?: { name?: string; arguments?: string };
-                };
-                finish_reason?: string | null;
-              }>;
-              usage?: {
-                total_tokens: number;
-              };
+          const event = parseStreamEvent(data);
+          const choice = event.choices?.[0];
+
+          if (choice?.delta?.content) {
+            yield {
+              content: choice.delta.content,
+              done: false,
             };
+          }
 
-            const delta = event.choices[0]?.delta;
-            const finishReason = event.choices[0]?.finish_reason;
-
-            if (delta?.content) {
-              yield {
-                content: delta.content,
-                done: false,
-              };
-            }
-
-            if (event.usage) {
-              totalTokens = event.usage.total_tokens;
-            }
-
-            if (finishReason) {
-              yield {
-                content: '',
-                done: true,
-                finishReason: this.convertFinishReason(finishReason),
-                usage: totalTokens
-                  ? {
-                      inputTokens: 0, // Groq doesn't split in stream
-                      outputTokens: 0,
-                      totalTokens,
-                    }
-                  : undefined,
-              };
-            }
-          } catch (error) {
-            if (this.config.debug) {
-              console.error('[groq] Failed to parse SSE event:', error);
-            }
+          if (choice?.finish_reason) {
+            // Groq sends a stream's usage as `x_groq.usage` on its last chunk.
+            const usage = event.usage ?? event.x_groq?.usage;
+            yield {
+              content: '',
+              done: true,
+              finishReason: this.convertFinishReason(choice.finish_reason),
+              usage: usage ? convertUsage(usage) : undefined,
+            };
           }
         }
       }
@@ -347,7 +387,7 @@ export class GroqProvider extends BaseProvider {
    * Convert PCL request to Groq (OpenAI-compatible) format
    */
   private convertRequest(request: CompletionRequest) {
-    const messages = [];
+    const messages: Array<Record<string, unknown>> = [];
 
     // Add system message if present
     if (request.system) {
@@ -357,21 +397,63 @@ export class GroqProvider extends BaseProvider {
       });
     }
 
-    // Convert messages
+    // The history carries no call ids, and the API pairs each `tool` message
+    // with the call it answers by id: ids are numbered in history order, and a
+    // result answers the earliest unanswered call of the same name.
+    const unanswered: Array<{ id: string; name: string }> = [];
+    let callCount = 0;
     for (const message of request.messages) {
-      if (message.role === 'system') {
-        messages.push({
-          role: 'system',
-          content: typeof message.content === 'string' ? message.content : '',
-        });
-      } else if (message.role === 'user' || message.role === 'assistant') {
-        messages.push({
-          role: message.role,
-          content:
-            typeof message.content === 'string'
-              ? message.content
-              : JSON.stringify(message.content),
-        });
+      switch (message.role) {
+        case 'system':
+          messages.push({ role: 'system', content: textOf(message.content) });
+          break;
+        case 'assistant': {
+          const converted: Record<string, unknown> = {
+            role: 'assistant',
+            content: textOf(message.content),
+          };
+          if (message.functionCall) {
+            const id = `call_${callCount++}`;
+            unanswered.push({ id, name: message.functionCall.name });
+            converted.tool_calls = [
+              {
+                id,
+                type: 'function',
+                function: {
+                  name: message.functionCall.name,
+                  arguments: message.functionCall.arguments,
+                },
+              },
+            ];
+          }
+          messages.push(converted);
+          break;
+        }
+        case 'function': {
+          const result = message.functionResponse;
+          if (!result) {
+            throw new Error(
+              "Provider groq: a 'function' message must carry functionResponse { name, content }"
+            );
+          }
+          const index = unanswered.findIndex(
+            (call) => call.name === result.name
+          );
+          if (index === -1) {
+            throw new Error(
+              `Provider groq: the result of "${result.name}" answers no earlier assistant function call in the history`
+            );
+          }
+          const [call] = unanswered.splice(index, 1);
+          messages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            content: result.content,
+          });
+          break;
+        }
+        default:
+          messages.push({ role: 'user', content: textOf(message.content) });
       }
     }
 
@@ -397,13 +479,15 @@ export class GroqProvider extends BaseProvider {
       groqRequest.stop = request.stopSequences;
     }
 
-    if (request.tools) {
-      groqRequest.functions = request.tools.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.inputSchema,
+    if (request.tools && request.tools.length > 0) {
+      groqRequest.tools = request.tools.map((tool) => ({
+        type: 'function',
+        function: {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.inputSchema,
+        },
       }));
-      groqRequest.function_call = 'auto';
     }
 
     return groqRequest;
@@ -413,43 +497,34 @@ export class GroqProvider extends BaseProvider {
    * Convert Groq response to PCL format
    */
   private convertResponse(
-    response: {
-      choices: Array<{
-        message: {
-          role: string;
-          content: string;
-          function_call?: {
-            name: string;
-            arguments: string;
-          };
-        };
-        finish_reason: string;
-      }>;
-      usage: {
-        prompt_tokens: number;
-        completion_tokens: number;
-        total_tokens: number;
-      };
-    },
+    response: GroqChatResponse,
     model: string
   ): CompletionResponse {
-    const choice = response.choices[0];
+    const choice = response.choices?.[0];
+    if (!choice) {
+      throw new Error('Provider groq: the response carries no choice');
+    }
+
+    const calls = choice.message.tool_calls ?? [];
+    // This interface carries one call per turn; keeping the first and
+    // dropping the rest would answer a model that asked for actions never run.
+    if (calls.length > 1) {
+      throw new Error(
+        `Provider groq: the model requested ${calls.length} tool calls in one turn; this provider interface carries one. Use the runtime's GroqProvider, which carries several.`
+      );
+    }
 
     const result: CompletionResponse = {
-      content: choice.message.content || '',
+      content: choice.message.content ?? '',
       finishReason: this.convertFinishReason(choice.finish_reason),
-      usage: {
-        inputTokens: response.usage.prompt_tokens,
-        outputTokens: response.usage.completion_tokens,
-        totalTokens: response.usage.total_tokens,
-      },
+      usage: convertUsage(response.usage),
       model,
     };
 
-    if (choice.message.function_call) {
+    if (calls.length === 1) {
       result.functionCall = {
-        name: choice.message.function_call.name,
-        arguments: choice.message.function_call.arguments,
+        name: calls[0].function.name,
+        arguments: calls[0].function.arguments,
       };
     }
 
@@ -469,6 +544,7 @@ export class GroqProvider extends BaseProvider {
         return 'stop';
       case 'length':
         return 'length';
+      case 'tool_calls':
       case 'function_call':
         return 'function_call';
       case 'content_filter':

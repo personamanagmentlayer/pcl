@@ -11,13 +11,13 @@
  * the setting either takes effect or does not.
  */
 
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import type {
   AIProvider,
   GenerationRequest,
   GenerationResponse,
 } from '../../src/runtime';
+import { parseAnalysed } from '../helpers/analysed';
 
 function capturingProvider(): {
   provider: AIProvider;
@@ -53,7 +53,9 @@ function capturingProvider(): {
 }
 
 async function promptFor(body: string): Promise<string> {
-  const parsed = parse(`persona Writer {\n  intent: "Write"\n${body}\n}`);
+  const parsed = parseAnalysed(
+    `persona Writer {\n  intent: "Write"\n${body}\n}`
+  );
   if (!parsed.ok) throw new Error('parse failed');
 
   const { provider, systemPrompt } = capturingProvider();

@@ -1,16 +1,24 @@
 # PCL Code Generator API
 
-The code generator turns a parsed program into one of five targets. Every
-example on this page was run on 2026-12-08 against the working tree on top of
-commit `77ee372` (the prompt target as ADR-045 changes it is not committed yet).
+The code generator turns a parsed program into one of **seven** targets
+(`python` added 2026-12-20, below; the other six verified against
+`src/codegen/index.ts` on 2026-12-19 — `javascript` was an
+alias of `typescript` until recently and is now its own dialect, emitted by
+its own `generateJavaScript` function).
 
-| Target       | `GeneratorTarget`             | What it is                                                         |
-| ------------ | ----------------------------- | ------------------------------------------------------------------ |
-| `prompt`     | `'prompt'`                    | The system prompt the runtime sends, byte for byte (see below)     |
-| `typescript` | `'typescript'`/`'javascript'` | A module whose classes run through `createPersona`                 |
-| `json`       | `'json'`                      | The program as a JSON document, read back by the loader            |
-| `yaml`       | `'yaml'`                      | The program as a YAML document, read back by the loader            |
-| `markdown`   | `'markdown'`                  | Documentation, including teams, merge modes and debate worst cases |
+| Target       | `GeneratorTarget` | What it is                                                                                                                                                                                                                                                                                                                  |
+| ------------ | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt`     | `'prompt'`        | The system prompt the runtime sends, byte for byte (see below)                                                                                                                                                                                                                                                              |
+| `typescript` | `'typescript'`    | A module whose classes run through `createPersona`                                                                                                                                                                                                                                                                          |
+| `javascript` | `'javascript'`    | The same module, erased to plain JS with JSDoc types — not a TypeScript alias; `tests/codegen/javascript-target.test.ts` holds it to TypeScript's own erasure, token for token                                                                                                                                              |
+| `json`       | `'json'`          | The program as a JSON document, read back by the loader                                                                                                                                                                                                                                                                     |
+| `yaml`       | `'yaml'`          | The program as a YAML document, read back by the loader                                                                                                                                                                                                                                                                     |
+| `markdown`   | `'markdown'`      | Documentation, including teams, merge modes and debate worst cases                                                                                                                                                                                                                                                          |
+| `python`     | `'python'`        | A program's **types** for a Python host (ADR-073 D5): `TypedDict` records, enums as their member names with `<Enum>Values`, one handler `Protocol` per capability (async and sync), `Capabilities`/`SyncCapabilities`, and the handles `pcl_sdk` takes. No contract, prompt or logic. Needs `{ python: { module, entry } }` |
+
+`python` was added by ADR-073 F6. It reads the program's type surface (`src/compose/type-surface.ts`) —
+the shapes the engine itself checks — and its refusals are the
+`E_CODEGEN_*` codes of the [error reference](../reference/ERROR-CODES.md#code-generation-errors).
 
 The document targets (JSON, YAML, Markdown) and what each carries are
 specified in [Persona formats](../reference/PERSONA-FORMATS.md); the
@@ -29,6 +37,7 @@ import {
   generateYAML,
   generateMarkdown,
   generateTypeScript,
+  generateJavaScript,
 } from '@pcl/sdk';
 
 const parsed = parse('persona Assistant { intent: "help users" }');
@@ -41,14 +50,15 @@ generateJSON(program); //       the JSON document
 generateYAML(program); //       the YAML document
 generateMarkdown(program); //   the documentation
 generateTypeScript(program); // the TypeScript module
+generateJavaScript(program); // the JavaScript module (its own dialect, not an alias)
 generate(program, { target: 'prompt' }); // the system prompt, see below
 ```
 
-`generate(program, { target })` dispatches to the five functions above. It is
+`generate(program, { target })` dispatches to the six functions above. It is
 exported from the package root, as are `generateJSON`, `generateYAML`,
-`generateMarkdown`, `generateTypeScript`, `generatePrompt` and
-`generatePromptInstances`. `collectGenerationContext` and `framedPromptInstance`
-are exported from `@pcl/sdk/codegen` only.
+`generateMarkdown`, `generateTypeScript`, `generateJavaScript`, `generatePrompt`
+and `generatePromptInstances`. `collectGenerationContext` and
+`framedPromptInstance` are exported from `@pcl/sdk/codegen` only.
 
 ### From the command line
 
@@ -57,10 +67,13 @@ pcl gen personas.pcl -t yaml -o config.yaml
 pcl gen personas.pcl -t typescript -o personas.ts
 pcl gen personas.pcl -t prompt --persona Assistant   # one persona's prompt, alone
 pcl gen personas.pcl -t markdown -o PERSONAS.md
+pcl gen personas.pcl -t python -o personas_types.py  # module personas_types
 ```
 
 `-t` / `--target` takes `prompt` (the default), `typescript`, `javascript`,
-`json`, `yaml` or `markdown`. `pcl gen --help` lists the options.
+`json`, `yaml`, `markdown` or `python`. `pcl gen --help` lists the options.
+With `python`, the module is named after `-o` (else the source file), and a
+name that is not a Python identifier is refused (`E_CODEGEN_005`).
 
 ---
 
@@ -254,6 +267,9 @@ For `persona Assistant { intent: "help users" }`, run on 2026-12-08:
 ```
 
 ```yaml
+# Generated by PCL Compiler
+# https://pcl-lang.org
+
 version: '1.0.0'
 $schema: 'https://pcl-lang.org/schema/v1.yaml'
 

@@ -71,12 +71,15 @@ describe('persona analysis scales linearly', () => {
     expect(large / 400).toBeLessThan(10);
   });
 
-  it('analyses 1000 personas in under two seconds', () => {
+  it('analyses 1000 personas in seconds, not tens of seconds', () => {
+    // 0.34 s alone on 2026-12-18, against about 20 s quadratic. The bound
+    // leaves room for a loaded machine running the suite in parallel; the
+    // count above is what proves linearity.
     const source = family(1000);
     const started = performance.now();
     expect(check(source)).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(2000);
-  });
+    expect(performance.now() - started).toBeLessThan(5000);
+  }, 30_000);
 });
 
 const READ = `capability ReadFile {

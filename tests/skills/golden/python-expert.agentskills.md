@@ -10,7 +10,13 @@ metadata:
   author: Jane Doe
   dependencies: code-review, testing
   conflicts: python2-expert
+  claude-code.model: claude-opus-5-5
+  claude-code.context: fork
+  claude-code.agent: reviewer
+  claude-code.hooks: '{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"./scripts/check.sh"}]}]}'
+  claude-code.user-invocable: "false"
   team: core
+  pcl.exact: '{"instructions":{"read":"bcd463bc1089e946","keep":201,"lead":"","trail":""}}'
 allowed-tools: Read Grep Bash(git add:*)
 ---
 

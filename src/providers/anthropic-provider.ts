@@ -30,22 +30,51 @@ interface AnthropicConfig extends ProviderConfig {
   baseUrl?: string;
 }
 
+type AnthropicContentBlock =
+  | { type: 'text'; text: string }
+  | {
+      type: 'image';
+      source: { type: 'base64' | 'url'; media_type: string; data: string };
+    }
+  | {
+      type: 'tool_use';
+      id: string;
+      name: string;
+      input: Record<string, unknown>;
+    }
+  | { type: 'tool_result'; tool_use_id: string; content: string };
+
 /**
  * Anthropic message format
  */
 interface AnthropicMessage {
   role: 'user' | 'assistant';
-  content:
-    | string
-    | Array<{
-        type: 'text' | 'image';
-        text?: string;
-        source?: {
-          type: 'base64' | 'url';
-          media_type: string;
-          data: string;
-        };
-      }>;
+  content: string | AnthropicContentBlock[];
+}
+
+function textOf(content: Message['content']): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content) && content.type === 'text') return content.text;
+  return JSON.stringify(content);
+}
+
+/** Anthropic takes a call's input as an object; the history carries it as JSON text. */
+function toolUseInput(call: {
+  name: string;
+  arguments: string;
+}): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(call.arguments);
+  } catch {
+    parsed = undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(
+      `Provider anthropic: the arguments of function call "${call.name}" in the history are not a JSON object`
+    );
+  }
+  return parsed as Record<string, unknown>;
 }
 
 /**
@@ -236,9 +265,18 @@ export class AnthropicProvider extends BaseProvider {
     return this.convertResponse(anthropicResponse);
   }
 
+  /**
+   * Refuses a request with tools: a `StreamChunk` has no field for a tool
+   * call, so streaming it would end a turn on a call the caller never sees.
+   */
   protected async *doStream(
     request: CompletionRequest
   ): AsyncIterable<StreamChunk> {
+    if (request.tools && request.tools.length > 0) {
+      throw new Error(
+        "Provider anthropic: a streamed response cannot carry a tool call; send a request with tools through complete(), or use the runtime's AnthropicProvider"
+      );
+    }
     const anthropicRequest = this.convertRequest(request);
     anthropicRequest.stream = true;
 
@@ -290,38 +328,50 @@ export class AnthropicProvider extends BaseProvider {
             continue;
           }
 
+          let event;
           try {
-            const event = JSON.parse(data);
+            event = JSON.parse(data);
+          } catch {
+            // A dropped event is a hole in the answer that would pass as
+            // whole. The parse error is not carried: it quotes the body.
+            throw new Error('Provider anthropic: unreadable stream event');
+          }
+          if (typeof event !== 'object' || event === null) {
+            throw new Error('Provider anthropic: unreadable stream event');
+          }
 
-            if (event.type === 'content_block_delta' && event.delta?.text) {
-              yield {
-                content: event.delta.text,
-                done: false,
-              };
-            } else if (event.type === 'message_start' && event.message?.usage) {
-              // Input and cache counts are final in message_start.
-              startUsage = event.message.usage as AnthropicUsage;
-            } else if (event.type === 'message_delta') {
-              if (event.usage) {
-                totalOutputTokens = event.usage.output_tokens;
-              }
-              stopReason = event.delta?.stop_reason ?? stopReason;
-            } else if (event.type === 'message_stop') {
-              yield {
-                content: '',
-                done: true,
-                finishReason: this.convertFinishReason(
-                  stopReason ?? 'end_turn'
-                ),
-                usage: startUsage
-                  ? convertAnthropicUsage(startUsage, totalOutputTokens)
-                  : undefined,
-              };
+          if (event.type === 'error') {
+            // Only the error type is named: its message may quote the request.
+            const kind =
+              typeof event.error?.type === 'string'
+                ? event.error.type
+                : 'unknown';
+            throw new Error(
+              `Provider anthropic: the stream reported an error (${kind})`
+            );
+          }
+          if (event.type === 'content_block_delta' && event.delta?.text) {
+            yield {
+              content: event.delta.text,
+              done: false,
+            };
+          } else if (event.type === 'message_start' && event.message?.usage) {
+            // Input and cache counts are final in message_start.
+            startUsage = event.message.usage as AnthropicUsage;
+          } else if (event.type === 'message_delta') {
+            if (event.usage) {
+              totalOutputTokens = event.usage.output_tokens;
             }
-          } catch (error) {
-            if (this.config.debug) {
-              console.error('[anthropic] Failed to parse SSE event:', error);
-            }
+            stopReason = event.delta?.stop_reason ?? stopReason;
+          } else if (event.type === 'message_stop') {
+            yield {
+              content: '',
+              done: true,
+              finishReason: this.convertFinishReason(stopReason ?? 'end_turn'),
+              usage: startUsage
+                ? convertAnthropicUsage(startUsage, totalOutputTokens)
+                : undefined,
+            };
           }
         }
       }
@@ -343,10 +393,61 @@ export class AnthropicProvider extends BaseProvider {
     request: CompletionRequest
   ): AnthropicCompletionRequest {
     const messages: AnthropicMessage[] = [];
+    const systemTexts: string[] = request.system ? [request.system] : [];
+
+    // The history carries no call ids, and the API pairs each tool_result
+    // with the tool_use it answers by id: ids are numbered in history order,
+    // and a result answers the earliest unanswered call of the same name.
+    const unanswered: Array<{ id: string; name: string }> = [];
+    let callCount = 0;
 
     for (const message of request.messages) {
       if (message.role === 'system') {
-        // System messages handled separately in Anthropic
+        // Anthropic has no system turn: it joins the system prompt.
+        systemTexts.push(textOf(message.content));
+        continue;
+      }
+
+      if (message.role === 'function') {
+        const result = message.functionResponse;
+        if (!result) {
+          throw new Error(
+            "Provider anthropic: a 'function' message must carry functionResponse { name, content }"
+          );
+        }
+        const index = unanswered.findIndex((call) => call.name === result.name);
+        if (index === -1) {
+          throw new Error(
+            `Provider anthropic: the result of "${result.name}" answers no earlier assistant function call in the history`
+          );
+        }
+        const [call] = unanswered.splice(index, 1);
+        messages.push({
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: call.id,
+              content: result.content,
+            },
+          ],
+        });
+        continue;
+      }
+
+      if (message.role === 'assistant' && message.functionCall) {
+        const id = `call_${callCount++}`;
+        unanswered.push({ id, name: message.functionCall.name });
+        const blocks: AnthropicContentBlock[] = [];
+        const text = textOf(message.content);
+        if (text) blocks.push({ type: 'text', text });
+        blocks.push({
+          type: 'tool_use',
+          id,
+          name: message.functionCall.name,
+          input: toolUseInput(message.functionCall),
+        });
+        messages.push({ role: 'assistant', content: blocks });
         continue;
       }
 
@@ -389,18 +490,25 @@ export class AnthropicProvider extends BaseProvider {
       max_tokens: request.maxTokens || 4096,
     };
 
-    if (request.system) {
-      // A cache breakpoint on the system prompt lets later calls of the same
-      // persona read it from the prompt cache within the TTL.
-      anthropicRequest.system = request.cache?.systemPrompt
-        ? [
-            {
-              type: 'text',
-              text: request.system,
-              cache_control: { type: 'ephemeral' },
-            },
-          ]
-        : request.system;
+    if (request.cache?.systemPrompt && systemTexts.length > 0) {
+      // A cache breakpoint on the last system block lets later calls of the
+      // same persona read the whole system prompt from the cache within the TTL.
+      anthropicRequest.system = systemTexts.map((text, index) =>
+        index === systemTexts.length - 1
+          ? {
+              type: 'text' as const,
+              text,
+              cache_control: { type: 'ephemeral' as const },
+            }
+          : { type: 'text' as const, text }
+      );
+    } else if (systemTexts.length === 1) {
+      anthropicRequest.system = systemTexts[0];
+    } else if (systemTexts.length > 1) {
+      anthropicRequest.system = systemTexts.map((text) => ({
+        type: 'text' as const,
+        text,
+      }));
     }
 
     // Current models reject sampling parameters with HTTP 400.
@@ -422,7 +530,7 @@ export class AnthropicProvider extends BaseProvider {
       anthropicRequest.stop_sequences = request.stopSequences;
     }
 
-    if (request.tools) {
+    if (request.tools && request.tools.length > 0) {
       anthropicRequest.tools = request.tools.map((tool) => ({
         name: tool.name,
         description: tool.description,
@@ -449,8 +557,15 @@ export class AnthropicProvider extends BaseProvider {
       .map((c) => c.text || '')
       .join('');
 
-    // Extract tool use if present
-    const toolUse = response.content.find((c) => c.type === 'tool_use');
+    const toolUses = response.content.filter((c) => c.type === 'tool_use');
+    // This interface carries one call per turn; keeping the first and
+    // dropping the rest would answer a model that asked for actions never run.
+    if (toolUses.length > 1) {
+      throw new Error(
+        `Provider anthropic: the model requested ${toolUses.length} tool calls in one turn; this provider interface carries one. Use the runtime's AnthropicProvider, which carries several.`
+      );
+    }
+    const toolUse = toolUses[0];
 
     const result: CompletionResponse = {
       content: textContent,

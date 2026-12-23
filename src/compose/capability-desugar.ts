@@ -29,7 +29,7 @@
  */
 
 import type * as AST from '../ast';
-import { enumLiteralType } from '../ast';
+import { enumNameType, literalValuesOf } from '../ast';
 import { assertNoRefusedForms } from './refused-forms';
 import {
   describeCapabilityType,
@@ -53,6 +53,8 @@ import {
   type CapabilityLookups,
 } from './capability-identity';
 import type { CapabilityImplementationResolver, Span } from '../types';
+import { COLLECTION_TYPE_LIMITS } from '../types';
+import { derivedProgram } from './analysed';
 
 /**
  * Why a `fn` could not become a capability.
@@ -286,7 +288,7 @@ function describeType(type: AST.TypeNode): string {
  * refused **as** generic: a shape is a JSON schema, and a schema has no type
  * parameters. `resolveType` never follows one.
  *
- * An enum is collected as the literal union it denotes (`enumLiteralType`),
+ * An enum is collected as the union of its member names (`enumNameType`),
  * so a field typed with it carries the same `enum` schema and the same runtime
  * check as one typed with the union written out. One whose member has no
  * literal value is not: the analyzer refused it (E_SEMANTIC_134).
@@ -298,6 +300,12 @@ function collectAliases(
   readonly scopes: ProgramScopes;
   /** The aliases a field written in `scope` sees (null: the file's). */
   readonly in: (scope: DeclarationScope<ScopedNode> | null) => AliasTable;
+  /** The `type` or `enum` an alias was made from (ADR-073 D5). */
+  readonly origin: (alias: AST.TypeDeclaration) => AST.Statement | undefined;
+  /** A declaration as the alias every reference to it resolves to. */
+  readonly aliasOf: (
+    decl: AST.TypeDeclaration | AST.EnumDeclaration
+  ) => AST.TypeDeclaration | null;
 } {
   // Each name resolves where it is written, by the one scope rule (ADR-041
   // D3): a field in module Review sees Review's `Report` before a top-level
@@ -331,6 +339,8 @@ function collectAliases(
 
   return {
     scopes,
+    origin: (alias) => origins.get(alias),
+    aliasOf,
     in: (scope) => (name, from) => {
       // A field resolves from where it is written; an alias's body from
       // where that alias is declared. An imported alias's body names what
@@ -353,13 +363,16 @@ function collectAliases(
 }
 
 /** A `type` as itself; an `enum` as the literal union it denotes, or null. */
+/** The aliases `asAlias` made of an enum, so a reader can tell one apart. */
+const ENUM_ALIASES = new WeakSet<AST.TypeDeclaration>();
+
 function asAlias(
   decl: AST.TypeDeclaration | AST.EnumDeclaration
 ): AST.TypeDeclaration | null {
   if (decl.kind === 'TypeDeclaration') return decl;
-  const type = enumLiteralType(decl);
+  const type = enumNameType(decl);
   if (type === null) return null;
-  return {
+  const alias: AST.TypeDeclaration = {
     kind: 'TypeDeclaration',
     decorators: [],
     modifiers: decl.modifiers,
@@ -368,6 +381,8 @@ function asAlias(
     type,
     span: decl.span,
   };
+  ENUM_ALIASES.add(alias);
+  return alias;
 }
 
 type Resolution =
@@ -468,21 +483,33 @@ function resolveType(
   if (type.kind === 'ObjectType') {
     return resolveObject(type as AST.ObjectType, aliases, seen, from);
   }
+  if (type.kind === 'TupleType') {
+    const tuple = type as AST.TupleType;
+    const elements = resolveArguments(
+      tuple.elements,
+      (index) => `[${index}]`,
+      aliases,
+      seen,
+      from
+    );
+    if (!Array.isArray(elements)) return elements as Resolution;
+    return elements === tuple.elements
+      ? { kind: 'resolved', type }
+      : { kind: 'resolved', type: { ...tuple, elements } };
+  }
   if (type.kind !== 'TypeReference') return { kind: 'resolved', type };
 
   const reference = type as AST.TypeReference;
   const name = typeReferenceName(reference);
   const args = reference.typeArguments ?? [];
 
-  if (name === 'Array' && args.length === 1) {
-    const item = resolveType(args[0]!, aliases, seen, from);
-    if (item.kind !== 'resolved') return under('[]', item);
-    return item.type === args[0]
+  const segmentOf = ARGUMENT_SEGMENTS[name];
+  if (segmentOf !== undefined && args.length > 0) {
+    const resolved = resolveArguments(args, segmentOf, aliases, seen, from);
+    if (!Array.isArray(resolved)) return resolved as Resolution;
+    return resolved === args
       ? { kind: 'resolved', type }
-      : {
-          kind: 'resolved',
-          type: { ...reference, typeArguments: [item.type] },
-        };
+      : { kind: 'resolved', type: { ...reference, typeArguments: resolved } };
   }
   if (describeCapabilityType(type) !== null) return { kind: 'resolved', type };
 
@@ -517,6 +544,48 @@ function resolveType(
     generic: null,
     path: reading.path,
   };
+}
+
+/**
+ * The built-in forms whose arguments are field types of their own (ADR-072
+ * D2), and the path segment a refusal inside each argument carries — the
+ * same segments `readCarriedType` gives, so both spellings of a refusal
+ * name one place.
+ */
+const ARGUMENT_SEGMENTS: Readonly<Record<string, (index: number) => string>> = {
+  Array: () => '[]',
+  Set: () => '[]',
+  Option: () => '',
+  Map: (index) => (index === 0 ? '' : '<key>'),
+  Tuple: (index) => `[${index}]`,
+  Result: (index) => (index === 0 ? 'value' : 'error'),
+};
+
+/**
+ * Each argument resolved, the same array back when none changed; the first
+ * refusal, under its segment, otherwise.
+ */
+function resolveArguments(
+  args: readonly AST.TypeNode[],
+  segmentOf: (index: number) => string,
+  aliases: AliasTable,
+  seen: ReadonlySet<string>,
+  from: AST.TypeDeclaration | null
+): readonly AST.TypeNode[] | Exclude<Resolution, { kind: 'resolved' }> {
+  let changed = false;
+  const out: AST.TypeNode[] = [];
+  for (const [index, argument] of args.entries()) {
+    const inner = resolveType(argument, aliases, seen, from);
+    if (inner.kind !== 'resolved') {
+      const segment = segmentOf(index);
+      return segment === ''
+        ? inner
+        : { ...inner, path: [segment, ...inner.path] };
+    }
+    changed ||= inner.type !== argument;
+    out.push(inner.type);
+  }
+  return changed ? out : args;
 }
 
 function resolveObject(
@@ -568,6 +637,8 @@ function describePart(part: UncarriedPart): string {
       return 'a field declared twice';
     case 'array-arity':
       return 'an Array without exactly one item type';
+    case 'collection':
+      return `${describeType(part.node as AST.TypeNode)}, which breaks its own rule`;
   }
 }
 
@@ -1258,6 +1329,16 @@ export function lookupsFromProgram(program: AST.Program): CapabilityLookups {
     // The scope index keys a capability by its implementation key under its
     // modules' path: the run key.
     capabilityKey: (decl) => scopes.keyOf(decl) ?? null,
+    skillKey: (written, from) => {
+      const resolved = resolveReference(
+        scopes.scopeOf(from) || scopes.file,
+        written
+      );
+      return resolved.ok &&
+        resolved.entry.declaration.kind === 'SkillDeclaration'
+        ? resolved.key
+        : null;
+    },
   };
 }
 
@@ -1294,6 +1375,88 @@ class InputRefusal extends Error {
   }
 }
 
+/** Through aliases, bounded: what a key or an element type resolves to. */
+function resolvedInput(type: InputType): InputType {
+  let current = type;
+  for (let depth = 0; current.kind === 'alias' && depth < 64; depth += 1) {
+    current = current.target();
+  }
+  return current;
+}
+
+/** `String` or string literals: what a JSON object key can be. */
+function isStringKeyInput(type: InputType): boolean {
+  const resolved = resolvedInput(type);
+  if (resolved.kind === 'scalar') return resolved.name === 'String';
+  // An enum's keys are its member names: strings (ADR-043 D7, F-U4).
+  if (resolved.kind === 'enum') return true;
+  if (resolved.kind === 'literals') {
+    return resolved.values.every((value) => typeof value === 'string');
+  }
+  return false;
+}
+
+/** Scalars that compare as JSON — never `Float`, never a composite. */
+function isComparableInput(type: InputType): boolean {
+  const resolved = resolvedInput(type);
+  switch (resolved.kind) {
+    case 'scalar':
+      return (
+        resolved.name === 'String' ||
+        resolved.name === 'Int' ||
+        resolved.name === 'Bool'
+      );
+    case 'literals':
+    case 'enum':
+      return true;
+    case 'union':
+      return resolved.members.every(isComparableInput);
+    default:
+      return false;
+  }
+}
+
+/** `Map`, `Set`, `Tuple`, `Option`, `Result` as input types (ADR-072). */
+const COLLECTION_READERS: Readonly<
+  Record<string, (args: readonly InputType[]) => InputType>
+> = {
+  Option: (args) => {
+    if (args.length !== 1)
+      throw new InputRefusal('Option takes one type', true);
+    return { kind: 'option', inner: args[0]! };
+  },
+  Set: (args) => {
+    if (args.length !== 1 || !isComparableInput(args[0]!)) {
+      throw new InputRefusal('a Set holds one comparable element type', true);
+    }
+    return { kind: 'set', items: args[0]! };
+  },
+  Map: (args) => {
+    if (args.length !== 2 || !isStringKeyInput(args[0]!)) {
+      throw new InputRefusal(
+        'a Map takes a string key type and a value type',
+        true
+      );
+    }
+    return { kind: 'map', key: args[0]!, value: args[1]! };
+  },
+  Result: (args) => {
+    if (args.length !== 2)
+      throw new InputRefusal('Result takes two types', true);
+    return { kind: 'result', value: args[0]!, error: args[1]! };
+  },
+  Tuple: (args) => {
+    const { minTupleElements, maxTupleElements } = COLLECTION_TYPE_LIMITS;
+    if (args.length < minTupleElements || args.length > maxTupleElements) {
+      throw new InputRefusal(
+        `a Tuple holds ${minTupleElements} to ${maxTupleElements} elements`,
+        true
+      );
+    }
+    return { kind: 'tuple', elements: args };
+  },
+};
+
 const INPUT_SCALARS: Readonly<
   Record<string, Extract<InputType, { kind: 'scalar' }>['name']>
 > = {
@@ -1320,6 +1483,55 @@ export function workflowInputReader(
   workflow: AST.WorkflowDeclaration,
   member?: 'input' | 'output'
 ) => InputTypeReading | null {
+  return inputTypeReader(statements, foreignTypes).workflow;
+}
+
+/** What `inputTypeReader` reads: a workflow's end, or a type as written. */
+export interface InputTypeReader {
+  readonly workflow: (
+    workflow: AST.WorkflowDeclaration,
+    member?: 'input' | 'output'
+  ) => InputTypeReading | null;
+  /**
+   * `type` written inside `owner` — a top-level declaration, whose scope
+   * its names resolve in — as the type a value is checked against: a typed
+   * constant is held to the rule of a workflow input (ADR-072 D1).
+   */
+  readonly node: (type: AST.TypeNode, owner: object) => InputTypeReading;
+  /**
+   * A `type` or `enum` declaration as itself (ADR-073 D5): an enum as its
+   * member names, a plain alias as its body, a generic alias as its body
+   * with each type parameter standing for itself — an alias node whose
+   * `origin` is the parameter, whose target is its constraint (or `Any`),
+   * so a `Set<T>` or `Map<K, V>` constrained by it reads as it checks.
+   * What the Python target names, never what a value is checked against.
+   */
+  readonly declaration: (
+    decl: AST.TypeDeclaration | AST.EnumDeclaration
+  ) => DeclarationTypeReading;
+}
+
+/** A declaration read by `InputTypeReader.declaration`. */
+export type DeclarationTypeReading =
+  | {
+      readonly ok: true;
+      readonly parameters: readonly {
+        readonly name: string;
+        readonly constraint: InputType | null;
+        readonly default: InputType | null;
+      }[];
+      readonly type: InputType;
+    }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * The input types of a program, by the rules of `workflowInputReader`: one
+ * alias table, one reading of each alias, for every type checked as a value.
+ */
+export function inputTypeReader(
+  statements: readonly AST.Statement[],
+  foreignTypes?: ForeignTypeLookup
+): InputTypeReader {
   const aliasTables = collectAliases(statements, foreignTypes);
   const plain = new WeakMap<AST.TypeDeclaration, InputType>();
   const generic = new WeakMap<AST.TypeDeclaration, Map<string, InputType>>();
@@ -1418,6 +1630,13 @@ export function workflowInputReader(
     if (name === 'Array' && args.length === 1) {
       return { kind: 'array', items: read(args[0]!, scope, from, bindings) };
     }
+    if (Object.hasOwn(COLLECTION_READERS, name)) {
+      const given = args.map((arg) => read(arg, scope, from, bindings));
+      // Each refusal below is the analyzer's to report, with its code
+      // (E_SEMANTIC_103, 210, 211, 212): this one only keeps a value from
+      // being checked against a form no file can declare.
+      return COLLECTION_READERS[name]!(given);
+    }
 
     const alias = aliasTables.in(scope)(name, from);
     if (alias === undefined) {
@@ -1428,6 +1647,24 @@ export function workflowInputReader(
             false
           )
         : new InputRefusal(`'${name}' names nothing visible here`, true);
+    }
+    if (ENUM_ALIASES.has(alias)) {
+      if (args.length > 0) {
+        throw new InputRefusal(`'${name}' takes no type argument`, false);
+      }
+      // Its member names, as `enumNameType` wrote them (ADR-043 D7, F-U4).
+      const declared = aliasTables.origin(alias);
+      return {
+        kind: 'enum',
+        name,
+        members:
+          literalValuesOf(alias.type)?.filter(
+            (value): value is string => typeof value === 'string'
+          ) ?? [],
+        ...(declared?.kind === 'EnumDeclaration'
+          ? { declaration: declared as AST.EnumDeclaration }
+          : {}),
+      };
     }
     const parameters = alias.typeParameters;
     if (parameters.length === 0) {
@@ -1441,6 +1678,7 @@ export function workflowInputReader(
           kind: 'alias',
           name,
           target: () => (target ??= read(alias.type, null, alias, new Map())),
+          origin: { kind: 'declaration', declaration: alias, arguments: [] },
         };
         plain.set(alias, known);
         // Read now, so a refusal inside it is the workflow's at load —
@@ -1480,6 +1718,11 @@ export function workflowInputReader(
         kind: 'alias',
         name: `${name}<${key}>`,
         target: () => (target ??= read(alias.type, null, alias, instance)),
+        origin: {
+          kind: 'declaration',
+          declaration: alias,
+          arguments: [...instance.values()],
+        },
       };
       byArguments.set(key, known);
       known.target();
@@ -1487,10 +1730,36 @@ export function workflowInputReader(
     return known;
   };
 
+  const node = (type: AST.TypeNode, owner: object): InputTypeReading => {
+    try {
+      return {
+        ok: true,
+        type: read(
+          type,
+          aliasTables.scopes.scopeOf(owner) ?? null,
+          null,
+          new Map()
+        ),
+      };
+    } catch (error) {
+      if (!(error instanceof InputRefusal)) throw error;
+      return {
+        ok: false,
+        message: `The type ${describeType(type)} cannot check a value: ${error.message}`,
+        suggestion:
+          'Write it with String, Int, Float, Bool, literals, an enum, an object { name: T, … }, Array<T>, Set<T>, Map<K, V>, Tuple<A, B>, Option<T>, Result<T, E>, or a union of those',
+        reported: error.reported,
+      };
+    }
+  };
+
   // `output:` is read by the same rules (a run's result is checked against
   // it after its last step, as its input is before its first): one type
   // language for both ends of a workflow, never a looser one for the end.
-  return (workflow, member = 'input') => {
+  const workflow: InputTypeReader['workflow'] = (
+    workflow,
+    member = 'input'
+  ) => {
     const declared = workflow.body.members.find(
       (
         candidate
@@ -1519,6 +1788,67 @@ export function workflowInputReader(
       };
     }
   };
+
+  const declaration: InputTypeReader['declaration'] = (decl) => {
+    const alias = aliasTables.aliasOf(decl);
+    if (alias === null) {
+      return {
+        ok: false,
+        message: `enum ${decl.id.name} has a member whose value is not a literal (E_SEMANTIC_134)`,
+      };
+    }
+    try {
+      if (decl.kind === 'EnumDeclaration') {
+        // Its member names, as a reference to it reads them (F-U4).
+        return {
+          ok: true,
+          parameters: [],
+          type: {
+            kind: 'enum',
+            name: decl.id.name,
+            members:
+              literalValuesOf(alias.type)?.filter(
+                (value): value is string => typeof value === 'string'
+              ) ?? [],
+            declaration: decl,
+          },
+        };
+      }
+      // Each parameter stands for itself; its constraint and default are
+      // read with the parameters declared before it already bound.
+      const bindings = new Map<string, InputType>();
+      const parameters = alias.typeParameters.map((parameter) => {
+        const constraint =
+          parameter.constraint === null
+            ? null
+            : read(parameter.constraint, null, alias, bindings);
+        const fallback =
+          parameter.default === null
+            ? null
+            : read(parameter.default, null, alias, bindings);
+        const name = parameter.name.name;
+        bindings.set(name, {
+          kind: 'alias',
+          name,
+          target: () => constraint ?? { kind: 'any' },
+          origin: { kind: 'parameter', name },
+        });
+        return { name, constraint, default: fallback };
+      });
+      return {
+        ok: true,
+        parameters,
+        type: read(alias.type, null, alias, bindings),
+      };
+    } catch (error) {
+      if (!(error instanceof InputRefusal)) throw error;
+      return {
+        ok: false,
+        message: `type ${decl.id.name} cannot check a value: ${error.message}`,
+      };
+    }
+  };
+  return { workflow, node, declaration };
 }
 
 export function desugarCapabilities(
@@ -1808,7 +2138,8 @@ export function desugarCapabilities(
     // A colliding `fn` leaves: kept, it would be a second declaration of the
     // name, and every consumer would report the same defect again under its
     // own code (E_SEMANTIC_001 after E_SEMANTIC_062).
-    program: { ...program, statements: without(statements, refused) },
+    // The rewrite the analysis applies itself, refused declarations removed.
+    program: derivedProgram(program, without(statements, refused)),
     problems,
   };
 }

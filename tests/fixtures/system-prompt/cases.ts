@@ -8,7 +8,6 @@
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { parse } from '../../../src/parser';
 import type * as AST from '../../../src/ast';
 import {
   createRuntime,
@@ -22,6 +21,7 @@ import type {
 } from '../../../src/runtime/memory/knowledge-sharing';
 import type { CapabilityHandler } from '../../../src/runtime/capabilities';
 import { ScriptedProvider } from '../../../src/eval/scripted-provider';
+import { parseAnalysed } from '../../helpers/analysed';
 
 export interface PromptCase {
   /** Stable key in the golden file. */
@@ -155,7 +155,7 @@ const COMPOSED = `skill Careful {
 }
 persona Agent requires(Careful) {
   intent: "answer"
-  skills: ["writing"]
+  skills { "writing" }
   verify { secrets: "demo.clean" }
   constraints {
     "never put a credential in the answer" -> secrets
@@ -296,7 +296,7 @@ export function exampleCases(): PromptCase[] {
   const cases: PromptCase[] = [];
   for (const file of pclFiles(EXAMPLES)) {
     const source = readFileSync(file, 'utf8');
-    const parsed = parse(source);
+    const parsed = parseAnalysed(source);
     if (!parsed.ok || parsed.value.errors.length > 0) continue;
     try {
       const runtime = createRuntime(exampleHost());
@@ -393,8 +393,8 @@ export function allCases(): PromptCase[] {
 }
 
 export function programOf(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   const errors = parsed.value.errors.map((e) => e.message);
   if (errors.length > 0) throw new Error(errors.join('\n'));
   return parsed.value.program;

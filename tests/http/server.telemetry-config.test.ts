@@ -20,6 +20,8 @@ const KEYS = [
   'TRACING_ENDPOINT',
   'TRACING_SAMPLING_RATIO',
   'JAEGER_ENDPOINT',
+  'OTEL_EXPORTER_JAEGER_ENDPOINT',
+  'OTEL_EXPORTER_PROMETHEUS_PORT',
   'LOG_LEVEL',
 ];
 const saved: Record<string, string | undefined> = {};
@@ -64,6 +66,31 @@ describe('telemetry settings the server cannot honour', () => {
       .mock.calls.map((call) => String(call[0]))
       .join('\n');
     expect(printed).toContain('TRACING_ENDPOINT');
+  });
+
+  it('refuses OTEL_EXPORTER_JAEGER_ENDPOINT, which nothing reads, and names the replacement', async () => {
+    process.env.OTEL_EXPORTER_JAEGER_ENDPOINT =
+      'http://localhost:14268/api/traces';
+    const error = await refusal();
+    expect(error).toBeInstanceOf(StartupRefusedError);
+    expect(error.message).toContain('OTEL_EXPORTER_JAEGER_ENDPOINT');
+    const printed = vi
+      .mocked(console.error)
+      .mock.calls.map((call) => String(call[0]))
+      .join('\n');
+    expect(printed).toContain('TRACING_ENDPOINT');
+  });
+
+  it('refuses OTEL_EXPORTER_PROMETHEUS_PORT, which nothing reads, and names the replacement', async () => {
+    process.env.OTEL_EXPORTER_PROMETHEUS_PORT = '9090';
+    const error = await refusal();
+    expect(error).toBeInstanceOf(StartupRefusedError);
+    expect(error.message).toContain('OTEL_EXPORTER_PROMETHEUS_PORT');
+    const printed = vi
+      .mocked(console.error)
+      .mock.calls.map((call) => String(call[0]))
+      .join('\n');
+    expect(printed).toContain('METRICS_PORT');
   });
 
   it.each([

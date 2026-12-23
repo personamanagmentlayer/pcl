@@ -397,9 +397,10 @@ describe('Search Schemas', () => {
     });
 
     it('should reject query that is too long', () => {
-      const longQuery = 'a'.repeat(201);
+      // The registry's bound (MAX_QUERY_LENGTH), one past it.
+      const longQuery = 'a'.repeat(257);
       expect(() => SearchQuerySchema.parse({ q: longQuery })).toThrow(
-        'Query must be at most 200 characters'
+        'Query must be at most 256 characters'
       );
     });
 
@@ -461,8 +462,12 @@ describe('Search Schemas', () => {
       const result = SearchResultSchema.parse({
         artifact: validArtifact,
         score: 0.95,
+        scoreKind: 'bm25',
       });
       expect(result.score).toBe(0.95);
+      expect(() =>
+        SearchResultSchema.parse({ artifact: validArtifact, score: 0.95 })
+      ).toThrow();
     });
 
     it('should reject score below 0', () => {
@@ -485,6 +490,7 @@ describe('Search Schemas', () => {
       const result = SearchResultSchema.parse({
         artifact: validArtifact,
         score: 0.8,
+        scoreKind: 'ts_rank_cd',
         highlights,
       });
       expect(result.highlights).toEqual(highlights);

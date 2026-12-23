@@ -28,7 +28,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   VerifierRegistry,
@@ -39,6 +38,7 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
+import { parseAnalysed } from '../helpers/analysed';
 
 const LOOKUP = `capability Lookup {
   description: "Look one term up"
@@ -52,8 +52,8 @@ function build(options: {
   readonly handlers?: Readonly<Record<string, CapabilityHandler>>;
   readonly verifiers?: readonly Verifier[];
 }) {
-  const parsed = parse(options.source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(options.source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
 
   const provider = new ScriptedProvider({ script: options.script });

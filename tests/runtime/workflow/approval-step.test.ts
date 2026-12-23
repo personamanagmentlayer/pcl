@@ -15,7 +15,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../../src/parser';
 import { createRuntime, type RuntimeEvent } from '../../../src/runtime';
 import type {
   ApprovalDecision,
@@ -26,6 +25,7 @@ import { ApprovalRefusedError } from '../../../src/runtime/workflow/errors';
 import { ScriptedProvider } from '../../../src/eval/scripted-provider';
 import { createAuditLog, parseEntry } from '../../../src/audit';
 import { MemorySink } from '../../audit/helpers';
+import { parseAnalysed } from '../../helpers/analysed';
 
 const CAST = `persona Writer { intent: "write" }
 persona Publisher { intent: "publish" }
@@ -48,8 +48,8 @@ async function run(
   approver: Approver,
   options: { readonly failAudit?: boolean } = {}
 ) {
-  const parsed = parse(`${CAST}${workflow}`);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(`${CAST}${workflow}`);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
   const provider = new ScriptedProvider({

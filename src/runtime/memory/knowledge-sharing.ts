@@ -135,22 +135,39 @@ export class KnowledgeSharing {
   async receive(
     settings: ShareSettings | null
   ): Promise<readonly SharedKnowledge[]> {
-    if (settings === null || settings.receive.length === 0) return [];
+    return (await this.receiveCounted(settings)).entries;
+  }
+
+  /**
+   * {@link receive}, with how many expired entries it removed from the
+   * store — what the runtime journals as an erasure (ADR-083).
+   */
+  async receiveCounted(settings: ShareSettings | null): Promise<{
+    readonly entries: readonly SharedKnowledge[];
+    readonly expired: number;
+  }> {
+    if (settings === null || settings.receive.length === 0) {
+      return { entries: [], expired: 0 };
+    }
     const cutoff =
       settings.retainMs === null ? null : this.now() - settings.retainMs;
     const live: SharedKnowledge[] = [];
+    let expired = 0;
     for (const topic of settings.receive) {
       for (const entry of await this.store.list(topic)) {
         if (cutoff !== null && entry.publishedAt < cutoff) {
-          await this.store.remove(entry.id);
+          if (await this.store.remove(entry.id)) expired++;
           continue;
         }
         live.push(entry);
       }
     }
-    return live
-      .sort((a, b) => b.publishedAt - a.publishedAt || (a.id < b.id ? -1 : 1))
-      .slice(0, settings.limit);
+    return {
+      entries: live
+        .sort((a, b) => b.publishedAt - a.publishedAt || (a.id < b.id ? -1 : 1))
+        .slice(0, settings.limit),
+      expired,
+    };
   }
 
   /** Replaces an entry's content. Only its publisher may. */

@@ -25,7 +25,7 @@ const mockDb = {
   // An already-migrated database: `connect()` reads `user_version` and, at the
   // schema version it knows, applies nothing.
   pragma: vi.fn((pragma: string): unknown =>
-    pragma === 'user_version' ? 5 : undefined
+    pragma === 'user_version' ? 10 : undefined
   ),
   transaction: vi.fn((fn: any) => fn),
 };
@@ -266,7 +266,8 @@ describe('SQLiteBackend', () => {
 
       expect(result.ok).toBe(true);
       // Should insert tags
-      expect(mockStatement.run).toHaveBeenCalledTimes(3); // artifact + 2 tags
+      // artifact + 2 tags + the 2 search tables cleared for it (a draft gets no row)
+      expect(mockStatement.run).toHaveBeenCalledTimes(5);
     });
 
     it('should create artifact with skills', async () => {
@@ -313,7 +314,8 @@ describe('SQLiteBackend', () => {
       });
 
       expect(result.ok).toBe(true);
-      expect(mockStatement.run).toHaveBeenCalledTimes(3); // artifact + 2 skills
+      // artifact + 2 skills + the 2 search tables cleared for it (a draft gets no row)
+      expect(mockStatement.run).toHaveBeenCalledTimes(5);
     });
 
     it('should handle unique constraint violations', async () => {

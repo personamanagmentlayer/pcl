@@ -21,9 +21,14 @@ import {
   trace,
 } from '@opentelemetry/api';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
+import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';
 import { PrometheusExporter } from '@opentelemetry/exporter-prometheus';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
 import { resourceFromAttributes } from '@opentelemetry/resources';
+import {
+  type IMetricReader,
+  PeriodicExportingMetricReader,
+} from '@opentelemetry/sdk-metrics';
 import { NodeSDK } from '@opentelemetry/sdk-node';
 import {
   BatchSpanProcessor,
@@ -41,7 +46,7 @@ import { getLogger } from './logger.js';
 const LOOPBACK = '127.0.0.1';
 
 /** The OTLP/HTTP traces URL the OpenTelemetry specification defaults to. */
-const DEFAULT_OTLP_TRACES_ENDPOINT = 'http://localhost:4318/v1/traces';
+const DEFAULT_OTLP_ENDPOINT = 'http://localhost:4318';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPES
@@ -74,6 +79,21 @@ export interface TelemetryConfig {
     enabled: boolean;
     /** Same as `exporters.prometheus.port`; both given must agree. */
     port?: number;
+    /**
+     * `prometheus` (default): a pull listener, for a long-running server.
+     * `otlp`: pushed over OTLP/HTTP (protobuf) at `exportIntervalMs` and
+     * flushed by `shutdown()` — for a process that ends in seconds, which no
+     * scraper would reach in time.
+     */
+    exporter?: 'prometheus' | 'otlp';
+    /**
+     * OTLP/HTTP metrics URL, with `exporter: 'otlp'` only. Absent:
+     * `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, then `OTEL_EXPORTER_OTLP_ENDPOINT`
+     * + `/v1/metrics`, then `http://localhost:4318/v1/metrics`.
+     */
+    endpoint?: string;
+    /** Push period with `exporter: 'otlp'`, in ms. Default 60 000. */
+    exportIntervalMs?: number;
   };
   readonly tracing?: {
     enabled: boolean;
@@ -144,6 +164,11 @@ export type MetricsExporterStatus =
       readonly endpoint: string;
     }
   | {
+      /** Pushed over OTLP/HTTP; nothing listens. */
+      readonly state: 'pushing';
+      readonly endpoint: string;
+    }
+  | {
       readonly state: 'unavailable';
       readonly host: string;
       readonly port: number;
@@ -193,35 +218,113 @@ function resolveSamplingRatio(ratio: number | undefined): number | undefined {
   return ratio;
 }
 
-function resolveTracesEndpoint(configured: string | undefined): string {
-  const fromEnv = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim();
+function resolveOtlpEndpoint(
+  signal: 'traces' | 'metrics',
+  configured: string | undefined
+): string {
+  const fromEnv =
+    process.env[`OTEL_EXPORTER_OTLP_${signal.toUpperCase()}_ENDPOINT`]?.trim();
   const base = process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
   const candidate =
     configured?.trim() ||
     fromEnv ||
-    (base ? `${base.replace(/\/+$/, '')}/v1/traces` : '') ||
-    DEFAULT_OTLP_TRACES_ENDPOINT;
+    `${(base || DEFAULT_OTLP_ENDPOINT).replace(/\/+$/, '')}/v1/${signal}`;
   let url: URL;
   try {
     url = new URL(candidate);
   } catch {
     throw new TelemetryConfigurationError(
-      `The OTLP traces endpoint is not a URL: ${JSON.stringify(candidate)}.`
+      `The OTLP ${signal} endpoint is not a URL: ${JSON.stringify(candidate)}.`
     );
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new TelemetryConfigurationError(
-      `The OTLP traces endpoint must be http(s); got ${url.protocol}.`
+      `The OTLP ${signal} endpoint must be http(s); got ${url.protocol}.`
     );
   }
   // Credentials in the URL would be printed in the startup line and carried
   // in every diagnostic: an endpoint that needs them takes headers instead.
   if (url.username !== '' || url.password !== '') {
     throw new TelemetryConfigurationError(
-      'The OTLP traces endpoint carries credentials in its URL; pass them as OTEL_EXPORTER_OTLP_TRACES_HEADERS instead.'
+      `The OTLP ${signal} endpoint carries credentials in its URL; pass them as OTEL_EXPORTER_OTLP_${signal.toUpperCase()}_HEADERS instead.`
     );
   }
   return url.toString();
+}
+
+/** What metrics are read with, once resolved; null when metrics are off. */
+type MetricsPlan =
+  | { readonly kind: 'prometheus' }
+  | {
+      readonly kind: 'otlp';
+      readonly endpoint: string;
+      readonly intervalMs: number;
+    }
+  | null;
+
+function resolveMetricsPlan(
+  enabled: boolean,
+  config: Partial<TelemetryConfig>
+): MetricsPlan {
+  const kind = config.metrics?.exporter ?? 'prometheus';
+  if (kind !== 'prometheus' && kind !== 'otlp') {
+    throw new TelemetryConfigurationError(
+      `metrics.exporter must be prometheus or otlp; got ${JSON.stringify(kind)}.`
+    );
+  }
+  if (kind === 'prometheus') {
+    if (
+      config.metrics?.endpoint !== undefined ||
+      config.metrics?.exportIntervalMs !== undefined
+    ) {
+      throw new TelemetryConfigurationError(
+        'metrics.endpoint and metrics.exportIntervalMs apply to exporter: otlp; the Prometheus reader listens instead.'
+      );
+    }
+    return enabled ? { kind } : null;
+  }
+  if (config.metrics?.port !== undefined || config.exporters?.prometheus) {
+    throw new TelemetryConfigurationError(
+      'metrics.port and exporters.prometheus apply to the Prometheus listener; with exporter: otlp nothing listens.'
+    );
+  }
+  const intervalMs = config.metrics?.exportIntervalMs ?? 60_000;
+  if (!Number.isInteger(intervalMs) || intervalMs < 100) {
+    throw new TelemetryConfigurationError(
+      `metrics.exportIntervalMs must be an integer of at least 100; got ${String(intervalMs)}.`
+    );
+  }
+  if (!enabled) return null;
+  return {
+    kind,
+    endpoint: resolveOtlpEndpoint('metrics', config.metrics?.endpoint),
+    intervalMs,
+  };
+}
+
+/** Exporter keys `TelemetryConfig.exporters` actually wires something for. */
+const SUPPORTED_EXPORTERS = ['prometheus', 'console'] as const;
+
+/**
+ * `exporters` accepts exactly `prometheus` and `console`: traces have one
+ * exporter (OTLP/HTTP, never configurable by name) and metrics are read by
+ * the Prometheus listener or pushed over OTLP (`metrics.exporter`). A caller that passes
+ * `exporters: { jaeger: {...} }` or any other name used to have it silently
+ * spread into `fullConfig.exporters` and read by nothing — the jaeger config
+ * took no effect and nothing said so.
+ */
+function resolveExporters(config: Partial<TelemetryConfig>): void {
+  const given = Object.keys(config.exporters ?? {});
+  const unknown = given.filter(
+    (key) => !(SUPPORTED_EXPORTERS as readonly string[]).includes(key)
+  );
+  if (unknown.length > 0) {
+    throw new TelemetryConfigurationError(
+      `exporters.${unknown.join(', exporters.')} ${unknown.length === 1 ? 'is' : 'are'} not supported; ` +
+        `the only exporter is OTLP/HTTP for traces (set tracing.endpoint) and a Prometheus ` +
+        `listener or an OTLP push for metrics (metrics.exporter). Remove ${unknown.length === 1 ? 'it' : 'them'}.`
+    );
+  }
 }
 
 function resolvePrometheusPort(config: Partial<TelemetryConfig>): number {
@@ -298,6 +401,7 @@ export function initTelemetry(config: Partial<TelemetryConfig> = {}): void {
   }
 
   // Everything that can refuse is resolved before any global is touched.
+  resolveExporters(config);
   const samplingRatio = resolveSamplingRatio(config.samplingRatio);
   const prometheusPort = resolvePrometheusPort(config);
   const diagnostics = resolveDiagnostics(config);
@@ -306,8 +410,14 @@ export function initTelemetry(config: Partial<TelemetryConfig> = {}): void {
     config.tracing?.enabled ??
     DEFAULT_CONFIG.enableTracing;
   const resolvedTracesEndpoint = tracingEnabled
-    ? resolveTracesEndpoint(config.tracing?.endpoint)
+    ? resolveOtlpEndpoint('traces', config.tracing?.endpoint)
     : null;
+  const metricsPlan = resolveMetricsPlan(
+    config.enableMetrics ??
+      config.metrics?.enabled ??
+      DEFAULT_CONFIG.enableMetrics,
+    config
+  );
 
   const fullConfig: TelemetryConfig = {
     ...DEFAULT_CONFIG,
@@ -359,7 +469,22 @@ export function initTelemetry(config: Partial<TelemetryConfig> = {}): void {
   // explicitly, with both outcomes handled, rather than from the exporter's
   // constructor.
   let exporter: PrometheusExporter | null = null;
-  if (fullConfig.enableMetrics && fullConfig.exporters.prometheus) {
+  let metricReader: IMetricReader | null = null;
+  if (metricsPlan?.kind === 'otlp') {
+    // Batched like spans: one export per interval, and `shutdown()` exports
+    // the last period — a short process loses nothing.
+    metricReader = new PeriodicExportingMetricReader({
+      exporter: new OTLPMetricExporter({ url: metricsPlan.endpoint }),
+      exportIntervalMillis: metricsPlan.intervalMs,
+    });
+    metricsStatus = Promise.resolve({
+      state: 'pushing',
+      endpoint: metricsPlan.endpoint,
+    });
+  } else if (
+    metricsPlan?.kind === 'prometheus' &&
+    fullConfig.exporters.prometheus
+  ) {
     const host = fullConfig.exporters.prometheus.host || LOOPBACK;
     const port = prometheusPort;
     const endpoint = fullConfig.exporters.prometheus.endpoint || '/metrics';
@@ -423,7 +548,7 @@ export function initTelemetry(config: Partial<TelemetryConfig> = {}): void {
   sdk = new NodeSDK({
     resource,
     spanProcessors,
-    metricReaders: exporter ? [exporter] : [],
+    metricReaders: exporter ? [exporter] : metricReader ? [metricReader] : [],
     logRecordProcessors: [],
     ...(samplingRatio !== undefined && {
       sampler: new ParentBasedSampler({
@@ -445,7 +570,7 @@ export function initTelemetry(config: Partial<TelemetryConfig> = {}): void {
   // Start the SDK
   sdk.start();
   registered = {
-    metrics: exporter !== null,
+    metrics: exporter !== null || metricReader !== null,
     trace: spanProcessors.length > 0,
   };
 

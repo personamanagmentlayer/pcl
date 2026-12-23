@@ -45,9 +45,9 @@ export interface SessionEntry {
  * A handover recorded in the journal (ADR-020 D1, D4): who moved what to
  * whom. The conversation itself is never copied (D4/D12, decided
  * 2026-12-07) — only judgements move — so this entry is the journal's only
- * trace of the event, read today by `pcl explain` and the audit log, and
- * meant to seed the lineage a future `own` view (D2) would compute from the
- * journal instead of `shortTerm`. Not yet consumed by any view.
+ * trace of the event: read by `pcl explain` and the audit log, and the
+ * boundary of each epoch of the lineage an `own` view computes from the
+ * journal ({@link SessionConversation.lineageOf}).
  */
 export interface HandoverRecord {
   readonly seq: number;
@@ -64,6 +64,15 @@ interface Branch {
 export class SessionConversation {
   private readonly entries: SessionEntry[] = [];
   private readonly handovers: HandoverRecord[] = [];
+  /**
+   * Where a handover emptied a persona's conversation (ADR-016 D4, D7): each
+   * source it moved, and each member a team handover dropped. A point where
+   * that persona ceded what it held, whether or not someone received it.
+   */
+  private readonly releases: {
+    readonly seq: number;
+    readonly persona: string;
+  }[] = [];
   private seq = 0;
   private readonly context = new AsyncLocalStorage<Branch>();
   /**
@@ -110,6 +119,7 @@ export class SessionConversation {
   end(): void {
     this.entries.length = 0;
     this.handovers.length = 0;
+    this.releases.length = 0;
     this.seq = 0;
     this.holder = null;
   }
@@ -121,6 +131,14 @@ export class SessionConversation {
   /** Records that `from` handed over to `to` (ADR-020 D1, D4). */
   recordHandover(from: string, to: string, handoverId: string): void {
     this.handovers.push({ seq: ++this.seq, from, to, handoverId });
+  }
+
+  /**
+   * Records that a handover emptied `persona`'s conversation: what it held
+   * leaves its own view, and leaves every later lineage through it.
+   */
+  recordRelease(persona: string): void {
+    this.releases.push({ seq: ++this.seq, persona });
   }
 
   /** Every handover recorded so far, in order. */
@@ -208,6 +226,153 @@ export class SessionConversation {
       );
     }
     return { messages, excluded };
+  }
+
+  /**
+   * The handover lineage of `viewer` (ADR-020 D3, D4): the epochs of the
+   * conversation it holds now that other holders filled, in the order the
+   * walk reaches them. What a persona holds at a point `t` is custody:
+   *
+   *   - its own entries since it last ceded before `t` (a handover from it
+   *     takes the conversation away — the giver's `shortTerm` is emptied);
+   *   - and, for each handover it received in that span, what the giver
+   *     held at that handover — by the same rule, recursively.
+   *
+   * Each epoch is therefore bounded on both sides — `after` the holder last
+   * ceded, `before` it ceded on the way here — so what a predecessor said
+   * after handing over never follows, a persona that ceded keeps nothing of
+   * what it ceded, and a return (A → B → A) brings A its own first epoch
+   * back through B. The viewer's current epoch is its `shortTerm`, not
+   * listed here. A persona no handover reached has no lineage.
+   *
+   * Computed from the handover records on every read: an erasure of an entry
+   * removes it from every lineage at once, since nothing is copied. A
+   * handover is reached only from the custody span that contains it, so each
+   * is walked once, iteratively — no depth limit however long the chain.
+   */
+  lineageOf(viewer: string): readonly {
+    readonly persona: string;
+    readonly after: number;
+    readonly before: number;
+  }[] {
+    // Records are appended with a monotone seq: each list is in seq order
+    // once the cede points of both kinds are merged.
+    const receivedBy = new Map<string, HandoverRecord[]>();
+    const cededBy = new Map<string, number[]>();
+    const cede = (persona: string, seq: number): void => {
+      const out = cededBy.get(persona) ?? [];
+      out.push(seq);
+      cededBy.set(persona, out);
+    };
+    for (const handover of this.handovers) {
+      const into = receivedBy.get(handover.to) ?? [];
+      into.push(handover);
+      receivedBy.set(handover.to, into);
+      cede(handover.from, handover.seq);
+    }
+    for (const release of this.releases) cede(release.persona, release.seq);
+    for (const seqs of cededBy.values()) seqs.sort((a, b) => a - b);
+    /** The last seq before `before` at which `holder` ceded, 0 if none. */
+    const ceded = (holder: string, before: number): number => {
+      const seqs = cededBy.get(holder) ?? [];
+      let low = 0;
+      let high = seqs.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (seqs[mid]! < before) low = mid + 1;
+        else high = mid;
+      }
+      return low === 0 ? 0 : seqs[low - 1]!;
+    };
+    const epochs: { persona: string; after: number; before: number }[] = [];
+    const walked = new Set<number>();
+    const spans = [
+      {
+        holder: viewer,
+        after: ceded(viewer, Number.POSITIVE_INFINITY),
+        before: Number.POSITIVE_INFINITY,
+      },
+    ];
+    for (let span = spans.pop(); span !== undefined; span = spans.pop()) {
+      for (const handover of receivedBy.get(span.holder) ?? []) {
+        if (handover.seq <= span.after || handover.seq >= span.before) {
+          continue;
+        }
+        if (walked.has(handover.seq)) continue;
+        walked.add(handover.seq);
+        const since = ceded(handover.from, handover.seq);
+        epochs.push({
+          persona: handover.from,
+          after: since,
+          before: handover.seq,
+        });
+        spans.push({
+          holder: handover.from,
+          after: since,
+          before: handover.seq,
+        });
+      }
+    }
+    return epochs;
+  }
+
+  /**
+   * What a `see: own` view of `viewer` holds (ADR-020 D3, D4): its own
+   * conversation `own`, and every committed entry of its handover lineage,
+   * in journal order. A predecessor's entry was produced under another
+   * frame and arrives as data — sanitized, truncated, escaped, delimited and
+   * attributed, as in a `see: session` view; one of the viewer's own earlier
+   * epochs, which the handover took out of `own`, arrives as it was
+   * recorded. `added` counts the entries the lineage brought in.
+   *
+   * Null without a lineage: the own view is then `own`, exactly as before.
+   */
+  ownViewFor(
+    viewer: string,
+    own: readonly Message[]
+  ): { readonly messages: Message[]; readonly added: number } | null {
+    const epochs = this.lineageOf(viewer);
+    if (epochs.length === 0) return null;
+    const lineage = new Map<string, { after: number; before: number }[]>();
+    for (const { persona, after, before } of epochs) {
+      lineage.set(persona, [
+        ...(lineage.get(persona) ?? []),
+        { after, before },
+      ]);
+    }
+    const mine = new Set(own);
+    const pending = new Set<Message>();
+    for (let b = this.context.getStore() ?? null; b !== null; b = b.parent) {
+      for (const entry of b.pending) {
+        if (entry.persona === viewer) pending.add(entry.message);
+      }
+    }
+    const journalled: Message[] = [];
+    const placed = new Set<Message>();
+    let added = 0;
+    for (const entry of this.entries) {
+      if (entry.persona === viewer && mine.has(entry.message)) {
+        journalled.push(entry.message);
+        placed.add(entry.message);
+        continue;
+      }
+      const inEpoch = (lineage.get(entry.persona) ?? []).some(
+        (epoch) => entry.seq > epoch.after && entry.seq < epoch.before
+      );
+      if (!inEpoch) continue;
+      journalled.push(
+        entry.persona === viewer
+          ? entry.message
+          : sessionEntryMessage(entry.persona, viewer, entry.message)
+      );
+      added++;
+    }
+    // A message of `own` the journal does not hold either predates it — a
+    // restored snapshot, a store reloaded — and comes first, or is the
+    // current branch's own turn, not committed yet, and comes last.
+    const earlier = own.filter((m) => !placed.has(m) && !pending.has(m));
+    const current = own.filter((m) => !placed.has(m) && pending.has(m));
+    return { messages: [...earlier, ...journalled, ...current], added };
   }
 
   /** Erases a persona's entries (GDPR art. 17). Returns how many went. */

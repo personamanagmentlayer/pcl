@@ -43,6 +43,8 @@ export type RefusedFormKind =
   // `skills { "@org/x" }` (ADR-053 D8): a typed node, kept by a document
   // reader, so analysis goes on past it.
   | 'skill-reference-text'
+  // `skills: [PythonBasics]` (ADR-081 D2): a bare item that is no skill name.
+  | 'skill-bare-name'
   | 'interface-member'
   | 'qualified-module'
   | 'const-form'
@@ -159,6 +161,44 @@ export function skillReferenceRefusal(
     code: ErrorCode.SEMANTIC_SKILL_REFERENCE_REFUSED,
     message: `\`@${parts.join('::')}\` names a skill nothing resolves`,
     suggestion: `import { ${name} } from "./${name}.pcl" then requires(${name}); or write it as prose: "${name}"`,
+    span,
+  };
+}
+
+/**
+ * `skills: [PythonBasics]` — E_SEMANTIC_128 (ADR-081 D2): a bare item of the
+ * bracket form names a skill by its Agent Skills name, lowercase letters and
+ * digits joined by single hyphens. `text` is the item exactly as written
+ * (its source span), `spaced` true when its pieces are not contiguous. The
+ * correction is the one the case calls for.
+ */
+export function skillBareNameRefusal(
+  text: string,
+  spaced: boolean,
+  span: Span
+): RefusedForm {
+  const shown = text.length > 40 ? `${text.slice(0, 40)}…` : text;
+  let suggestion: string;
+  if (spaced) {
+    suggestion =
+      'A skill name contains no space: write python-basics, not python - basics — and separate two items with a comma';
+  } else if (/^[A-Z][A-Za-z0-9_]*$/.test(text) && /[a-z]/.test(text)) {
+    suggestion =
+      `A bare item names a skill (lowercase letters and hyphens). To compose the declared skill ${text}, write requires(${text}); ` +
+      `for a description, skills { "…" }`;
+  } else if (/^[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+$/.test(text)) {
+    suggestion = `Write ${text.toLowerCase().replace(/_/g, '-')}: a skill name joins its words with single hyphens`;
+  } else if (text.length > 64) {
+    suggestion = 'A skill name has at most 64 characters';
+  } else {
+    suggestion =
+      'A skill name is lowercase letters and digits joined by single hyphens (python-basics), at most 64 characters';
+  }
+  return {
+    kind: 'skill-bare-name',
+    code: ErrorCode.SEMANTIC_SKILL_REFERENCE_REFUSED,
+    message: `\`${shown}\` in skills: [ … ] is not a skill name`,
+    suggestion,
     span,
   };
 }
@@ -870,7 +910,88 @@ export function refusedFormsMessage(
   );
 }
 
-/** Throws `refusedFormsMessage` when `root` carries a refused form. */
+/** Something a reader marked as read past an error (ADR-076 C1). */
+interface RecoveredStatement {
+  /** The node's kind: `Program`, or the declaration's. */
+  readonly kind: string;
+  /** Null for a hand-built node that carries none. */
+  readonly span: Span | null;
+}
+
+/**
+ * Everything of `root` marked `recovered` — a program, a declaration or a
+ * list of either. A statement carries the mark when an error fell inside it;
+ * the program carries it when the read reported any error, including one
+ * that took its statement away with it. Only statements and programs carry
+ * the mark, so only they are visited: the program's statements, a module
+ * body and what an `export` wraps. Linear in the statements.
+ *
+ * A marked program whose statements carry no mark is reported as itself:
+ * the error left no declaration behind to name.
+ */
+function findRecoveredStatements(root: unknown): RecoveredStatement[] {
+  const found: RecoveredStatement[] = [];
+  const marked: RecoveredStatement[] = [];
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (typeof value !== 'object' || value === null) return;
+    const node = value as {
+      readonly kind?: unknown;
+      readonly recovered?: unknown;
+      readonly span?: Span;
+      readonly statements?: unknown;
+      readonly body?: unknown;
+      readonly declaration?: unknown;
+    };
+    if (typeof node.kind !== 'string') return;
+    if (node.kind === 'Program') {
+      if (node.recovered === true) {
+        marked.push({ kind: node.kind, span: node.span ?? null });
+      }
+      visit(node.statements);
+      return;
+    }
+    if (node.recovered === true) {
+      found.push({ kind: node.kind, span: node.span ?? null });
+      return;
+    }
+    if (node.kind === 'ModuleDeclaration') visit(node.body);
+    else if (node.kind === 'ExportDeclaration') visit(node.declaration);
+  };
+  visit(root);
+  return found.length > 0 ? found : marked;
+}
+
+/**
+ * The refusal of what was read past an error, in fixed words: each node's
+ * kind and place — no name, no text of the source (ADR-076 C5).
+ */
+function recoveredStatementsMessage(
+  consumer: string,
+  statements: readonly RecoveredStatement[]
+): string {
+  const lines = statements.map((statement) =>
+    statement.span === null
+      ? statement.kind
+      : `${statement.kind} at ${statement.span.start.line}:${statement.span.start.column}`
+  );
+  return (
+    `${consumer} refuses a program the reader resumed past an error (ADR-076 C1): ` +
+    'what it holds is the part that parsed, not what the file wrote.\n' +
+    `  ${lines.join('\n  ')}\n` +
+    'Fix the errors parse() returned — `pcl check` lists them — and load the file again.'
+  );
+}
+
+/**
+ * Throws `refusedFormsMessage` when `root` carries a refused form, then
+ * `recoveredStatementsMessage` when it carries a statement read past an
+ * error. The forms first: a nested persona is both, and its own refusal
+ * names the fix.
+ */
 export function assertNoRefusedForms(
   root: unknown,
   consumer: string,
@@ -878,4 +999,8 @@ export function assertNoRefusedForms(
 ): void {
   const forms = findRefusedForms(root);
   if (forms.length > 0) throw fail(refusedFormsMessage(consumer, forms));
+  const recovered = findRecoveredStatements(root);
+  if (recovered.length > 0) {
+    throw fail(recoveredStatementsMessage(consumer, recovered));
+  }
 }

@@ -17,13 +17,13 @@ import {
   signCommand,
 } from '../../src/cli/commands/sign';
 import { createAuditLog } from '../../src/audit';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import type {
   DetachedSignature,
   TrustedSigner,
 } from '../../src/security/signature';
 import { MemorySink } from '../audit/helpers';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = `persona Concierge {
   slot customer: Name(max: 48)
@@ -88,8 +88,8 @@ function runtimeFor(signed: boolean) {
 }
 
 function programOf(source: string) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   return parsed.value.program;
 }

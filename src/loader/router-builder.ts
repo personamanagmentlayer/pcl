@@ -32,6 +32,14 @@ import { personaReferenceFromText } from './team-builder';
 const ROUTER_KEYS: readonly string[] = ['id', 'rules', 'fallback'];
 const RULE_KEYS: readonly string[] = ['when', 'route'];
 
+/** What a document value no routing field holds is, by its shape alone. */
+function documentValueNature(value: DocValue): AST.RouterValueNature {
+  if (value.kind === 'map') return 'mapping';
+  if (value.kind === 'seq') return 'list';
+  if (value.value === null) return 'null';
+  return typeof value.value === 'number' ? 'number' : 'boolean';
+}
+
 export interface BuiltRouter {
   readonly router: AST.RouterDeclaration | null;
   readonly errors: readonly PCLError[];
@@ -147,8 +155,9 @@ export function buildRouter(
               for (const field of when.value.entries) {
                 const fieldName = toIdentifier(field.key);
                 if (fieldName === null) {
+                  // The key is not an identifier: it is not copied (C5).
                   invalid(
-                    `"${field.key}" cannot name a router field`,
+                    `"${where}.when" has a key that cannot name a router field`,
                     field.keySpan
                   );
                   continue;
@@ -158,15 +167,24 @@ export function buildRouter(
                     ? field.value.items
                     : [field.value];
                 const values: AST.RouterPredicateValue[] = [];
+                const unroutable: AST.RouterUnroutableValue[] = [];
                 for (const listedValue of listed) {
                   if (
                     listedValue.kind !== 'scalar' ||
                     typeof listedValue.value !== 'string'
                   ) {
                     invalid(
-                      `"${where}.when.${field.key}" values must be strings`,
+                      `"${where}.when.${fieldName}" values must be strings`,
                       listedValue.span
                     );
+                    // Kept by nature, never converted (ADR-076 C4): the
+                    // rule is refused by the analyzer and by `load`, rather
+                    // than narrowed to the values that happened to be text.
+                    unroutable.push({
+                      kind: 'RouterUnroutableValue',
+                      nature: documentValueNature(listedValue),
+                      span: listedValue.span,
+                    });
                     continue;
                   }
                   values.push({
@@ -183,6 +201,7 @@ export function buildRouter(
                     span: field.keySpan,
                   },
                   values,
+                  unroutable,
                   span: field.value.span,
                 });
               }

@@ -152,7 +152,21 @@ function fieldOf(type: InputType, name: string): InputType | null {
         ? { kind: 'union', members }
         : null;
     }
+    case 'map': {
+      // Every key a `Map` admits holds its value type (ADR-072).
+      const key = unwrap(resolved.key);
+      if (key === null) return null;
+      if (key.kind === 'scalar' && key.name === 'String') return resolved.value;
+      return key.kind === 'literals' && key.values.includes(name)
+        ? resolved.value
+        : null;
+    }
+    case 'result':
+      // `ok` is in both branches; `value` and `error` in one only, as a union
+      // some member of which does not declare the field.
+      return name === 'ok' ? { kind: 'literals', values: [true, false] } : null;
     default:
+      // `Option<T>` may be null, which has no field.
       return null;
   }
 }
@@ -171,15 +185,21 @@ export function admitsList(type: InputType): boolean {
     case 'any':
     case 'array':
     case 'tuple':
+    case 'set':
       return true;
     case 'union':
       return resolved.members.some(admitsList);
     case 'intersection':
       return resolved.members.every(admitsList);
+    case 'option':
+      return admitsList(resolved.inner);
     case 'never':
     case 'scalar':
     case 'literals':
+    case 'enum':
     case 'object':
+    case 'map':
+    case 'result':
       return false;
     case 'alias':
       return true;

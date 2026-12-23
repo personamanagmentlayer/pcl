@@ -16,8 +16,8 @@ import {
 } from '@opentelemetry/api';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { traceWorkflows } from '../../src/observability/workflow-tracing';
-import { parse } from '../../src/parser';
 import { createRuntime, VerifierRegistry } from '../../src/runtime';
+import { parseAnalysed } from '../helpers/analysed';
 
 interface RecordedSpan {
   name: string;
@@ -91,7 +91,7 @@ function recordingTracer() {
 }
 
 async function runTraced(captureContent = false) {
-  const parsed = parse(`
+  const parsed = parseAnalysed(`
 persona Developer { intent: "Write code" }
 persona Reviewer { intent: "Review code" }
 workflow W {
@@ -191,7 +191,7 @@ describe('traceWorkflows', () => {
   });
 
   it('marks failed runs with the error type only', async () => {
-    const parsed = parse(
+    const parsed = parseAnalysed(
       `persona Developer { intent: "x" }\nworkflow W {\n  steps: Developer\n}`
     );
     if (!parsed.ok) throw new Error('parse failed');
@@ -211,6 +211,106 @@ describe('traceWorkflows', () => {
     expect(run.status).toEqual({ code: 2, message: 'PROVIDER_INVOCATION' });
     expect(run.attributes['error.type']).toBe('PROVIDER_INVOCATION');
     expect(JSON.stringify(spans)).not.toContain('private details');
+  });
+
+  describe('calls that are not a persona step of their own', () => {
+    const load = (source: string, script: Record<string, unknown[]>) => {
+      const parsed = parseAnalysed(source);
+      if (!parsed.ok || parsed.value.errors.length > 0) {
+        throw new Error('parse failed');
+      }
+      const runtime = createRuntime();
+      runtime.setDefaultProvider(
+        new ScriptedProvider({ script: script as never })
+      );
+      runtime.load(parsed.value.program);
+      const { tracer, spans } = recordingTracer();
+      const stop = traceWorkflows(runtime, { tracer });
+      return { runtime, spans, stop };
+    };
+
+    const TEAM = `
+persona A { intent: "a" }
+persona B { intent: "b" }
+team Panel {
+  members: [A, B]
+  merge: append
+}`;
+
+    it('gives each team member of a team step its own span under the step', async () => {
+      const { runtime, spans, stop } = load(
+        `${TEAM}\nworkflow W {\n  steps: Panel\n}`,
+        { A: [{ content: 'one' }], B: [{ content: 'two' }] }
+      );
+      const result = await runtime.runWorkflow('W', 'q');
+      stop();
+      expect(result.ok).toBe(true);
+
+      const step = spans.find((s) => s.name === 'pcl.team Panel')!;
+      const members = spans.filter((s) => s.parent === step.id);
+      expect(members.map((s) => s.name).sort()).toEqual([
+        'invoke_agent A',
+        'invoke_agent B',
+      ]);
+      for (const member of members) {
+        expect(member.ended).toBe(true);
+        expect(member.attributes['gen_ai.provider.name']).toBe('scripted');
+        expect(member.attributes['gen_ai.usage.input_tokens']).toBeGreaterThan(
+          0
+        );
+      }
+      // The step totals the usage; who answered is on each member's span.
+      const total = members.reduce(
+        (sum, s) => sum + Number(s.attributes['gen_ai.usage.input_tokens']),
+        0
+      );
+      expect(step.attributes['gen_ai.usage.input_tokens']).toBe(total);
+      expect(step.attributes['gen_ai.provider.name']).toBeUndefined();
+      // Exactly one span for the team: the step's.
+      expect(spans.filter((s) => s.name === 'pcl.team Panel')).toHaveLength(1);
+    });
+
+    it('traces a persona sent to outside any workflow', async () => {
+      const { runtime, spans, stop } = load('persona Solo { intent: "s" }', {
+        Solo: [{ content: 'answer' }],
+      });
+      runtime.activate('Solo');
+      expect((await runtime.send('Solo', 'question')).ok).toBe(true);
+      stop();
+
+      expect(spans.map((s) => s.name)).toEqual(['invoke_agent Solo']);
+      const [agent] = spans;
+      expect(agent!.parent).toBeUndefined();
+      expect(agent!.ended).toBe(true);
+      expect(agent!.status?.code).toBe(1);
+      expect(agent!.attributes['gen_ai.agent.name']).toBe('Solo');
+      expect(JSON.stringify(spans)).not.toContain('answer');
+    });
+
+    it('traces a team called outside any workflow, and each member', async () => {
+      const { runtime, spans, stop } = load(TEAM, {
+        A: [{ content: 'one' }],
+        B: [{ content: 'two' }],
+      });
+      runtime.activate('A');
+      runtime.activate('B');
+      expect((await runtime.sendToTeam('Panel', 'q')).ok).toBe(true);
+      stop();
+
+      const team = spans.find((s) => s.name === 'pcl.team Panel')!;
+      expect(team.attributes).toMatchObject({
+        'pcl.team.name': 'Panel',
+        'pcl.team.merge_mode': 'append',
+        'pcl.team.responses': 2,
+      });
+      expect(team.ended).toBe(true);
+      expect(
+        spans
+          .filter((s) => s.name.startsWith('invoke_agent'))
+          .map((s) => s.name)
+          .sort()
+      ).toEqual(['invoke_agent A', 'invoke_agent B']);
+    });
   });
 
   it('ends open spans when tracing stops', () => {

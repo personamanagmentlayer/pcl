@@ -410,6 +410,27 @@ export function allEvents(): RuntimeEvent[] {
       added: 2,
     },
     {
+      // The persona's own calque decided it (ADR-020 A1.8).
+      type: 'persona:memory-view',
+      persona: 'Auditor',
+      layer: 'threads',
+      dropped: 0,
+      added: 3,
+      origin: 'managed',
+    },
+    {
+      // Closed vocabularies and counters: never a topic, keyword or id.
+      type: 'persona:memory-managed',
+      persona: 'Auditor',
+      operation: 'rule',
+      outcome: 'refused',
+      reason: 'invalid',
+      threadOps: 1,
+      rules: 2,
+      touchesFloor: false,
+      refusalsThisSend: 1,
+    },
+    {
       // An entry ordinal, never the request nor a digest of it (ADR-067 C2).
       type: 'persona:cache-hit',
       persona: 'Auditor',
@@ -454,6 +475,25 @@ export function allEvents(): RuntimeEvent[] {
       topic: 'incidents',
       source: 'model',
       id: 'entry-1',
+    },
+    {
+      // A memory write (ADR-083): counters and closed vocabularies, no key.
+      type: 'persona:memory-written',
+      persona: 'Auditor',
+      operation: 'replace',
+      slot: 'facts',
+      entries: 1,
+      conversation: 0,
+      durable: true,
+    },
+    {
+      type: 'persona:memory-written',
+      persona: 'Auditor',
+      operation: 'expire',
+      slot: 'shared',
+      entries: 2,
+      conversation: 0,
+      durable: true,
     },
     {
       // An erasure (ADR-020 D8, GDPR art. 17): what went, counted.
@@ -698,6 +738,21 @@ export function allEvents(): RuntimeEvent[] {
       type: 'error',
       error: new Error('handler crashed'),
       context: { event: 'workflow:step' },
+    },
+    {
+      type: 'runtime:load-unanalysed',
+      origin: 'host',
+      digest: 'a'.repeat(64),
+      declarations: 2,
+    },
+    {
+      type: 'workflow:inline',
+      origin: 'inline',
+      action: 'saved',
+      workflow: 'Review',
+      digest: 'b'.repeat(64),
+      replaced: false,
+      outcome: 'accepted',
     },
   ];
 }

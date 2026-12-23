@@ -81,7 +81,7 @@ function execute(
   if (text === 'SELECT version FROM pcl_schema_version') {
     return {
       // The schema migration 007 records (ADR-065).
-      result: { rows: [{ version: 9 }], rowCount: 1, command: 'SELECT' },
+      result: { rows: [{ version: 19 }], rowCount: 1, command: 'SELECT' },
       writes: [],
     };
   }
@@ -125,6 +125,19 @@ function execute(
 
   if (/^INSERT INTO (tags|skills|keywords)/.test(text)) {
     return { result: empty('INSERT'), writes: [] };
+  }
+
+  // The search document (ADR-074): recomputed in the write's transaction;
+  // the model keeps no tsvector, so it only acknowledges the statement.
+  if (text.startsWith('UPDATE artifacts a SET search_document = CASE')) {
+    return {
+      result: {
+        rows: [],
+        rowCount: view.has(params[0] as string) ? 1 : 0,
+        command: 'UPDATE',
+      },
+      writes: [],
+    };
   }
 
   if (text.startsWith('UPDATE artifacts SET deleted = TRUE')) {

@@ -39,7 +39,6 @@ import {
   generateJavaScript,
   generateTypeScript,
 } from '../../src/codegen';
-import { parse } from '../../src/parser';
 import * as runtimeModule from '../../src/runtime';
 import type {
   GenerationRequest,
@@ -47,6 +46,7 @@ import type {
 } from '../../src/runtime/providers';
 import { MockProvider } from '../../src/runtime/providers/mock';
 import type { PersonaInstance, Response } from '../../src/runtime';
+import { parseAnalysed } from '../helpers/analysed';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                                   FIXTURES
@@ -156,8 +156,8 @@ type FixtureName = keyof typeof FIXTURES;
 const NAMES = Object.keys(FIXTURES) as FixtureName[];
 
 function programOf(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -659,7 +659,8 @@ describe('the JavaScript target, executed against the real runtime', () => {
         status: 'pending',
         totalSteps: 2,
       });
-      const input = { id: 1, body: 'b', channel: 'email' };
+      // An enum crosses the wire as its member's name (ADR-043 D7, F-U4).
+      const input = { id: 1, body: 'b', channel: 'Email' };
       outcomes.push(await workflow.execute(input));
       calls.push(sent.length);
       expect(workflow.isCompleted()).toBe(true);

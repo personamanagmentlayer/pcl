@@ -506,7 +506,7 @@ describe('AnthropicProvider', () => {
       await expect(provider.complete(request)).rejects.toThrow();
     });
 
-    it('should filter system messages from messages array', async () => {
+    it('moves a system message of the history to the system prompt instead of dropping it', async () => {
       const mockResponse = {
         id: 'msg-123',
         type: 'message',
@@ -536,11 +536,10 @@ describe('AnthropicProvider', () => {
       const fetchCall = mockFetch.mock.calls[0];
       const body = JSON.parse(fetchCall[1].body);
 
-      // System messages in messages array are filtered out but not extracted
-      // They should be passed via request.system instead
+      // Anthropic has no system turn: the instruction joins the system prompt.
       expect(body.messages.length).toBe(1);
       expect(body.messages[0].role).toBe('user');
-      expect(body.system).toBeUndefined(); // No system field since request.system wasn't set
+      expect(body.system).toBe('System prompt');
     });
   });
 

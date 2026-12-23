@@ -90,13 +90,20 @@ const PROPERTY_DOCS: Record<string, string> = {
     'What this persona sees of the session, and what reshapes it (ADR-020). Everything is off unless declared.\n\n' +
     '`see: own | session`, `exclude: [P]`, `dedupe: exact | similar(t)`, `prioritize: keywords("…") | recency`, ' +
     '`compress: summary(at: x, keep: n)` (a fabricated summary, marked as such), `threads: topic`, ' +
-    '`store: disk(retain: 30d)` (encrypted with PCL_MEMORY_KEY).\n\nExample: `memory { see: session  dedupe: exact }`',
+    '`store: disk(retain: 30d)` (encrypted with PCL_MEMORY_KEY), ' +
+    '`manage: [merge, split, rules]` (governed tools the persona uses on its own view, refused at risk high and above — ADR-020 A1).\n\nExample: `memory { see: session  dedupe: exact }`',
   share:
     'A declared, two-sided channel between sessions (ADR-020): `publish` offers the governed `share_knowledge` tool, `receive` brings entries in as data.\n\n' +
     'Example: `share { publish: [incidents]  receive: [incidents]  limit: 5  retain: 60d }`',
   retrieval:
     'Passages before each message (ADR-066): the runtime invokes `source` — a declared capability whose input is `query: String, limit: Int` and whose output is `{ passages: Array<{ text: String, source?: String }> }` — once per message, with the message as the query. Passages reach the conversation as data inside `<retrieved>`, never the system prompt; every failure fails the message, with no model call.\n\n' +
     'Example: `retrieval { source: searchDocs  limit: 5  timeout: 5s }`',
+  meta:
+    'Who wrote this persona, under which licence, and when (ADR-085) — string literals only, never inherited, never in the system prompt.\n\n' +
+    '`author`, `authorEmail`, `organization`, `license` are **published**: `pcl registry create` sends them as artifact metadata, the same keys as their flat spelling, and a key is written in one place only. ' +
+    '`created` and `modified` are **carried**: RFC 3339 dates (`2026-12-20` or `2026-12-20T09:30:00Z`) the author states — no compiler, runtime or registry path computes or updates them. ' +
+    'Execution data (last use, run counts) and signatures are refused here: runs are recorded by the runtime and the registry, and `pcl sign` writes a detached `.pcl.sig` that covers this block.\n\n' +
+    'Example: `meta { author: "Ada Lovelace"  license: "Apache-2.0"  created: "2026-11-02" }`',
   cache:
     'Replays a response for the exact same request (`exact`), or for a request equivalent to it up to what the file declares (`equivalent`: `fold` rules among case, space, politeness, terminal, width; `ignore` words; `synonyms` groups) — never by a similarity score. Every hit is announced; a child only narrows its parent’s cache (ADR-020, ADR-067).\n\nExample: `cache: exact(ttl: 10m)` · `cache: equivalent(ttl: 10m, fold: [case, space, politeness], ignore: ["the"])`',
   model:

@@ -208,6 +208,27 @@ export function mongoContract(
       if (!absent.ok) expect(absent.error.code).toBe('NOT_FOUND');
     });
 
+    it('removes the stars of a deleted account, even one already gone (ADR-065)', async () => {
+      ok(await backend.createAccount(account({ id: 'star_user' })));
+      const one = ok(await backend.create(draft('StarOne')));
+      const two = ok(await backend.create(draft('StarTwo')));
+      ok(await backend.setStar(one.id, 'star_user', true));
+      ok(await backend.setStar(one.id, 'keeper', true));
+      ok(await backend.setStar(two.id, 'star_user', true));
+      ok(await backend.setStar(two.id, 'gone_user', true));
+
+      expect(ok(await backend.deleteAccount('star_user'))).toBe(true);
+      expect(ok(await backend.read(one.id))?.stats.stars).toBe(1);
+      expect(ok(await backend.read(two.id))?.stats.stars).toBe(1);
+      expect(ok(await backend.setStar(one.id, 'star_user', true)).total).toBe(
+        2
+      );
+      ok(await backend.setStar(one.id, 'star_user', false));
+
+      expect(ok(await backend.deleteAccount('gone_user'))).toBe(false);
+      expect(ok(await backend.read(two.id))?.stats.stars).toBe(0);
+    });
+
     it('records one star per principal, never exposing who starred (ADR-056)', async () => {
       const created = ok(await backend.create(draft('Starred')));
 
@@ -852,6 +873,330 @@ export function mongoContract(
         expect(result.ok).toBe(false);
         if (!result.ok) expect(result.error.code).toBe('CONNECTION_ERROR');
       }
+    });
+    describe('organisations (ADR-079)', () => {
+      it('claims once, answers a second claim unchanged, and reads it back', async () => {
+        const first = await backend.claimOrg('acme', 'user_ada');
+        if (!first.ok) throw new Error(first.error.message);
+        expect(first.value.claimed).toBe(true);
+        expect(first.value.org.members).toEqual(['user_ada']);
+        const second = await backend.claimOrg('acme', 'user_eve');
+        expect(second.ok && second.value.claimed).toBe(false);
+        expect(second.ok && second.value.org.members).toEqual(['user_ada']);
+        const read = await backend.readOrg('acme');
+        expect(read.ok && read.value?.members).toEqual(['user_ada']);
+        const none = await backend.readOrg('nobody');
+        expect(none.ok && none.value).toBeNull();
+      });
+
+      it('lets exactly one of two concurrent claims win', async () => {
+        const results = await Promise.all([
+          backend.claimOrg('race', 'user_a'),
+          backend.claimOrg('race', 'user_b'),
+        ]);
+        expect(results.filter((r) => r.ok && r.value.claimed)).toHaveLength(1);
+      });
+
+      it('replaces the members, refusing an empty list and an unknown organisation', async () => {
+        await backend.claimOrg('acme', 'user_ada');
+        const set = await backend.setOrgMembers('acme', [
+          'user_ada',
+          'user_bob',
+        ]);
+        expect(set.ok && set.value.members).toEqual(['user_ada', 'user_bob']);
+        const empty = await backend.setOrgMembers('acme', []);
+        expect(!empty.ok && empty.error.code).toBe('VALIDATION_ERROR');
+        const missing = await backend.setOrgMembers('nobody', ['user_ada']);
+        expect(!missing.ok && missing.error.code).toBe('NOT_FOUND');
+        const bad = await backend.claimOrg('Acme', 'user_ada');
+        expect(!bad.ok && bad.error.code).toBe('VALIDATION_ERROR');
+      });
+    });
+
+    describe('full-text search (ADR-074)', () => {
+      const corpus = { published: true, deleted: false } as const;
+      const names = (
+        result: Awaited<ReturnType<MongoDBBackend['search']>>
+      ): string[] => ok(result).map((hit) => hit.artifact!.metadata.name);
+
+      beforeEach(async () => {
+        ok(
+          await backend.create(
+            draft('Data Analyst', {
+              published: true,
+              metadata: { description: 'reads tables and reports' },
+            })
+          )
+        );
+        ok(
+          await backend.create(
+            draft('Report Writer', {
+              published: true,
+              metadata: { description: 'writes the analyst report' },
+            })
+          )
+        );
+        ok(
+          await backend.create(
+            draft('Security Auditor', {
+              published: true,
+              metadata: { tags: ['security'], keywords: ['compliance'] },
+            })
+          )
+        );
+        ok(
+          await backend.create(
+            draft('Secret Draft', {
+              metadata: { description: 'analyst quasar' },
+            })
+          )
+        );
+      });
+
+      it('ranks a name match above a description match, by textScore', async () => {
+        const found = await backend.search({
+          query: 'analyst',
+          filter: corpus,
+        });
+        expect(names(found)).toEqual(['Data Analyst', 'Report Writer']);
+        const [first, second] = ok(found);
+        expect(first!.scoreKind).toBe('textScore');
+        expect(first!.score).toBeGreaterThan(second!.score);
+      });
+
+      it('requires every word', async () => {
+        expect(
+          names(
+            await backend.search({ query: 'analyst tables', filter: corpus })
+          )
+        ).toEqual(['Data Analyst']);
+        expect(
+          names(
+            await backend.search({ query: 'analyst security', filter: corpus })
+          )
+        ).toEqual([]);
+      });
+
+      it('matches the last word whole, not as a prefix (stated divergence)', async () => {
+        expect(
+          names(await backend.search({ query: 'analy', filter: corpus }))
+        ).toEqual([]);
+      });
+
+      it('restricts the match to the fields asked for, keywords included', async () => {
+        expect(
+          names(
+            await backend.search({
+              query: 'analyst',
+              fields: ['name'],
+              filter: corpus,
+            })
+          )
+        ).toEqual(['Data Analyst']);
+        expect(
+          names(await backend.search({ query: 'compliance', filter: corpus }))
+        ).toEqual(['Security Auditor']);
+        expect(
+          names(
+            await backend.search({
+              query: 'compliance',
+              fields: ['name', 'tags'],
+              filter: corpus,
+            })
+          )
+        ).toEqual([]);
+      });
+
+      it('never finds a draft, even with the filter left open', async () => {
+        expect(names(await backend.search({ query: 'quasar' }))).toEqual([]);
+      });
+
+      it('indexes an artefact when published and drops it when unpublished or deleted', async () => {
+        const target = ok(
+          await backend.find({ filter: { published: false } })
+        )[0]!;
+        ok(await backend.update(target.id, { published: true }));
+        expect(names(await backend.search({ query: 'quasar' }))).toEqual([
+          'Secret Draft',
+        ]);
+        ok(await backend.update(target.id, { published: false }));
+        expect(names(await backend.search({ query: 'quasar' }))).toEqual([]);
+        ok(await backend.update(target.id, { published: true }));
+        ok(await backend.delete(target.id));
+        expect(names(await backend.search({ query: 'quasar' }))).toEqual([]);
+      });
+
+      it('follows an edit of a published artefact in the same update', async () => {
+        const target = ok(
+          await backend.find({ filter: { published: true } })
+        ).find((a) => a.metadata.name === 'Report Writer')!;
+        ok(
+          await backend.update(target.id, {
+            metadata: { description: 'writes summaries' },
+          })
+        );
+        expect(
+          names(await backend.search({ query: 'report', filter: corpus }))
+        ).toEqual(['Report Writer']);
+        expect(
+          names(await backend.search({ query: 'summaries', filter: corpus }))
+        ).toEqual(['Report Writer']);
+        expect(
+          names(await backend.search({ query: 'analyst', filter: corpus }))
+        ).toEqual(['Data Analyst']);
+      });
+
+      it('stores a caller value starting with $ as text, never as an expression', async () => {
+        const target = ok(
+          await backend.find({ filter: { published: true } })
+        ).find((a) => a.metadata.name === 'Report Writer')!;
+        const updated = ok(
+          await backend.update(target.id, {
+            metadata: { description: '$metadata.name' },
+          })
+        );
+        expect(updated.metadata.description).toBe('$metadata.name');
+      });
+
+      it('reads query-language syntax as plain words', async () => {
+        for (const query of [
+          'NEAR(analyst',
+          'name:analyst',
+          '"analyst',
+          'analyst*',
+          '-analyst',
+          'analyst OR',
+          '$where analyst',
+        ]) {
+          const found = await backend.search({ query, filter: corpus });
+          expect(found.ok, query).toBe(true);
+        }
+        expect(
+          names(await backend.search({ query: '"analyst"', filter: corpus }))
+        ).toEqual(['Data Analyst', 'Report Writer']);
+        expect(
+          names(await backend.search({ query: 'name:analyst', filter: corpus }))
+        ).toEqual([]);
+      });
+
+      it('refuses fuzzy, an empty query and a custom filter', async () => {
+        const fuzzy = await backend.search({ query: 'analyst', fuzzy: true });
+        expect(!fuzzy.ok && fuzzy.error.code).toBe('VALIDATION_ERROR');
+        if (!fuzzy.ok) expect(fuzzy.error.message).toContain('typo');
+        const empty = await backend.search({ query: '  !! ' });
+        expect(!empty.ok && empty.error.code).toBe('VALIDATION_ERROR');
+        const custom = await backend.search({
+          query: 'analyst',
+          filter: { custom: { tier: 'x' } },
+        });
+        expect(custom.ok).toBe(false);
+      });
+
+      it('applies the filter and the page in the query, and counts the same set', async () => {
+        const page = await backend.search({
+          query: 'analyst',
+          filter: corpus,
+          pagination: { offset: 1, limit: 1 },
+        });
+        expect(names(page)).toEqual(['Report Writer']);
+        const counted = await backend.searchCount({
+          query: 'analyst',
+          filter: corpus,
+          pagination: { offset: 1, limit: 1 },
+        });
+        expect(ok(counted)).toBe(2);
+        const typed = await backend.searchCount({
+          query: 'analyst',
+          filter: { ...corpus, type: ArtifactType.SKILL },
+        });
+        expect(ok(typed)).toBe(0);
+      });
+
+      it('orders by sort first, the score breaking ties', async () => {
+        const target = ok(
+          await backend.find({ filter: { published: true } })
+        ).find((a) => a.metadata.name === 'Report Writer')!;
+        ok(await backend.recordAccess(target.id, 'download'));
+        const sorted = await backend.search({
+          query: 'analyst',
+          filter: corpus,
+          sort: { field: 'downloads', order: 'desc' },
+        });
+        expect(names(sorted)).toEqual(['Report Writer', 'Data Analyst']);
+      });
+    });
+
+    describe('registry state (ADR-074)', () => {
+      it('inserts, updates and deletes by compare-and-set on the version', async () => {
+        expect(
+          ok(await backend.readRegistryState('search_index_stale'))
+        ).toBeNull();
+        const first = ok(
+          await backend.writeRegistryState(
+            'search_index_stale',
+            '{"a":1}',
+            null
+          )
+        );
+        expect(first).toMatchObject({
+          key: 'search_index_stale',
+          value: '{"a":1}',
+          version: 1,
+        });
+        const again = await backend.writeRegistryState(
+          'search_index_stale',
+          '{"a":2}',
+          null
+        );
+        expect(!again.ok && again.error.code).toBe('STATE_CONFLICT');
+        const second = ok(
+          await backend.writeRegistryState('search_index_stale', '{"a":2}', 1)
+        );
+        expect(second?.version).toBe(2);
+        const behind = await backend.writeRegistryState(
+          'search_index_stale',
+          '{"a":3}',
+          1
+        );
+        expect(!behind.ok && behind.error.code).toBe('STATE_CONFLICT');
+        const lost = await backend.writeRegistryState(
+          'search_index_stale',
+          null,
+          1
+        );
+        expect(!lost.ok && lost.error.code).toBe('STATE_CONFLICT');
+        expect(
+          ok(await backend.readRegistryState('search_index_stale'))?.value
+        ).toBe('{"a":2}');
+        expect(
+          ok(await backend.writeRegistryState('search_index_stale', null, 2))
+        ).toBeNull();
+        expect(
+          ok(await backend.readRegistryState('search_index_stale'))
+        ).toBeNull();
+        expect(
+          ok(
+            await backend.writeRegistryState('search_index_missing', null, null)
+          )
+        ).toBeNull();
+      });
+
+      it('keeps the two keys apart, and refuses any other key', async () => {
+        ok(
+          await backend.writeRegistryState('search_index_missing', '{}', null)
+        );
+        expect(
+          ok(await backend.readRegistryState('search_index_stale'))
+        ).toBeNull();
+        const other = await backend.writeRegistryState(
+          'anything' as never,
+          '{}',
+          null
+        );
+        expect(!other.ok && other.error.code).toBe('VALIDATION_ERROR');
+        const read = await backend.readRegistryState('anything' as never);
+        expect(!read.ok && read.error.code).toBe('VALIDATION_ERROR');
+      });
     });
   });
 }

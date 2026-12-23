@@ -1,6 +1,9 @@
-# Skill Runtime System
+# The skills library API (`@pcl/sdk/skills`)
 
-Guide to the modules of `src/skills` - loading, compiling and resolving skills.
+Guide to the modules of `src/skills` — loading, compiling and resolving skill
+documents from a host's own code. A persona does not need any of it: to
+compose a skill into a persona, see the
+[Skills Integration Guide](SKILLS_INTEGRATION_GUIDE.md).
 
 ## Table of Contents
 
@@ -16,9 +19,9 @@ Guide to the modules of `src/skills` - loading, compiling and resolving skills.
 
 ## Overview
 
-The modules in `src/skills` load, compile and resolve skills (`SKILL.md` documents). A skill's prose reaches a persona's system prompt in exactly one way: the persona declares `requires(...)`, and the fragment's instructions are composed into the prompt that the one prompt builder writes (`src/runtime/system-prompt.ts`, ADR-045). Nothing in `src/skills` writes, rewrites or formats a system prompt.
+The modules in `src/skills` load, compile and resolve skills (`SKILL.md` documents). A skill's prose reaches a persona's system prompt in exactly one way: the program composes the skill as a fragment — `requires(...)`, or a `skills: [ … ]` reference, which the loader desugars into `skill … from` plus `requires(...)` (ADR-081) — and the fragment's instructions are composed into the prompt that the one prompt builder writes (`src/runtime/system-prompt.ts`, ADR-045). That path is the loader's (`src/loader/skill-source.ts`), not this directory's. Nothing in `src/skills` writes, rewrites or formats a system prompt.
 
-> **Import path.** `src/skills` is **not** a package subpath: `package.json` `"exports"` has no `./skills`, so `@pcl/sdk/skills` does not resolve. The examples below import from `src/skills` as a repository-internal module (the path depends on where your file sits).
+> **Import path.** These modules are the package subpath `@pcl/sdk/skills` (`package.json` `"exports"` → `./skills`, built from `src/skills/index.ts`). Every name the examples below import is exported there; `tests/skills/skills-subpath.test.ts` checks this page's imports against the subpath.
 
 > **Removed by ADR-045.** `SkillMerger` (`ConflictStrategy`, `ProviderFormat`), `PromptIntegration` (`PromptProvider`, `PromptSection`) and `SkillRuntimeIntegration` (`createSkillRuntime`, `extractSkillRefs`, `enhancePersonaConfig`) are deleted. They formed a third prompt builder that no runtime or CLI path called; a compiled prompt is now the prompt the runtime sends. `SkillContext` (`createSkillContext`, `LoadingStrategy`, `SkillEvent`) went in the same pass: its only consumer was the deleted runtime integration.
 
@@ -60,10 +63,10 @@ Skills are loaded from various sources:
 - **Local files**: `.claude/skills/skill-name.md`
 - **Registry**: `@org/package/skill@version`
 - **Standard library**: `stdlib/skills/skill-name.md`
-- **Remote URLs**: `https://example.com/skill.md`
+- **Remote URLs**: `https://example.com/skill.md` — only with `new SkillResolver({ allowRemote: true })`; https only, no redirect followed, 10 s and 1 MiB at most
 
 ```typescript
-import { SkillResolver } from './src/skills';
+import { SkillResolver } from '@pcl/sdk/skills';
 
 const resolver = new SkillResolver({
   baseDir: process.cwd(),
@@ -79,7 +82,7 @@ const result = await resolver.resolve('code-review');
 Skills are validated and compiled with metadata:
 
 ```typescript
-import { SkillCompiler } from './src/skills';
+import { SkillCompiler } from '@pcl/sdk/skills';
 
 const compiler = new SkillCompiler();
 const result = compiler.compile(skill);
@@ -103,7 +106,7 @@ A persona names a skill with `requires(...)`; the compiler composes the skill's 
 Parses Claude Code SKILL.md format:
 
 ```typescript
-import { parseSkillMd, toSkillMd } from './src/skills';
+import { parseSkillMd, toSkillMd } from '@pcl/sdk/skills';
 
 // Parse SKILL.md
 const skill = parseSkillMd(mdContent);
@@ -142,7 +145,7 @@ Your detailed instructions here.
 Validates and compiles skills:
 
 ```typescript
-import { SkillCompiler } from './src/skills';
+import { SkillCompiler } from '@pcl/sdk/skills';
 
 const compiler = new SkillCompiler();
 
@@ -182,7 +185,7 @@ interface CompiledSkill {
 Resolves skill references:
 
 ```typescript
-import { SkillResolver, SkillRefType } from './src/skills';
+import { SkillResolver, SkillRefType } from '@pcl/sdk/skills';
 
 const resolver = new SkillResolver({
   baseDir: process.cwd(),
@@ -217,7 +220,7 @@ const results = await resolver.resolveMany([
 ### Example 1: Load and Compile a Skill
 
 ```typescript
-import { loadSkillFromFile, SkillCompiler } from './src/skills';
+import { loadSkillFromFile, SkillCompiler } from '@pcl/sdk/skills';
 
 // Load skill
 const skill = await loadSkillFromFile('.claude/skills/code-review.md');
@@ -239,7 +242,7 @@ if (result.success) {
 ### Example 2: Resolve Registry Skills
 
 ```typescript
-import { SkillResolver } from './src/skills';
+import { SkillResolver } from '@pcl/sdk/skills';
 
 const resolver = new SkillResolver({
   registry: registryManager,
@@ -360,9 +363,8 @@ interface SkillResolutionResult {
 ## Related Documentation
 
 - [Skills Integration Guide](SKILLS_INTEGRATION_GUIDE.md)
-- [Persona Building Guide](../PERSONA_BUILDING_GUIDE.md)
-- Runtime API Reference _(not written)_
-- Registry System _(not written)_
+- [Skills CLI](CLI-USAGE.md) — the commands built on these modules
+- [Registry System](../api/REGISTRY-SYSTEM.md)
 
 ---
 

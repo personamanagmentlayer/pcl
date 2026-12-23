@@ -12,6 +12,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
+import { resolveNamedValues } from '../../src/compose/named-values';
 import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import type { PCLError } from '../../src/types';
@@ -635,6 +636,64 @@ ${AB}workflow W { when: input == Critic::search.x steps: A }`).filter(
         );
       expect(outside('Review::Channel.Email')).toEqual([]);
       expect(outside('Channel.Email')).toEqual(['E_TYPE_003 Channel.Email']);
+    });
+  });
+
+  // ADR-041 A9, decided (a) on 2026-12-20: a bare `Name.member` names the
+  // nearest `Name` by lookupBare, of any kind — no precedence of its own.
+  describe('S10a — a bare `Channel.Email` in a module: nearest declaration, either way', () => {
+    const OUTER = 'enum Channel { Email = "outer", Sms }\n';
+    const ROOT = `persona Top { intent: "t" }
+workflow Root { input: { c: Channel } when: input.c == Channel.Email steps: Top }
+`;
+    const moduleM = (localPersona: boolean) => `module M {
+  ${localPersona ? 'export persona Channel { intent: "c" }' : 'persona Doer { intent: "d" }'}
+  workflow W { input: { c: ${localPersona ? 'String' : 'Channel'} } when: input.c == Channel.Email steps: ${localPersona ? 'Channel' : 'Doer'} }
+}
+`;
+    const conditionsOf = (source: string) => {
+      const parsed = parse(source);
+      if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+      const found: Record<string, unknown> = {};
+      JSON.stringify(resolveNamedValues(parsed.value.program), (key, value) => {
+        if (value?.kind === 'WorkflowDeclaration') {
+          const when = value.body.members.find(
+            (m: { kind: string }) => m.kind === 'WorkflowConditionDeclaration'
+          );
+          found[value.id.name] = when?.condition.right;
+        }
+        return value;
+      });
+      return found;
+    };
+
+    it('a persona `Channel` in M hides the top-level enum: E_SEMANTIC_019 naming M::Channel', () => {
+      const found = findings(`${OUTER}${moduleM(true)}`);
+      expect(found.map((f) => `${f.code} ${f.text}`)).toEqual([
+        'E_SEMANTIC_019 Channel',
+      ]);
+      expect(found[0]!.message).toContain(
+        "'Channel' is a persona here (M::Channel)"
+      );
+      expect(found[0]!.message).toContain(
+        "the enum 'Channel' declared outside is hidden here by M::Channel"
+      );
+      expect(
+        JSON.stringify(conditionsOf(`${OUTER}${moduleM(true)}`))
+      ).not.toContain('"value":"outer"');
+    });
+
+    it('without it, `Channel` in M walks up to the top-level enum: 0 error, the root’s literal', () => {
+      const source = `${OUTER}${ROOT}${moduleM(false)}`;
+      expect(codes(source)).toEqual([]);
+      const conditions = conditionsOf(source);
+      // In a condition a member folds to its name (F-U4), at the root as in M.
+      for (const workflow of ['Root', 'W']) {
+        expect(conditions[workflow]).toMatchObject({
+          kind: 'StringLiteral',
+          value: 'Email',
+        });
+      }
     });
   });
 

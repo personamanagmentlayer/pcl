@@ -171,20 +171,37 @@ export const PCL_KEYWORDS: PCLKeyword[] = [
   {
     keyword: 'Map',
     category: PCLKeywordCategory.Type,
-    documentation: 'Map/dictionary type (key-value pairs)',
+    documentation:
+      'Map<K, V> type: an object whose keys are K and values V. K is String (any key), string literals or an enum — its member names (each key optional) — a JSON key is a string.',
     detail: 'Collection type',
   },
   {
     keyword: 'Set',
     category: PCLKeywordCategory.Type,
-    documentation: 'Set type (unique values)',
+    documentation:
+      'Set<T> type: a list whose items are distinct, compared as JSON (1 is not "1"). T is String, Int, Bool, a literal or an enum; a repeated item is refused.',
     detail: 'Collection type',
   },
   {
     keyword: 'Tuple',
     category: PCLKeywordCategory.Type,
-    documentation: 'Tuple type (fixed-length array)',
+    documentation:
+      'Tuple<A, B, …> type: a list of 2 to 16 positions, each of its own type — also written [A, B, …].',
     detail: 'Collection type',
+  },
+  {
+    keyword: 'Option',
+    category: PCLKeywordCategory.Type,
+    documentation:
+      'Option<T> type: a T, or null — the only way to admit null. A field `a?: T` may be absent; `a: Option<T>` may be null.',
+    detail: 'Nullable type',
+  },
+  {
+    keyword: 'Result',
+    category: PCLKeywordCategory.Type,
+    documentation:
+      'Result<T, E> type: { ok: true, value: T } or { ok: false, error: E }. Data, never a failure: a Result with ok false is a successful answer.',
+    detail: 'Sum type',
   },
 
   // Workflow keywords
@@ -255,6 +272,8 @@ export const PERSONA_PROPERTIES: string[] = [
     'share',
     // ADR-066 D6: passages retrieved before each send.
     'retrieval',
+    // ADR-085: who wrote the persona, under which licence, and when.
+    'meta',
     'cache',
     ...PERSONA_PUBLISHED_PROPERTIES,
     // ARAL manifest sections (aral.persona.v1). PCL parses and validates them;

@@ -32,6 +32,7 @@ import {
   TARGETED_CASES,
   type PromptCase,
 } from '../fixtures/system-prompt/cases';
+import { itByHost, hostVouched } from '../helpers/analysed';
 
 function personaIn(program: AST.Program, name: string): AST.PersonaDeclaration {
   const found = program.statements.find(
@@ -277,10 +278,12 @@ describe('D5 — one derivation of each input the prompt reads', () => {
     ).not.toContain(duty);
   });
 
-  it('refuses a declared share_knowledge beside share { publish }, in the runtime and the target alike', () => {
-    // An AST that never went through the analyzer (E_SEMANTIC_083): neither
-    // side lets the governed tool and the declared one stand in for each other.
-    const source = `capability share_knowledge {
+  itByHost(
+    'refuses a declared share_knowledge beside share { publish }, in the runtime and the target alike',
+    () => {
+      // An AST that never went through the analyzer (E_SEMANTIC_083): neither
+      // side lets the governed tool and the declared one stand in for each other.
+      const source = `capability share_knowledge {
   input { topic: String, content: String }
   output { id: String }
 }
@@ -290,23 +293,24 @@ persona P {
   share { publish: [release] }
 }
 `;
-    const message =
-      'declares a capability named "share_knowledge", the governed tool share { publish } offers';
-    const parsed = programOf(source);
-    const context = collectGenerationContext(parsed);
-    expect(() => generatePrompt(context.personas.get('P')!, context)).toThrow(
-      message
-    );
+      const message =
+        'declares a capability named "share_knowledge", the governed tool share { publish } offers';
+      const parsed = programOf(source);
+      const context = collectGenerationContext(parsed);
+      expect(() => generatePrompt(context.personas.get('P')!, context)).toThrow(
+        message
+      );
 
-    const runtime = createRuntime({
-      capabilities: new Map([['share_knowledge', async () => ({ id: 'x' })]]),
-      knowledgeStore: {
-        put: async () => undefined,
-        get: async () => null,
-        list: async () => [],
-        remove: async () => false,
-      },
-    });
-    expect(() => runtime.load(parsed)).toThrow(message);
-  });
+      const runtime = createRuntime({
+        capabilities: new Map([['share_knowledge', async () => ({ id: 'x' })]]),
+        knowledgeStore: {
+          put: async () => undefined,
+          get: async () => null,
+          list: async () => [],
+          remove: async () => false,
+        },
+      });
+      expect(() => runtime.load(parsed, hostVouched())).toThrow(message);
+    }
+  );
 });

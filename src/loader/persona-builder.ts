@@ -44,6 +44,7 @@ import {
   ErrorCode,
   REGISTRY_METADATA_KEYS,
   canonicalPersonaProperty,
+  isSkillName,
 } from '../types';
 import { parse } from '../parser';
 import {
@@ -124,6 +125,8 @@ export const NATIVE_PERSONA_KEYS: readonly string[] = [
   'share',
   // ADR-066 D6: `{ source, limit, timeout }`.
   'retrieval',
+  // ADR-085: `{ author, authorEmail, organization, license, created, modified }`.
+  'meta',
   'cache',
   'lock',
   'hooks',
@@ -610,6 +613,53 @@ class PersonaBuilder {
         }
         return;
       }
+      case 'meta': {
+        // ADR-085: a mapping of strings, read into the node the grammar
+        // produces. A number still reaches the analyzer, so a document and a
+        // `.pcl` are refused with the same E_SEMANTIC_231 message.
+        if (value.kind !== 'map') {
+          this.errorType(key, 'a mapping of strings', value);
+          return;
+        }
+        const entries: AST.SettingEntry[] = [];
+        for (const item of value.entries) {
+          const scalar = item.value;
+          const read: AST.SettingValue | null =
+            scalar.kind === 'scalar' && typeof scalar.value === 'string'
+              ? {
+                  kind: 'SettingString',
+                  value: scalar.value,
+                  span: scalar.span,
+                }
+              : scalar.kind === 'scalar' && typeof scalar.value === 'number'
+                ? {
+                    kind: 'SettingNumber',
+                    value: scalar.value,
+                    span: scalar.span,
+                  }
+                : null;
+          if (read === null) {
+            this.error(
+              ErrorCode.PARSE_INVALID_FIELD_TYPE,
+              `"meta.${item.key}" must be a string`,
+              scalar.span
+            );
+            return;
+          }
+          entries.push({
+            kind: 'SettingEntry',
+            key: { kind: 'Identifier', name: item.key, span: item.keySpan },
+            value: read,
+            span: scalar.span,
+          });
+        }
+        this.members.push({
+          kind: 'PersonaMetaDeclaration',
+          entries,
+          span: value.span,
+        });
+        return;
+      }
       case 'calibration': {
         // ADR-067 D11: `{ table: { path, sha256 } }`, as route and weights.
         const table = pinnedTableFromDocument(
@@ -732,19 +782,64 @@ class PersonaBuilder {
 
   // ── blocks ───────────────────────────────────────────────────────────────
 
+  /**
+   * One list, both roles (ADR-081 D10): a string is a description, as in
+   * `skills { "…" }`; an object with the single key `skill` is a reference,
+   * as in `skills: [ … ]`, judged by the analyzer like any other. Anything
+   * else is refused. Each run of one role becomes its own block, so the
+   * order written is the order written back.
+   */
   private readSkills(value: DocValue): void {
-    const items = this.asStringList(value, 'skills');
-    if (items === null) return;
-
-    this.members.push({
-      kind: 'SkillBlock',
-      items: items.map((item) => ({
-        kind: 'StringSkill' as const,
-        value: item.value,
+    if (value.kind !== 'seq') {
+      this.errorType(
+        'skills',
+        'a list of descriptions (strings) and references ({ skill: "<name>" })',
+        value
+      );
+      return;
+    }
+    const blocks: AST.SkillItem[][] = [];
+    const push = (item: AST.SkillItem): void => {
+      const last = blocks[blocks.length - 1];
+      const sameRole =
+        last !== undefined &&
+        (last[0]!.kind === 'SkillReference') ===
+          (item.kind === 'SkillReference');
+      if (sameRole) last.push(item);
+      else blocks.push([item]);
+    };
+    for (const item of value.items) {
+      if (item.kind === 'scalar' && typeof item.value === 'string') {
+        push({ kind: 'StringSkill', value: item.value, span: item.span });
+        continue;
+      }
+      const reference =
+        item.kind === 'map' &&
+        item.entries.length === 1 &&
+        item.entries[0]!.key === 'skill' &&
+        item.entries[0]!.value.kind === 'scalar' &&
+        typeof item.entries[0]!.value.value === 'string'
+          ? item.entries[0]!.value.value
+          : null;
+      if (reference === null) {
+        this.errorType(
+          'skills',
+          'a description (a string) or a reference ({ skill: "<name>" }, one key only)',
+          item,
+          'Write a description as a string ("Python expertise"), or a skill reference as { skill: "python-basics" }'
+        );
+        continue;
+      }
+      push({
+        kind: 'SkillReference',
+        specifier: reference,
+        quoted: !isSkillName(reference),
         span: item.span,
-      })),
-      span: value.span,
-    });
+      });
+    }
+    for (const items of blocks) {
+      this.members.push({ kind: 'SkillBlock', items, span: value.span });
+    }
   }
 
   private readTags(value: DocValue): void {

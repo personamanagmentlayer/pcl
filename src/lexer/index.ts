@@ -38,6 +38,15 @@ const VALID_ESCAPES = [
   String.raw`\u{H…}`,
 ] as const;
 
+/**
+ * The two ways to keep a backslash (ADR-076 D4): escape it, or keep a
+ * backslash-heavy text in a file that `const X from` reads verbatim
+ * (ADR-066). The suggestion of every `E_PARSE_004` about a backslash.
+ */
+const KEEP_BACKSLASHES_FIX =
+  String.raw`Escape a backslash as \\, or keep a backslash-heavy text in a file: ` +
+  '`const X from "./x.md"` reads it verbatim';
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TOKEN TYPES
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -879,9 +888,10 @@ export class Lexer {
         // A bad escape is reported and the scan goes on to the closing quote:
         // stopping here left the rest of a closed string to be read as code,
         // and its closing quote as the opening of an unterminated string.
+        const escapeAt = this.escapeStart(escape);
         const result = this.processEscape(escape);
         if (result.error) {
-          this.reportError(result.error, ErrorCode.PARSE_INVALID_ESCAPE);
+          this.reportEscapeError(result.error, escapeAt);
           continue;
         }
         escaped.push(result.value!);
@@ -988,9 +998,10 @@ export class Lexer {
           this.column = 1;
         }
         // Reported, and the template scan goes on (see scanString).
+        const escapeAt = this.escapeStart(escape);
         const result = this.processEscape(escape);
         if (result.error) {
-          this.reportError(result.error, ErrorCode.PARSE_INVALID_ESCAPE);
+          this.reportEscapeError(result.error, escapeAt);
           continue;
         }
         parts.push(result.value!);
@@ -1049,9 +1060,10 @@ export class Lexer {
           this.column = 1;
         }
         // Reported, and the template scan goes on (see scanString).
+        const escapeAt = this.escapeStart(escape);
         const result = this.processEscape(escape);
         if (result.error) {
-          this.reportError(result.error, ErrorCode.PARSE_INVALID_ESCAPE);
+          this.reportEscapeError(result.error, escapeAt);
           continue;
         }
         parts.push(result.value!);
@@ -1105,8 +1117,11 @@ export class Lexer {
       case 'x': {
         // Hex escape \xHH
         const hex = this.input.slice(this.pos, this.pos + 2);
+        // The message names the form, never the characters written (C6).
         if (!/^[0-9a-fA-F]{2}$/.test(hex)) {
-          return { error: String.raw`Invalid hex escape sequence: \x${hex}` };
+          return {
+            error: String.raw`Invalid hex escape sequence: \x takes exactly two hexadecimal digits`,
+          };
         }
         this.pos += 2;
         this.column += 2;
@@ -1126,14 +1141,16 @@ export class Lexer {
           this.advance();
           const codePoint = Number.parseInt(unicode, 16);
           if (Number.isNaN(codePoint) || codePoint > 0x10ffff) {
-            return { error: `Invalid unicode code point: ${unicode}` };
+            return {
+              error: String.raw`Invalid unicode code point: \u{…} takes a hexadecimal code point up to 10FFFF`,
+            };
           }
           return { value: String.fromCodePoint(codePoint) };
         } else {
           const unicode4 = this.input.slice(this.pos, this.pos + 4);
           if (!/^[0-9a-fA-F]{4}$/.test(unicode4)) {
             return {
-              error: String.raw`Invalid unicode escape sequence: \u${unicode4}`,
+              error: String.raw`Invalid unicode escape sequence: \u takes exactly four hexadecimal digits, or \u{…} a code point`,
             };
           }
           this.pos += 4;
@@ -1143,10 +1160,12 @@ export class Lexer {
       default:
         // Refused, not kept: `\q` used to become `q` silently, so a typo in an
         // escape changed a persona's prompt with nothing reported.
+        // The escape is named by its place, not by its character: the
+        // message never copies what the string holds (ADR-076 C6).
         return {
           error:
-            `Unknown escape sequence: \\${c}. ` +
-            `Valid escapes are ${VALID_ESCAPES.join(' ')}`,
+            `Unknown escape sequence. Valid escapes are ${VALID_ESCAPES.join(' ')}` +
+            `\n\nSuggestion: ${KEEP_BACKSLASHES_FIX}`,
         };
     }
   }
@@ -1259,12 +1278,39 @@ export class Lexer {
     };
   }
 
+  /**
+   * `r"…"` refused as one diagnostic: the quoted text is passed over to its
+   * closing quote — a backslash taking the character after it, so `\"` does
+   * not end it — and no escape inside it is reported, since the author meant
+   * none. Neither the message nor the suggestion copies the text (C6); the
+   * span covers `r` and the string.
+   */
+  private refuseRawString(): Token {
+    const quote = this.advance();
+    while (!this.isAtEnd() && this.peek() !== quote && this.peek() !== '\n') {
+      if (this.advance() === '\\' && !this.isAtEnd() && this.peek() !== '\n') {
+        this.advance();
+      }
+    }
+    if (this.peek() === quote) this.advance();
+    return this.errorToken(
+      'PCL has no raw strings\n\nSuggestion: ' + KEEP_BACKSLASHES_FIX,
+      ErrorCode.PARSE_INVALID_ESCAPE
+    );
+  }
+
   private scanIdentifier(): Token {
     while (this.isAlphaNumeric(this.peek())) {
       this.advance();
     }
 
     const value = this.input.slice(this.startPos, this.pos);
+
+    // `r"C:\path"` — a raw string, which PCL does not have (ADR-076 D4).
+    // Only when `r` touches the quote: `r "x"` is a name and a string.
+    if (value === 'r' && (this.peek() === '"' || this.peek() === "'")) {
+      return this.refuseRawString();
+    }
 
     // Check for boolean literals
     if (value === 'true' || value === 'false') {
@@ -1388,6 +1434,35 @@ export class Lexer {
   private reportError(message: string, code: ErrorCodeType): void {
     const span = this.makeToken(TokenType.ERROR, '').span;
     this.errors.push(createError(code, message, { span }));
+  }
+
+  /**
+   * Where the escape just read began: the backslash, two characters back —
+   * or null after an escaped line break, whose column was reset.
+   */
+  private escapeStart(escape: string): Position | null {
+    if (escape === '\n') return null;
+    return { line: this.line, column: this.column - 2, offset: this.pos - 2 };
+  }
+
+  /**
+   * An escape refused (E_PARSE_004), spanning the escape itself — from its
+   * backslash to where it was read up to — so the place is named without the
+   * message copying any of the string (ADR-076 C6).
+   */
+  private reportEscapeError(message: string, at: Position | null): void {
+    if (at === null) {
+      this.reportError(message, ErrorCode.PARSE_INVALID_ESCAPE);
+      return;
+    }
+    const span: Span = {
+      start: at,
+      end: { line: this.line, column: this.column, offset: this.pos },
+      source: this.source,
+    };
+    this.errors.push(
+      createError(ErrorCode.PARSE_INVALID_ESCAPE, message, { span })
+    );
   }
 
   private errorToken(

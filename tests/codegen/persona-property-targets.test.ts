@@ -25,10 +25,8 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { generate } from '../../src/codegen';
-import { parseSource } from '../../src/loader';
 import { createRuntime } from '../../src/runtime';
 import { VerifierRegistry } from '../../src/runtime/gates';
 import type {
@@ -37,6 +35,7 @@ import type {
   GenerationResponse,
 } from '../../src/runtime';
 import type * as AST from '../../src/ast';
+import { parseAnalysed, parseSourceAnalysed } from '../helpers/analysed';
 
 interface Row {
   readonly label: string;
@@ -269,8 +268,8 @@ function sourceOf(row: Row): string {
 }
 
 function checked(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   const analysis = analyze(parsed.value.program);
   if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
@@ -279,8 +278,9 @@ function checked(source: string): AST.Program {
 }
 
 function reread(text: string, format: 'json' | 'yaml'): AST.Program {
-  const read = parseSource(text, { format });
-  if (!read.ok) throw new Error('parseSource() is expected to return Ok');
+  const read = parseSourceAnalysed(text, { format });
+  if (!read.ok)
+    throw new Error('parseSourceAnalysed() is expected to return Ok');
   expect(read.value.errors).toEqual([]);
   const analysis = analyze(read.value.program);
   if (!analysis.ok) throw new Error('analyze() is expected to return Ok');

@@ -137,12 +137,15 @@ describe('pcl run --request', () => {
     expect(d.provider.requests).toEqual([]);
   });
 
-  it('refuses an unknown key by name, through the runtime', async () => {
+  it('refuses an unknown key through the runtime, without copying it (ADR-076 C5)', async () => {
     const d = deps();
     expect(await runCommand(file(), { request: ['complexity=0.8'] }, d)).toBe(
       RUN_EXIT.USAGE
     );
-    expect(stderr.join('\n')).toContain('"complexity" is not a request field');
+    expect(stderr.join('\n')).toContain(
+      'request metadata carries a key that is not a request field'
+    );
+    expect(stderr.join('\n')).not.toContain('complexity');
     expect(d.provider.requests).toEqual([]);
   });
 

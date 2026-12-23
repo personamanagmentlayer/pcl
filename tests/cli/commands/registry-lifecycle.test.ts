@@ -233,14 +233,19 @@ describe('registry lifecycle through the CLI', () => {
     TIMEOUT
   );
 
+  // ADR-081 R7.1: a backend that does not connect is reported with a fixed
+  // message naming it — never what its driver said, which can carry a
+  // connection string or a path.
   it(
-    'reports why an unreadable registry file cannot be opened',
+    'refuses an unreadable registry file with a fixed message, and nothing of the driver',
     async () => {
       const { dir, file } = await project();
       writeFileSync(file, '{ "artifacts": ');
       const listed = await cli(dir, 'registry', 'list');
       expect(listed.code).toBe(1);
-      expect(listed.stderr).toContain('Failed to connect to JSON file');
+      expect(listed.stderr).toContain('is unreachable: it did not connect');
+      expect(listed.stderr).not.toContain('Failed to connect to JSON file');
+      expect(listed.stderr).not.toContain(file);
       expect(listed.stderr).not.toContain('Backend not connected');
     },
     TIMEOUT

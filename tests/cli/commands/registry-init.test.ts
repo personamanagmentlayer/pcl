@@ -8,15 +8,19 @@ import { join, resolve } from 'path';
 import { initCommand } from '../../../src/cli/commands/registry/init';
 
 // Mock modules; the path resolution is the real one.
-vi.mock('../../../src/cli/config/registry', async (importOriginal) => ({
-  saveConfig: vi.fn(),
-  initConfigDir: vi.fn(),
-  hasConfig: vi.fn(),
-  createBackendFromConfig: vi.fn(),
-  resolveUserPath: (
-    await importOriginal<typeof import('../../../src/cli/config/registry')>()
-  ).resolveUserPath,
-}));
+vi.mock('../../../src/cli/config/registry', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../../src/cli/config/registry')>();
+  return {
+    saveConfig: vi.fn(),
+    initConfigDir: vi.fn(),
+    hasConfig: vi.fn(),
+    createBackendFromConfig: vi.fn(),
+    resolveUserPath: actual.resolveUserPath,
+    // What `init` shows of a driver's message (ADR-081 R7): the real one.
+    redactedDriverMessage: actual.redactedDriverMessage,
+  };
+});
 
 describe('PCL Registry Init Command', () => {
   let consoleLogSpy: any;

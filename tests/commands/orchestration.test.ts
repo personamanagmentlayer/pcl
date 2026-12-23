@@ -12,9 +12,9 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { parseCommand } from '../../src/commands';
-import { parse } from '../../src/parser';
 import { createRuntime, type RuntimeEvent } from '../../src/runtime';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
+import { parseAnalysed } from '../helpers/analysed';
 
 const PROGRAM = `
 persona Auditor { intent: "review a diff" }
@@ -35,7 +35,7 @@ function build(
   source = PROGRAM,
   script?: Record<string, { content: string }[]>
 ) {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
@@ -428,7 +428,7 @@ describe('pause, resume and cancel', () => {
   }
 
   it('holds a run at the next step boundary and lets it finish after resume', async () => {
-    const parsed = parse(PROGRAM);
+    const parsed = parseAnalysed(PROGRAM);
     if (!parsed.ok) throw new Error('parse');
     const runtime = createRuntime({});
     const gated = gatedProvider();
@@ -460,7 +460,7 @@ describe('pause, resume and cancel', () => {
   });
 
   it('cancel ends a paused run instead of deadlocking it', async () => {
-    const parsed = parse(PROGRAM);
+    const parsed = parseAnalysed(PROGRAM);
     if (!parsed.ok) throw new Error('parse');
     const runtime = createRuntime({});
     const gated = gatedProvider();
@@ -513,7 +513,7 @@ describe('debug breakpoint and debug step', () => {
   }
 
   function armed() {
-    const parsed = parse(PROGRAM);
+    const parsed = parseAnalysed(PROGRAM);
     if (!parsed.ok) throw new Error('parse');
     const runtime = createRuntime({});
     const counter = counting();

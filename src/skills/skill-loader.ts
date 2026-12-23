@@ -6,7 +6,13 @@
  * - PCL internal skill representation
  */
 
+import { createHash } from 'node:crypto';
+import MarkdownIt from 'markdown-it';
 import { parse as parseYAML, stringify as stringifyYAML } from 'yaml';
+import {
+  MAPPED_METADATA_KEYS,
+  RESERVED_METADATA,
+} from '../compose/skill-frontmatter';
 
 /**
  * How demanding a skill is, as `complexity:` in a SKILL.md frontmatter.
@@ -21,6 +27,9 @@ export type SkillComplexityLevel =
   | 'intermediate'
   | 'advanced'
   | 'expert';
+
+/** A SKILL.md `hooks:` mapping, kept as the YAML read it. */
+export type SkillHooks = Readonly<Record<string, unknown>>;
 
 /**
  * Skill metadata from YAML frontmatter
@@ -41,7 +50,12 @@ export interface SkillMetadata {
   model?: string;
   context?: 'fork';
   agent?: string;
-  hooks?: Record<string, string>;
+  /**
+   * Claude Code hook configuration: event name → matcher groups. Carried
+   * through import and export unchanged; PCL runs nothing a skill document
+   * carries (ADR-013), so a hook here is never executed by PCL.
+   */
+  hooks?: SkillHooks;
   'user-invocable'?: boolean;
 
   // PCL specific
@@ -87,8 +101,69 @@ export interface PCLSkill {
     model?: string;
     context?: 'fork';
     agent?: string;
+    /** Carried, never run — see `SkillMetadata.hooks`. */
+    hooks?: SkillHooks;
     [key: string]: any;
   };
+  /**
+   * The members of a `.pcl` skill no SKILL.md field holds — `items`,
+   * `constraints { }`, `verify { }` — each as its PCL source. A SKILL.md
+   * carries them in `pcl.exact`; nothing composes them from there.
+   */
+  pclMembers?: string[];
+  /**
+   * Top-level frontmatter keys PCL has no field for — Claude Code's
+   * `argument-hint` or `disable-model-invocation`, a vendor's own — kept as
+   * the YAML read them, so a SKILL.md read and written again keeps them.
+   * Carried, never applied.
+   */
+  extraFrontmatter?: Record<string, unknown>;
+}
+
+/** The top-level frontmatter keys `parseSkillMd` reads into a field of its own. */
+const KNOWN_FRONTMATTER: ReadonlySet<string> = new Set([
+  'name',
+  'description',
+  'license',
+  'compatibility',
+  'metadata',
+  'allowed-tools',
+  'model',
+  'context',
+  'agent',
+  'hooks',
+  'user-invocable',
+  'dependencies',
+  'conflicts',
+  'version',
+  'category',
+  'complexity',
+  'author',
+]);
+
+/** The frontmatter keys of a mapping that PCL has no field for. */
+function extraFrontmatterOf(
+  fields: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  const extra = Object.fromEntries(
+    Object.entries(fields).filter(([key]) => !KNOWN_FRONTMATTER.has(key))
+  );
+  return Object.keys(extra).length > 0 ? extra : undefined;
+}
+
+/**
+ * The `hooks:` of a frontmatter: a mapping or nothing. Anything else is not a
+ * Claude Code hook configuration, and carrying it would export a document
+ * Claude Code refuses — so it is refused here, at import.
+ */
+function hooksOf(value: unknown): SkillHooks | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(
+      'SKILL.md "hooks" must be a mapping of event name to hook definitions'
+    );
+  }
+  return Object.keys(value).length > 0 ? (value as SkillHooks) : undefined;
 }
 
 /**
@@ -154,24 +229,71 @@ function parsePclMetadataComment(markdownBody: string): Record<string, string> {
   for (const line of block[1].split(/\r?\n/)) {
     const entry = line.match(/^\s*([A-Za-z_][\w.-]*)\s*:\s*(.+?)\s*$/);
     if (entry) {
-      fields[entry[1]] = entry[2];
+      fields[entry[1]] = decodeCommentValue(entry[1], entry[2]);
     }
   }
 
   return fields;
 }
 
-/** `metadata` keys PCL maps onto its own fields, in either document format. */
-const MAPPED_METADATA = new Set([
-  'version',
-  'category',
-  'complexity',
-  'author',
-  'license',
-  'dependencies',
-  'conflicts',
-  'compatibility',
-]);
+/**
+ * A value of the trailing comment. Written as itself when a line holds it
+ * exactly — one line, no surrounding space, no `-->`, not opening with a
+ * quote — and as a JSON string otherwise, `>` escaped so the comment cannot
+ * end inside it. A value read back that opens with a quote is that JSON.
+ */
+function encodeCommentValue(value: string): string {
+  const plain =
+    value !== '' &&
+    !/[\r\n]/.test(value) &&
+    value === value.trim() &&
+    !value.includes('-->') &&
+    !value.startsWith('"');
+  return plain ? value : JSON.stringify(value).replace(/>/g, '\\u003e');
+}
+
+function decodeCommentValue(key: string, raw: string): string {
+  if (!raw.startsWith('"')) return raw;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (typeof value === 'string') return value;
+  } catch {
+    // reported below
+  }
+  throw new Error(
+    `SKILL.md PCL Metadata "${key}" opens with a quote and is not a JSON string`
+  );
+}
+
+/** `hooks` written as an Agent Skills metadata value, read back. */
+function hooksFromMetadata(text: string | undefined): unknown {
+  if (text === undefined) return undefined;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new Error(
+      `SKILL.md metadata "${RESERVED_METADATA.hooks}" is not JSON: it holds Claude Code hooks written as JSON text`
+    );
+  }
+}
+
+/**
+ * `user-invocable` as a boolean: a YAML boolean in the frontmatter, the text
+ * "true" or "false" in a metadata map, whose values are strings.
+ */
+function booleanOf(
+  key: string,
+  value: unknown,
+  text: boolean
+): boolean | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'boolean' && !text) return value;
+  if (text && value === 'true') return true;
+  if (text && value === 'false') return false;
+  throw new Error(
+    `SKILL.md "${key}" must be ${text ? 'the text "true" or "false"' : 'true or false'}`
+  );
+}
 
 /** Fields of `PCLSkill.metadata` that are not a free-form metadata entry. */
 const RESERVED_SKILL_METADATA = new Set([
@@ -185,6 +307,11 @@ export function extraMetadata(skill: PCLSkill): Record<string, string> {
   const extra: Record<string, string> = {};
   for (const [key, value] of Object.entries(skill.metadata ?? {})) {
     if (RESERVED_SKILL_METADATA.has(key) || value === undefined) continue;
+    if (MAPPED_METADATA_KEYS.has(key)) {
+      throw new Error(
+        `metadata "${key}" names a field of its own: it would read back as that field, not as metadata`
+      );
+    }
     extra[key] = String(value);
   }
   return extra;
@@ -253,7 +380,7 @@ export function parseSkillMd(content: string): PCLSkill {
 
   const extras: Record<string, string> = {};
   for (const [key, value] of Object.entries(mapped)) {
-    if (!MAPPED_METADATA.has(key)) extras[key] = value;
+    if (!MAPPED_METADATA_KEYS.has(key)) extras[key] = value;
   }
   for (const [key, value] of Object.entries(trailing)) {
     if (key.startsWith('metadata.'))
@@ -269,8 +396,24 @@ export function parseSkillMd(content: string): PCLSkill {
   const category = pick('category');
   const complexity = pick('complexity') as SkillComplexityLevel | undefined;
   const compatibility = pick('compatibility');
+  const userInvocable =
+    booleanOf('user-invocable', metadata['user-invocable'], false) ??
+    booleanOf(
+      RESERVED_METADATA.userInvocable,
+      mapped[RESERVED_METADATA.userInvocable],
+      true
+    );
+  const model = metadata.model ?? mapped[RESERVED_METADATA.model];
+  const context = (metadata.context ?? mapped[RESERVED_METADATA.context]) as
+    | 'fork'
+    | undefined;
+  const agent = metadata.agent ?? mapped[RESERVED_METADATA.agent];
 
+  const extraFrontmatter = extraFrontmatterOf(
+    metadata as unknown as Record<string, unknown>
+  );
   const skill: PCLSkill = {
+    ...(extraFrontmatter !== undefined ? { extraFrontmatter } : {}),
     name: metadata.name,
     description: metadata.description,
     instructions: body.trim(),
@@ -283,21 +426,28 @@ export function parseSkillMd(content: string): PCLSkill {
     ...(complexity !== undefined ? { complexity } : {}),
     ...(compatibility !== undefined ? { compatibility } : {}),
     metadata: {
-      user_invocable: metadata['user-invocable'] ?? true,
+      user_invocable: userInvocable ?? true,
       ...(author !== undefined ? { author } : {}),
       ...(license !== undefined ? { license } : {}),
       ...extras,
     },
   };
 
-  // Add config if model/context specified
-  if (metadata.model || metadata.context || metadata.agent) {
+  const hooks = hooksOf(
+    metadata.hooks ?? hooksFromMetadata(mapped[RESERVED_METADATA.hooks])
+  );
+  if (model || context || agent || hooks) {
     skill.config = {
-      model: metadata.model,
-      context: metadata.context,
-      agent: metadata.agent,
+      model,
+      context,
+      agent,
+      ...(hooks !== undefined ? { hooks } : {}),
     };
   }
+
+  const exact =
+    mapped[RESERVED_METADATA.exact] ?? trailing[RESERVED_METADATA.exact];
+  if (exact !== undefined) applyExact(skill, exact);
 
   return skill;
 }
@@ -306,6 +456,14 @@ export function parseSkillMd(content: string): PCLSkill {
  * Convert PCL skill to Claude Code SKILL.md format
  */
 export function toSkillMd(skill: PCLSkill): string {
+  return losslessDocument(
+    skill,
+    (exact) => claudeCodeText(skill, exact),
+    parseSkillMd
+  );
+}
+
+function claudeCodeText(skill: PCLSkill, exact: string | undefined): string {
   const fields: Record<string, unknown> = {
     name: skill.name,
     description: skill.description,
@@ -316,8 +474,17 @@ export function toSkillMd(skill: PCLSkill): string {
   if (skill.config?.model) fields.model = skill.config.model;
   if (skill.config?.context) fields.context = skill.config.context;
   if (skill.config?.agent) fields.agent = skill.config.agent;
+  if (skill.config?.hooks) fields.hooks = skill.config.hooks;
   if (skill.metadata?.user_invocable !== undefined) {
     fields['user-invocable'] = skill.metadata.user_invocable;
+  }
+  for (const [key, value] of Object.entries(skill.extraFrontmatter ?? {})) {
+    if (KNOWN_FRONTMATTER.has(key)) {
+      throw new Error(
+        `extraFrontmatter "${key}" is a field of its own: it would read back as that field`
+      );
+    }
+    fields[key] = value;
   }
 
   // PCL's own fields, which Claude Code's frontmatter has no key for, go in a
@@ -334,10 +501,11 @@ export function toSkillMd(skill: PCLSkill): string {
     ...Object.entries(extraMetadata(skill)).map(
       ([key, value]): [string, string] => [`metadata.${key}`, value]
     ),
+    [RESERVED_METADATA.exact, exact],
   ];
   const lines = comment
     .filter((entry): entry is [string, string] => entry[1] !== undefined)
-    .map(([key, value]) => `${key}: ${commentValue(key, value)}`);
+    .map(([key, value]) => `${key}: ${encodeCommentValue(value)}`);
 
   return [
     frontmatter(fields),
@@ -349,14 +517,205 @@ export function toSkillMd(skill: PCLSkill): string {
   ].join('\n');
 }
 
-/** A value of the trailing comment: one line, and never its end marker. */
-function commentValue(key: string, value: string): string {
-  if (/[\r\n]/.test(value) || value.includes('-->')) {
+// ─────────────────────────────────────────────────────────────────────────────
+//  Lossless: what a SKILL.md's own spelling reads back differently
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The fields of `PCLSkill` a SKILL.md could read back differently from how
+ * they were written: whitespace around the instructions (the body is read
+ * trimmed), examples whose text the body normalises, a list member holding
+ * the comma a list is split on, a member of a `.pcl` skill a SKILL.md has no
+ * field for (`pclMembers`)…
+ */
+const EXACT_FIELDS = [
+  'name',
+  'version',
+  'description',
+  'compatibility',
+  'category',
+  'examples',
+  'tools',
+  'dependencies',
+  'complexity',
+  'conflicts',
+  'metadata',
+  'config',
+  'pclMembers',
+  'extraFrontmatter',
+] as const satisfies readonly (keyof PCLSkill)[];
+
+type ExactField = (typeof EXACT_FIELDS)[number];
+
+/** A correction: the read-back value it applies to, by digest, and the value. */
+interface Correction {
+  /** Digest of the value as the SKILL.md's own spelling reads it. */
+  readonly read: string;
+  /** The exact value; absent when the field is absent. */
+  readonly value?: unknown;
+}
+
+/** The instructions, as the body read back plus the whitespace it lost. */
+interface InstructionsCorrection {
+  readonly read: string;
+  /** How much of the body read back is the instructions; the rest was appended. */
+  readonly keep: number;
+  readonly lead: string;
+  readonly trail: string;
+}
+
+interface Exact {
+  readonly instructions?: InstructionsCorrection | Correction;
+  readonly fields?: Partial<Record<ExactField, Correction>>;
+}
+
+/** Plain data, `undefined` dropped: what two readings are compared on. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value) ?? 'undefined';
+}
+
+function digest(value: unknown): string {
+  return createHash('sha256')
+    .update(canonical(value))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/** `user-invocable` defaults to true: a skill that does not say it, says it. */
+function comparable(skill: PCLSkill, field: ExactField): unknown {
+  const value = skill[field];
+  if (field !== 'metadata' || value === undefined) return value;
+  const { user_invocable, ...rest } = value as NonNullable<
+    PCLSkill['metadata']
+  >;
+  const normalised =
+    user_invocable === false ? { ...rest, user_invocable } : rest;
+  return Object.keys(normalised).length > 0 ? normalised : undefined;
+}
+
+/**
+ * A SKILL.md that reads back as exactly `skill`.
+ *
+ * Written once in the format's own spelling and read back; every field that
+ * did not come back as it was written is recorded under `pcl.exact` — a
+ * digest of what the format reads, and the exact value — and the document is
+ * written again with it. A correction applies only while the field still
+ * reads back as the digest says: once someone edits the field in the
+ * SKILL.md, the edit wins. The result is read back and compared once more; a
+ * skill that still does not survive is refused, never written lossy.
+ */
+export function losslessDocument(
+  skill: PCLSkill,
+  write: (exact: string | undefined) => string,
+  read: (text: string) => PCLSkill
+): string {
+  const plain = write(undefined);
+  const back = read(plain);
+  const exact = exactOf(skill, back);
+  if (exact === null) return plain;
+
+  const text = write(JSON.stringify(exact));
+  const lost = skillDifferences(read(text), skill);
+  if (lost.length > 0) {
     throw new Error(
-      `${key} holds a line break or "-->", which the SKILL.md metadata comment cannot carry`
+      `${lost.join(', ')} of skill "${skill.name}" cannot be written to a SKILL.md and read back unchanged`
     );
   }
-  return value;
+  return text;
+}
+
+/**
+ * The fields two skills differ in, empty when they are the same skill: the
+ * comparison `pcl skill convert`, `sync` and `export --validate` hold a
+ * conversion to. A skill that does not say `user-invocable` says true.
+ */
+export function skillDifferences(a: PCLSkill, b: PCLSkill): string[] {
+  return [
+    ...(a.instructions === b.instructions ? [] : ['instructions']),
+    ...EXACT_FIELDS.filter(
+      (field) =>
+        canonical(comparable(a, field)) !== canonical(comparable(b, field))
+    ),
+  ];
+}
+
+function exactOf(skill: PCLSkill, back: PCLSkill): Exact | null {
+  const fields: Partial<Record<ExactField, Correction>> = {};
+  for (const field of EXACT_FIELDS) {
+    const wanted = comparable(skill, field);
+    if (canonical(comparable(back, field)) === canonical(wanted)) continue;
+    fields[field] = {
+      read: digest(back[field]),
+      ...(skill[field] !== undefined ? { value: skill[field] } : {}),
+    };
+  }
+  const instructions =
+    back.instructions === skill.instructions
+      ? undefined
+      : instructionsCorrection(skill.instructions, back.instructions);
+  if (instructions === undefined && Object.keys(fields).length === 0) {
+    return null;
+  }
+  return {
+    ...(instructions !== undefined ? { instructions } : {}),
+    ...(Object.keys(fields).length > 0 ? { fields } : {}),
+  };
+}
+
+/**
+ * The instructions as the trimmed body plus what trimming and the appended
+ * `## Examples` cost them — or, when the body does not open with them, the
+ * text itself.
+ */
+function instructionsCorrection(
+  wanted: string,
+  back: string
+): InstructionsCorrection | Correction {
+  const core = wanted.trim();
+  if (core !== '' && back.startsWith(core)) {
+    return {
+      read: digest(back),
+      keep: core.length,
+      lead: wanted.slice(0, wanted.length - wanted.trimStart().length),
+      trail: wanted.slice(wanted.trimEnd().length),
+    };
+  }
+  return { read: digest(back), value: wanted };
+}
+
+/** Applies `pcl.exact` to a skill read from a SKILL.md's own spelling. */
+function applyExact(skill: PCLSkill, text: string): void {
+  let exact: Exact;
+  try {
+    exact = JSON.parse(text) as Exact;
+  } catch {
+    throw new Error(`SKILL.md "${RESERVED_METADATA.exact}" is not JSON`);
+  }
+  if (exact === null || typeof exact !== 'object' || Array.isArray(exact)) {
+    throw new Error(`SKILL.md "${RESERVED_METADATA.exact}" is not a mapping`);
+  }
+  const record = skill as unknown as Record<string, unknown>;
+  for (const [field, correction] of Object.entries(exact.fields ?? {})) {
+    if (!(EXACT_FIELDS as readonly string[]).includes(field)) {
+      throw new Error(
+        `SKILL.md "${RESERVED_METADATA.exact}" corrects "${field}", which is not a skill field`
+      );
+    }
+    if (correction.read !== digest(record[field])) continue;
+    if ('value' in correction) record[field] = correction.value;
+    else delete record[field];
+  }
+  const instructions = exact.instructions;
+  if (
+    instructions === undefined ||
+    instructions.read !== digest(skill.instructions)
+  ) {
+    return;
+  }
+  skill.instructions =
+    'keep' in instructions
+      ? `${instructions.lead}${skill.instructions.slice(0, instructions.keep)}${instructions.trail}`
+      : String(instructions.value);
 }
 
 /**
@@ -364,6 +723,10 @@ function commentValue(key: string, value: string): string {
  * already contain. `parseSkillMd` reads examples out of the body without
  * removing them from the instructions, so appending every example again made
  * each import-then-export grow the file by one copy of its examples.
+ *
+ * An appended example's heading is its description on one line, and its fence
+ * is longer than any run of backticks in its code (CommonMark), so no code can
+ * close its own block; what that changes is restored by `pcl.exact`.
  */
 export function markdownBody(skill: PCLSkill): string {
   const missing = (skill.examples ?? []).filter(
@@ -373,22 +736,18 @@ export function markdownBody(skill: PCLSkill): string {
 
   const parts = [skill.instructions, '', '## Examples', ''];
   for (const example of missing) {
-    if (/[\r\n]/.test(example.description)) {
-      throw new Error(
-        `Example "${example.description.split(/\r?\n/)[0]}" has a line break in its description, which a heading cannot carry`
-      );
-    }
-    if (/^```/m.test(example.code)) {
-      throw new Error(
-        `Example "${example.description}" contains a \`\`\` fence, which would end its own code block`
-      );
-    }
+    const fence = '`'.repeat(
+      Math.max(
+        3,
+        ...[...example.code.matchAll(/`+/g)].map((m) => m[0].length + 1)
+      )
+    );
     parts.push(
-      `### ${example.description}`,
+      `### ${example.description.replace(/\s+/g, ' ').trim()}`,
       '',
-      '```',
+      fence,
       example.code,
-      '```',
+      fence,
       ''
     );
   }
@@ -418,6 +777,11 @@ export function agentSkillsProblems(skill: PCLSkill): string[] {
       `The description is ${skill.description.length} characters; Agent Skills allows 1024`
     );
   }
+  if (skill.compatibility === '') {
+    problems.push(
+      'compatibility is empty; Agent Skills allows 1 to 500 characters, or no compatibility at all'
+    );
+  }
   if (skill.compatibility !== undefined && skill.compatibility.length > 500) {
     problems.push(
       `compatibility is ${skill.compatibility.length} characters; Agent Skills allows 500`
@@ -434,33 +798,93 @@ export function agentSkillsProblems(skill: PCLSkill): string[] {
 }
 
 /**
- * Extract code examples from markdown
+ * Where an Agent Skills skill may live: a file named `SKILL.md`, in a
+ * directory named as the skill ("must match the parent directory name").
+ * Separators of both kinds are read, so a Windows path is judged the same.
+ */
+export function agentSkillsPathProblems(path: string, name: string): string[] {
+  const parts = path.split(/[\\/]+/).filter((part) => part !== '');
+  const file = parts.at(-1) ?? '';
+  const directory = parts.at(-2) ?? '';
+  const problems: string[] = [];
+  if (file !== 'SKILL.md') {
+    problems.push(
+      `Agent Skills reads a skill from <name>/SKILL.md, and this file is named "${file}"`
+    );
+  }
+  if (directory !== name) {
+    problems.push(
+      `The skill "${name}" is in a directory named "${directory}": Agent Skills requires the directory to be named as the skill`
+    );
+  }
+  return problems;
+}
+
+/** CommonMark, as Claude Code and Agent Skills render a SKILL.md. */
+const COMMONMARK = new MarkdownIt('commonmark');
+
+/** A line, its terminator kept; `\r\n`, `\n` and a lone `\r` each end one, as CommonMark counts. */
+const LINE = /(?<=\r\n|\n|\r(?!\n))/;
+
+/**
+ * The examples of a SKILL.md body: each `### heading` whose next block is a
+ * fenced code block — `\`\`\`` or `~~~`, any info string, with or without
+ * blank lines between them (CommonMark).
  *
- * CRLF-tolerant, like `parseSkillMd`'s frontmatter split. An LF-only pattern
- * found 7 examples across the 201 shipped skills because 192 of those files are
- * checked out with `\r\n`: every `### heading` + fenced block in them was
- * invisible, so `pcl skill info` listed no examples and the Agent Skills check
- * warned "No examples provided" for skills full of them (measured 2026-10-10).
- * The heading is `[^\r\n]+?` rather than `.+?` so it cannot swallow the `\r`.
+ * Read by a CommonMark parser, not a pattern. The pattern this replaces
+ * required exactly one blank line between heading and fence, so a skill
+ * written `### Title` then the fence on the next line — the shipped
+ * `python-expert` — had every example dropped in silence; it also matched a
+ * `###` inside a code block and a `#### heading`.
+ *
+ * The code is cut from the body's own lines, line endings kept, so it stays a
+ * substring of the instructions (`toSkillMd` relies on that to not write an
+ * example twice); only blank lines before it and trailing space are removed.
  */
 function extractExamples(
   markdown: string
 ): Array<{ description: string; code: string }> | undefined {
+  const tokens = COMMONMARK.parse(markdown, {});
+  const lines = markdown.split(LINE);
   const examples: Array<{ description: string; code: string }> = [];
 
-  // Match ### headings followed by code blocks
-  const pattern =
-    /###[ \t]+([^\r\n]+?)\r?\n\r?\n```(?:\w+)?\r?\n([\s\S]+?)\r?\n```/g;
-  let match;
-
-  while ((match = pattern.exec(markdown)) !== null) {
-    examples.push({
-      description: match[1].trim(),
-      code: match[2].trim(),
-    });
+  for (let i = 0; i + 3 < tokens.length; i++) {
+    const heading = tokens[i]!;
+    const fence = tokens[i + 3]!;
+    if (
+      heading.type !== 'heading_open' ||
+      heading.tag !== 'h3' ||
+      heading.level !== 0 ||
+      fence.type !== 'fence' ||
+      fence.level !== 0 ||
+      fence.map === null
+    ) {
+      continue;
+    }
+    const description = tokens[i + 1]!.content.trim();
+    const code = fencedCode(lines, fence.map, fence.markup);
+    if (description !== '' && code !== '') examples.push({ description, code });
   }
 
   return examples.length > 0 ? examples : undefined;
+}
+
+/** The lines inside a fence, without its opening and (when present) closing line. */
+function fencedCode(
+  lines: readonly string[],
+  [start, end]: [number, number],
+  markup: string
+): string {
+  const closing = new RegExp(
+    `^ {0,3}${markup[0] === '~' ? '~' : '`'}{${markup.length},}[ \\t]*(?:\\r\\n|\\n|\\r)?$`
+  );
+  const last =
+    end - 1 > start && closing.test(lines[end - 1] ?? '') ? end - 1 : end;
+  return lines
+    .slice(start + 1, last)
+    .join('')
+    .replace(/^(?:[ \t]*(?:\r\n|\n|\r))+/, '')
+    .trimEnd();
 }
 
 /**

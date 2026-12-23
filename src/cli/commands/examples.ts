@@ -19,7 +19,7 @@
  * extension and are a project manifest and an eval suite, not persona
  * documents, and `formatOf` cannot tell them apart from a persona written in
  * JSON. `.md`/`.markdown` is listed **conditionally**: most of the `.md`
- * files under `examples/` (`GETTING_STARTED.md`, `README.md`, …) are prose,
+ * files under `examples/` (the `README.md` files) are prose,
  * but `examples/personas/reviewer.md` is a real persona-markdown document
  * (ADR-006) — excluding the extension outright hid it from `.examples`
  * entirely. {@link looksLikePersonaMarkdown} is the heuristic that tells the

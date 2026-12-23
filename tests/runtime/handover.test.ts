@@ -30,7 +30,6 @@ import { parseCommand } from '../../src/commands';
 import { resolveEffectivePersona } from '../../src/compose/persona-inheritance';
 import { lookupsFromProgram } from '../../src/compose/capability-desugar';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   HandoverRefusedError,
@@ -40,6 +39,7 @@ import {
 import type { CapabilityHandler } from '../../src/runtime/capabilities';
 import { describeRuntimeEvent } from '../../src/runtime/events/summary';
 import { rightsDelta, type RightsView } from '../../src/runtime/handover';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const PROGRAM = `
 persona Assistant {
@@ -59,8 +59,8 @@ persona Third { intent: "a third" }
 `;
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -78,7 +78,7 @@ function harness(source = PROGRAM, capabilities: readonly string[] = []) {
       : {}
   );
   runtime.setDefaultProvider(provider);
-  runtime.load(program(source));
+  runtime.load(program(source), hostVouched());
   for (const persona of runtime.getAllPersonas()) {
     if (persona.getLock() === null) runtime.activate(persona.getState().name);
   }
@@ -380,7 +380,7 @@ persona Wide {
 }
 `;
 
-  it('labels an escalation as gained — and permits it', async () => {
+  itByHost('labels an escalation as gained — and permits it', async () => {
     const { runtime, events } = harness(ACCESS('allow read under "/srv"'), [
       'Read',
     ]);
@@ -403,7 +403,7 @@ persona Wide {
     expect(summary.data['gained']).toEqual(['path: allow read under "/srv"']);
   });
 
-  it('labels a narrowing as lost', async () => {
+  itByHost('labels a narrowing as lost', async () => {
     const { runtime } = harness(
       ACCESS('allow read under "/srv/project/docs"'),
       ['Read']
@@ -417,41 +417,47 @@ persona Wide {
     expect(handed.value.rights.gained).toEqual([]);
   });
 
-  it('reports a matches rule as undecided, never as unchanged', async () => {
-    const { runtime } = harness(
-      ACCESS('allow read matches "^/srv/project/[a-z]+$"'),
-      ['Read']
-    );
-    await converse(runtime, 'Narrow', 1);
-    const handed = await runtime.handover('Narrow', 'Wide');
-    if (!handed.ok) throw handed.error;
-    expect(handed.value.rights.undecided).toEqual(
-      expect.arrayContaining([
-        'path: allow read matches "^/srv/project/[a-z]+$"',
-      ])
-    );
-    expect(handed.value.rights.unchanged).not.toContain(
-      'path: allow read matches "^/srv/project/[a-z]+$"'
-    );
-  });
+  itByHost(
+    'reports a matches rule as undecided, never as unchanged',
+    async () => {
+      const { runtime } = harness(
+        ACCESS('allow read matches "^/srv/project/[a-z]+$"'),
+        ['Read']
+      );
+      await converse(runtime, 'Narrow', 1);
+      const handed = await runtime.handover('Narrow', 'Wide');
+      if (!handed.ok) throw handed.error;
+      expect(handed.value.rights.undecided).toEqual(
+        expect.arrayContaining([
+          'path: allow read matches "^/srv/project/[a-z]+$"',
+        ])
+      );
+      expect(handed.value.rights.unchanged).not.toContain(
+        'path: allow read matches "^/srv/project/[a-z]+$"'
+      );
+    }
+  );
 
-  it('prints the delta on every REPL handover (DevX condition)', async () => {
-    const { runtime } = harness(ACCESS('allow read under "/srv"'), ['Read']);
-    await converse(runtime, 'Narrow', 1);
-    const parsed = parseCommand('/persona handover Narrow -> Wide');
-    if (!parsed.ok) throw new Error('parse');
-    const result = await runtime.execute(parsed.value);
-    expect(result.ok).toBe(true);
-    expect(result.summary).toContain(
-      'rights gained: path: allow read under "/srv"'
-    );
-    expect(result.summary).toContain('Narrow deactivated');
-  });
+  itByHost(
+    'prints the delta on every REPL handover (DevX condition)',
+    async () => {
+      const { runtime } = harness(ACCESS('allow read under "/srv"'), ['Read']);
+      await converse(runtime, 'Narrow', 1);
+      const parsed = parseCommand('/persona handover Narrow -> Wide');
+      if (!parsed.ok) throw new Error('parse');
+      const result = await runtime.execute(parsed.value);
+      expect(result.ok).toBe(true);
+      expect(result.summary).toContain(
+        'rights gained: path: allow read under "/srv"'
+      );
+      expect(result.summary).toContain('Narrow deactivated');
+    }
+  );
 });
 
 describe('rightsDelta — pure', () => {
   const access = (rules: string) => {
-    const parsed = parse(
+    const parsed = parseAnalysed(
       `persona P { intent: "x" access { path { platform: posix ${rules} } url { allow host "api.acme.com" } } }`
     );
     if (!parsed.ok) throw new Error('parse');

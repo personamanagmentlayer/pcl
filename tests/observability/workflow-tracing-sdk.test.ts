@@ -24,8 +24,8 @@ import {
 } from '@opentelemetry/sdk-trace-base';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { traceWorkflows } from '../../src/observability/workflow-tracing';
-import { parse } from '../../src/parser';
 import { createRuntime, VerifierRegistry } from '../../src/runtime';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = `
 persona Developer { intent: "Write code" }
@@ -45,7 +45,7 @@ async function runExported(options: { captureContent?: boolean } = {}) {
   });
   const tracer = provider.getTracer('pcl-runtime-test');
 
-  const parsed = parse(SOURCE);
+  const parsed = parseAnalysed(SOURCE);
   if (!parsed.ok) throw new Error('parse failed');
 
   const verifiers = new VerifierRegistry([

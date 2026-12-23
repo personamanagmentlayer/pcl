@@ -22,7 +22,6 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   type RuntimeEvent,
@@ -35,6 +34,7 @@ import type { StepKind } from '../../src/runtime/workflow/executor';
 import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
 import { createAuditLog } from '../../src/audit';
 import { MemorySink } from '../audit/helpers';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const CAST = `persona BILLING { intent: "billing" }
 persona GENERAL { intent: "general" }
@@ -69,8 +69,8 @@ interface RunOptions {
  * `Runtime.runWorkflow` builds it, with sleeps recorded instead of waited.
  */
 async function run(source: string, options: RunOptions) {
-  const parsed = parse(`${CAST}\n${source}`);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(`${CAST}\n${source}`);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
   const provider = new ScriptedProvider({ script: options.script });
@@ -354,21 +354,25 @@ describe('a route the run cannot honour is refused, never substituted', () => {
     expect(state.steps).toEqual([]);
   });
 
-  it('refuses a request { } an unanalysed AST carries with an unknown field', async () => {
-    const parsed = parse(`${CAST}
+  itByHost(
+    'refuses a request { } an unanalysed AST carries with an unknown field',
+    async () => {
+      const parsed = parseAnalysed(`${CAST}
 workflow W {
   request { complexity: "0.8" }
   steps: route(Support)
 }`);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
-    const runtime = createRuntime();
-    runtime.load(parsed.value.program);
-    const result = await runtime.runWorkflow('W', 'x');
-    expect(!result.ok && result.error).toBeInstanceOf(
-      WorkflowConfigurationError
-    );
-    expect(!result.ok && result.error.message).toContain('E_SEMANTIC_051');
-  });
+      if (!parsed.ok)
+        throw new Error('parseAnalysed() is expected to return Ok');
+      const runtime = createRuntime();
+      runtime.load(parsed.value.program, hostVouched());
+      const result = await runtime.runWorkflow('W', 'x');
+      expect(!result.ok && result.error).toBeInstanceOf(
+        WorkflowConfigurationError
+      );
+      expect(!result.ok && result.error.message).toContain('E_SEMANTIC_051');
+    }
+  );
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -609,8 +613,8 @@ describe('every StepKind arm is exercised by a run', () => {
 
 describe('Runtime.runWorkflow', () => {
   it('routes through the routers it loaded, with the caller’s request', async () => {
-    const parsed = parse(`${CAST}\n${routedThenWriter()}`);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(`${CAST}\n${routedThenWriter()}`);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     const runtime = createRuntime();
     runtime.setDefaultProvider(
       new ScriptedProvider({

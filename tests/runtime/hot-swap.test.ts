@@ -22,12 +22,12 @@ import {
   type RuntimeEvent,
 } from '../../src/runtime';
 import { VerifierRegistry } from '../../src/runtime/gates';
-import { parse } from '../../src/parser';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import type * as AST from '../../src/ast';
+import { parseAnalysed } from '../helpers/analysed';
 
 function personaOf(source: string): AST.PersonaDeclaration {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   const decl = parsed.value.program.statements.find(
@@ -39,7 +39,7 @@ function personaOf(source: string): AST.PersonaDeclaration {
 }
 
 function build(source: string, verifiers?: VerifierRegistry) {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
@@ -362,7 +362,7 @@ describe('loading a program twice', () => {
     runtime.activate('Auditor');
     await runtime.send('Auditor', 'remember this');
 
-    const parsed = parse(SOURCE);
+    const parsed = parseAnalysed(SOURCE);
     if (!parsed.ok) throw new Error('parse');
     runtime.load(parsed.value.program);
 
@@ -380,7 +380,7 @@ describe('loading a program twice', () => {
     runtime.spawn('Auditor', 3);
     expect(runtime.getPersona('Auditor#2')).toBeDefined();
 
-    const parsed = parse(SOURCE);
+    const parsed = parseAnalysed(SOURCE);
     if (!parsed.ok) throw new Error('parse');
     runtime.load(parsed.value.program);
 
@@ -443,7 +443,7 @@ workflow Pipeline { steps: Auditor -> Critic }
   });
 
   it('a workflow started before the swap keeps its own cast', async () => {
-    const parsed = parse(PROGRAM);
+    const parsed = parseAnalysed(PROGRAM);
     if (!parsed.ok) throw new Error('parse');
 
     let release = (): void => undefined;
@@ -512,7 +512,7 @@ describe('swapping while the persona is working', () => {
       capabilities: () => ({ streaming: false }),
     } as never);
 
-    const parsed = parse('persona Auditor { intent: "review" }');
+    const parsed = parseAnalysed('persona Auditor { intent: "review" }');
     if (!parsed.ok) throw new Error('parse');
     runtime.load(parsed.value.program);
     runtime.activate('Auditor');

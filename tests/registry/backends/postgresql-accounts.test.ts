@@ -40,14 +40,14 @@ const sent = (): [string, unknown[] | undefined][] =>
 type Answer = { rows: unknown[]; rowCount: number } | Error;
 
 /**
- * Answers the schema read with version 9, then each statement whose text
+ * Answers the schema read with version 11, then each statement whose text
  * contains a key of `answers` with that answer; anything else with no rows.
  */
 function answer(answers: Record<string, Answer> = {}): void {
   mockQuery.mockImplementation(async (sql: string) => {
     const text = squash(sql);
     if (text.includes('pcl_schema_version')) {
-      return { rows: [{ version: 9 }], rowCount: 1 };
+      return { rows: [{ version: 19 }], rowCount: 1 };
     }
     for (const [fragment, reply] of Object.entries(answers)) {
       if (text.includes(fragment)) {
@@ -158,7 +158,7 @@ describe('PostgreSQLBackend — accounts, sessions and yanks (ADR-065)', () => {
       });
       const [sql, params] = sent()[1];
       expect(sql).toContain(
-        'INSERT INTO versions (artifact_id, version, source, changelog, published, yanked, yank_reason, yanked_at, files) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING artifact_id, version, source, changelog, created_at, published, yanked, yank_reason, yanked_at, files'
+        'INSERT INTO versions (artifact_id, version, source, changelog, published, yanked, yank_reason, yanked_at, files, manifest) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING artifact_id, version, source, changelog, created_at, published, yanked, yank_reason, yanked_at, files, manifest'
       );
       expect(params).toEqual([
         ID,
@@ -169,6 +169,7 @@ describe('PostgreSQLBackend — accounts, sessions and yanks (ADR-065)', () => {
         true,
         'leaks a key',
         at,
+        null,
         null,
       ]);
     });
@@ -206,7 +207,7 @@ describe('PostgreSQLBackend — accounts, sessions and yanks (ADR-065)', () => {
       expect(read.value).not.toHaveProperty('yankReason');
       expect(read.value).not.toHaveProperty('yankedAt');
       expect(sent()[0][0]).toContain(
-        'SELECT artifact_id, version, source, changelog, created_at, published, yanked, yank_reason, yanked_at, files FROM versions'
+        'SELECT artifact_id, version, source, changelog, created_at, published, yanked, yank_reason, yanked_at, files, manifest FROM versions'
       );
     });
 
@@ -251,7 +252,7 @@ describe('PostgreSQLBackend — accounts, sessions and yanks (ADR-065)', () => {
       });
       expect(sent()).toEqual([
         [
-          'UPDATE versions SET yanked = $3, yank_reason = $4, yanked_at = $5 WHERE artifact_id = $1 AND version = $2 RETURNING artifact_id, version, source, changelog, created_at, published, yanked, yank_reason, yanked_at, files',
+          'UPDATE versions SET yanked = $3, yank_reason = $4, yanked_at = $5 WHERE artifact_id = $1 AND version = $2 RETURNING artifact_id, version, source, changelog, created_at, published, yanked, yank_reason, yanked_at, files, manifest',
           [ID, '1.0.0', true, 'broken gate', at],
         ],
       ]);
@@ -493,17 +494,51 @@ describe('PostgreSQLBackend — accounts, sessions and yanks (ADR-065)', () => {
       if (!missing.ok) expect(missing.error.code).toBe('NOT_FOUND');
     });
 
-    it('deletes an account (sessions cascade) and says whether there was one', async () => {
-      answer({ 'DELETE FROM accounts': { rows: [], rowCount: 1 } });
+    it('deletes an account with its stars, recounting the starred artifacts, in one transaction', async () => {
+      const starredId = '3f0c2a52-6c0e-4b8a-9d55-0a0b2c3d4e5f';
+      answer({
+        'DELETE FROM artifact_stars': {
+          rows: [{ artifact_id: starredId }],
+          rowCount: 1,
+        },
+        'DELETE FROM accounts': { rows: [], rowCount: 1 },
+      });
       const erased = await backend.deleteAccount('user_1_aaaa');
       expect(erased.ok && erased.value).toBe(true);
-      expect(sent()[0]).toEqual([
-        'DELETE FROM accounts WHERE id = $1',
-        ['user_1_aaaa'],
+      expect(sent()).toEqual([
+        ['BEGIN', undefined],
+        [
+          'SELECT id FROM artifacts WHERE id IN (SELECT artifact_id FROM artifact_stars WHERE principal = $1) ORDER BY id FOR UPDATE',
+          ['user_1_aaaa'],
+        ],
+        [
+          'DELETE FROM artifact_stars WHERE principal = $1 RETURNING artifact_id',
+          ['user_1_aaaa'],
+        ],
+        [
+          'UPDATE artifacts SET stars = (SELECT COUNT(*) FROM artifact_stars s WHERE s.artifact_id = artifacts.id) WHERE id = ANY($1::uuid[])',
+          [[starredId]],
+        ],
+        // The reports it filed stay, without who filed them.
+        [
+          'UPDATE artifact_reports SET reporter = NULL WHERE reporter = $1',
+          ['user_1_aaaa'],
+        ],
+        ['DELETE FROM accounts WHERE id = $1', ['user_1_aaaa']],
+        ['COMMIT', undefined],
       ]);
+      // Sessions go by the cascade; no star, no recount; no account, false.
       answer();
+      const before = sent().length;
       const twice = await backend.deleteAccount('user_1_aaaa');
       expect(twice.ok && twice.value).toBe(false);
+      expect(
+        sent()
+          .slice(before)
+          .map(([sql]) => sql)
+      ).not.toContain(
+        'UPDATE artifacts SET stars = (SELECT COUNT(*) FROM artifact_stars s WHERE s.artifact_id = artifacts.id) WHERE id = ANY($1::uuid[])'
+      );
     });
   });
 
@@ -635,6 +670,102 @@ describe('PostgreSQLBackend — accounts, sessions and yanks (ADR-065)', () => {
         expect(result.ok).toBe(false);
         if (!result.ok) expect(result.error.code).toBe('REGISTRY_ERROR');
       }
+    });
+  });
+  describe('organisations (ADR-079)', () => {
+    const orgRow = (overrides: Record<string, unknown> = {}) => ({
+      name: 'acme',
+      members: ['user_ada'],
+      created_at: new Date('2026-12-19T10:00:00.000Z'),
+      updated_at: new Date('2026-12-19T10:00:00.000Z'),
+      ...overrides,
+    });
+
+    it('claims with one bound INSERT … ON CONFLICT (name) DO NOTHING RETURNING', async () => {
+      answer({
+        'INSERT INTO organizations': { rows: [orgRow()], rowCount: 1 },
+      });
+      const claimed = await backend.claimOrg('acme', 'user_ada');
+      if (!claimed.ok) throw new Error(claimed.error.message);
+      expect(claimed.value).toEqual({
+        claimed: true,
+        org: {
+          name: 'acme',
+          members: ['user_ada'],
+          createdAt: new Date('2026-12-19T10:00:00.000Z'),
+          updatedAt: new Date('2026-12-19T10:00:00.000Z'),
+        },
+      });
+      expect(sent()).toContainEqual([
+        'INSERT INTO organizations (name, members, created_at, updated_at) VALUES ($1, $2::text[], NOW(), NOW()) ON CONFLICT (name) DO NOTHING RETURNING name, members, created_at, updated_at',
+        ['acme', ['user_ada']],
+      ]);
+      expect(
+        sent().some(([sql]) => sql.startsWith('SELECT name, members'))
+      ).toBe(false);
+    });
+
+    it('answers an existing organisation unchanged when the insert returns nothing', async () => {
+      answer({
+        'INSERT INTO organizations': { rows: [], rowCount: 0 },
+        'FROM organizations WHERE name': {
+          rows: [orgRow({ members: ['user_first'] })],
+          rowCount: 1,
+        },
+      });
+      const claimed = await backend.claimOrg('acme', 'user_late');
+      expect(claimed.ok && claimed.value.claimed).toBe(false);
+      expect(claimed.ok && claimed.value.org.members).toEqual(['user_first']);
+      expect(sent()).toContainEqual([
+        'SELECT name, members, created_at, updated_at FROM organizations WHERE name = $1',
+        ['acme'],
+      ]);
+    });
+
+    it('refuses a malformed name before any SQL', async () => {
+      mockQuery.mockClear();
+      const refused = await backend.claimOrg('Acme', 'user_ada');
+      expect(!refused.ok && refused.error.code).toBe('VALIDATION_ERROR');
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
+
+    it('reads an organisation, and null for none', async () => {
+      answer({
+        'FROM organizations WHERE name': { rows: [orgRow()], rowCount: 1 },
+      });
+      const read = await backend.readOrg('acme');
+      expect(read.ok && read.value?.members).toEqual(['user_ada']);
+      answer();
+      const none = await backend.readOrg('nobody');
+      expect(none.ok && none.value).toBeNull();
+    });
+
+    it('replaces the members in one bound UPDATE … RETURNING, NOT_FOUND for no row', async () => {
+      answer({
+        'UPDATE organizations': {
+          rows: [orgRow({ members: ['user_ada', 'user_bob'] })],
+          rowCount: 1,
+        },
+      });
+      const set = await backend.setOrgMembers('acme', ['user_ada', 'user_bob']);
+      expect(set.ok && set.value.members).toEqual(['user_ada', 'user_bob']);
+      expect(sent()).toContainEqual([
+        'UPDATE organizations SET members = $1::text[], updated_at = NOW() WHERE name = $2 RETURNING name, members, created_at, updated_at',
+        [['user_ada', 'user_bob'], 'acme'],
+      ]);
+      answer();
+      const missing = await backend.setOrgMembers('nobody', ['user_ada']);
+      expect(!missing.ok && missing.error.code).toBe('NOT_FOUND');
+      mockQuery.mockClear();
+      const empty = await backend.setOrgMembers('acme', []);
+      expect(!empty.ok && empty.error.code).toBe('VALIDATION_ERROR');
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
+
+    it('reports a driver failure as REGISTRY_ERROR', async () => {
+      answer({ 'INSERT INTO organizations': sqlError('08006') });
+      const failed = await backend.claimOrg('acme', 'user_ada');
+      expect(!failed.ok && failed.error.code).toBe('REGISTRY_ERROR');
     });
   });
 });

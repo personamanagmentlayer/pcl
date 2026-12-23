@@ -575,16 +575,22 @@ describe('RegistryManager - Query Operations', () => {
     }
   });
 
-  it('should search artifacts', async () => {
-    const result = await manager.search({
-      query: 'Persona',
-      fields: ['name'],
-    });
+  it('searches published artifacts only, drafts never (ADR-074)', async () => {
+    const drafts = await manager.search({ query: 'Persona', fields: ['name'] });
+    expect(drafts.ok && drafts.value).toEqual([]);
 
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.value.length).toBeGreaterThan(0);
-    }
+    const listed = await manager.find({
+      filter: { type: ArtifactType.PERSONA },
+    });
+    if (!listed.ok) throw new Error(listed.error.message);
+    const persona = listed.value[0]!;
+    expect((await manager.publish(persona.id, '1.0.0')).ok).toBe(true);
+
+    const result = await manager.search({ query: 'Persona', fields: ['name'] });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.map((r) => r.id)).toEqual([persona.id]);
+    expect(result.value[0]!.score).toBe(1);
+    expect(result.value[0]!.scoreKind).toBe('bm25');
   });
 });
 

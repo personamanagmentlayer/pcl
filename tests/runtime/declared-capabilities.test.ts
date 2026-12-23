@@ -20,7 +20,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import {
   createRuntime,
@@ -32,6 +31,7 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const SEARCH = `capability Search {
   description: "Search the corpus"
@@ -60,8 +60,8 @@ function build(options: {
   readonly script: Script;
   readonly handlers?: Readonly<Record<string, CapabilityHandler>>;
 }) {
-  const parsed = parse(options.source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(options.source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
 
   const provider = new ScriptedProvider({ script: options.script });
@@ -78,7 +78,7 @@ function build(options: {
     provider,
     events,
     runtime,
-    load: () => runtime.load(parsed.value.program),
+    load: () => runtime.load(parsed.value.program, hostVouched()),
   };
 }
 
@@ -92,8 +92,8 @@ function analysisSays(source: string): string {
 
 /** The file is also held to what `pcl check` says about it. */
 function analysisErrors(source: string): string[] {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   const analysis = analyze(parsed.value.program);
   if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
   return analysis.value.errors.map((error) => error.message);
@@ -129,7 +129,7 @@ describe('what is refused at load', () => {
     expect(() => harness.load()).toThrow(/Registered capabilities: Delete/);
   });
 
-  it('refuses a capability no loaded program declares', () => {
+  itByHost('refuses a capability no loaded program declares', () => {
     // The analyzer refuses this too (E_SEMANTIC_045); the runtime re-checks it
     // because a `Runtime` can be handed an AST that never went through it.
     const source = 'persona A { intent: "x" capabilities: [Ghost] }';
@@ -503,21 +503,24 @@ persona A { intent: "x" capabilities: [Search, Delete] }`;
     ).toEqual(['Search', 'Delete']);
   });
 
-  it('refuses a bound outside the declared limits, whatever built the AST', () => {
-    const source = `${SEARCH}
+  itByHost(
+    'refuses a bound outside the declared limits, whatever built the AST',
+    () => {
+      const source = `${SEARCH}
 persona A { intent: "x" capabilities: [Search] max_capability_rounds: 99 }`;
-    expect(analysisSays(source)).toContain(
-      'Invalid max_capability_rounds on "A"'
-    );
+      expect(analysisSays(source)).toContain(
+        'Invalid max_capability_rounds on "A"'
+      );
 
-    const harness = build({
-      source,
-      script: { A: [{ content: 'ok' }] },
-      handlers: { Search: async () => ({ results: [], total: 0 }) },
-    });
+      const harness = build({
+        source,
+        script: { A: [{ content: 'ok' }] },
+        handlers: { Search: async () => ({ results: [], total: 0 }) },
+      });
 
-    expect(() => harness.load()).toThrow(/invalid max_capability_rounds 99/);
-  });
+      expect(() => harness.load()).toThrow(/invalid max_capability_rounds 99/);
+    }
+  );
 
   it('bounds nothing when no capability is declared, and says so', () => {
     // A bound on a loop that cannot run reads like a setting that acts.

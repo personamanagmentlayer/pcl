@@ -27,8 +27,6 @@ import {
 import { shapeDifference } from '../../src/compose/capability-identity';
 import { programAsLoaded } from '../../src/compose/loaded-program';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parseSource } from '../../src/loader';
-import { parse } from '../../src/parser';
 import { createRuntime, type Message } from '../../src/runtime';
 import {
   describeViolation,
@@ -44,6 +42,7 @@ import {
   makeProject,
   removeTemporaryDirectories,
 } from '../capabilities/project-fixture';
+import { parseAnalysed, parseSourceAnalysed } from '../helpers/analysed';
 
 const IMPLEMENTED: CapabilityImplementationResolver = {
   resolve: (name) => [`/p/capabilities/${name}.ts`],
@@ -51,8 +50,8 @@ const IMPLEMENTED: CapabilityImplementationResolver = {
 };
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -247,7 +246,7 @@ describe('a nested object field is accepted, identically for fn and capability {
       },
     });
     const first = generateJSON(program(source));
-    const read = parseSource(first, { format: 'json' });
+    const read = parseSourceAnalysed(first, { format: 'json' });
     if (!read.ok) throw new Error('did not re-read');
     expect(read.value.errors).toEqual([]);
     expect(generateJSON(read.value.program)).toBe(first);
@@ -468,7 +467,7 @@ describe('a nested-object capability is a document fixed point (ADR-006 D6)', ()
       const first = write(program(source));
       // Written resolved, as PCL source: no alias name for the reader to need.
       expect(first).toContain('Array<{ name: String, inner: { x: Int, mode?: ');
-      const read = parseSource(first, { format });
+      const read = parseSourceAnalysed(first, { format });
       if (!read.ok) throw new Error(`${format} did not re-read`);
       expect(read.value.errors.map((error) => error.message)).toEqual([]);
       expect(write(read.value.program)).toBe(first);
@@ -489,7 +488,7 @@ describe('a nested-object capability is a document fixed point (ADR-006 D6)', ()
         t: { input: { l: '{ who: Critic }' }, output: { ok: 'Bool' } },
       },
     });
-    const read = parseSource(document, { format: 'json' });
+    const read = parseSourceAnalysed(document, { format: 'json' });
     if (!read.ok) throw new Error('did not read');
     expect(read.value.errors.map((error) => error.message)).toEqual([
       expect.stringContaining(
@@ -508,7 +507,7 @@ describe('a nested-object capability is a document fixed point (ADR-006 D6)', ()
         },
       },
     });
-    const read = parseSource(document, { format: 'json' });
+    const read = parseSourceAnalysed(document, { format: 'json' });
     if (!read.ok) throw new Error('did not read');
     expect(read.value.errors).toHaveLength(1);
     expect(

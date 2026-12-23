@@ -240,7 +240,9 @@ describe('the guards behind the stores', () => {
     expect(refused.ok).toBe(false);
     if (!refused.ok) {
       expect(refused.error.code).toBe('VALIDATION_ERROR');
-      expect(refused.error.message).toContain('other source or files');
+      expect(refused.error.message).toContain(
+        'other source, files or manifest'
+      );
     }
     expect(value(await registry.read(created.id))?.published).toBe(false);
   });

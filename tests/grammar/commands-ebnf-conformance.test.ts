@@ -638,6 +638,9 @@ function goodValue(
  */
 const VALID_POSITIONALS: Readonly<Record<string, readonly string[]>> = {
   'registry account': ['list'],
+  'registry audit': ['list'],
+  'registry report': ['list'],
+  'registry org': ['show', 'acme'],
 };
 
 /** A smallest invocation the table accepts, for each command path. */

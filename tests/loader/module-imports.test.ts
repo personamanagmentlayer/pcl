@@ -183,15 +183,19 @@ describe('scenario 22 — one top-level namespace across a closure', () => {
 describe('ADR-041 A — an imported module’s enum member, named by its path in a value', () => {
   const ENUM_LIB = (exported: boolean) =>
     `export module Review {\n  ${exported ? 'export ' : ''}enum Channel { Email, Sms = "text" }\n}\n`;
-  const MAIN =
-    'import { Review } from "./lib.pcl"\npersona A { intent: "a" }\nworkflow W {\n  input: { c: String }\n  when: input.c == Review::Channel.Sms\n  steps: A\n}\n';
+  const mainWith = (field: string, when: string) =>
+    `import { Review } from "./lib.pcl"\npersona A { intent: "a" }\nworkflow W {\n  input: { c: ${field} }\n  when: ${when}\n  steps: A\n}\n`;
+  const MAIN = mainWith('Review::Channel', 'input.c == Review::Channel.Sms');
 
-  it('I1 — checks, and the loaded program carries the literal for the path', () => {
+  it('I1 — checks, and the loaded program carries the member name for the path in a condition', () => {
     write('lib.pcl', ENUM_LIB(true));
     const loaded = load('main.pcl', MAIN);
+    // The field is typed by the imported enum: a run carries a member's name.
     expect(errorsOf(loaded)).toEqual([]);
 
-    // `loaded.program` is the loaded form: the path is its literal there.
+    // `loaded.program` is the loaded form: in a condition the path folds to
+    // the member's NAME — a condition compares data, and on the wire an enum
+    // is its member names (ADR-043 D7, F-U4 M1/M2). Its value is text only.
     const workflow = loaded.program.statements.find(
       (s): s is AST.WorkflowDeclaration => s.kind === 'WorkflowDeclaration'
     )!;
@@ -199,17 +203,84 @@ describe('ADR-041 A — an imported module’s enum member, named by its path in
       (m): m is AST.WorkflowConditionDeclaration =>
         m.kind === 'WorkflowConditionDeclaration'
     )!.condition as AST.BinaryExpression;
-    expect(when.right).toMatchObject({ kind: 'StringLiteral', value: 'text' });
+    expect(when.right).toMatchObject({ kind: 'StringLiteral', value: 'Sms' });
     expect(resolveNamedValues(loaded.program)).toBe(loaded.program);
 
     const runtime = createRuntime();
     expect(() => runtime.load(loaded.program)).not.toThrow();
   });
 
+  it('I1b — in a text the same path folds to the member’s value, "text" (F-U4 M1)', () => {
+    write('lib.pcl', ENUM_LIB(true));
+    const loaded = load(
+      'main.pcl',
+      'import { Review } from "./lib.pcl"\npersona P {\n  intent: `Send by ${Review::Channel.Sms}`\n  constraints { `Never use ${Review::Channel.Sms} at night` }\n}\n'
+    );
+    expect(errorsOf(loaded)).toEqual([]);
+    const persona = loaded.program.statements.find(
+      (s): s is AST.PersonaDeclaration => s.kind === 'PersonaDeclaration'
+    )!;
+    const text = JSON.stringify(persona.body.members);
+    expect(text).toContain('Send by text');
+    expect(text).toContain('Never use text at night');
+    expect(text).not.toContain('Send by Sms');
+  });
+
+  /** Each error of the closure, as `code span | carries the suggestion`. */
+  function refusalsOf(loaded: LoadedProgram): string[] {
+    return loaded.files.flatMap((file) =>
+      file.errors.map(
+        (error) =>
+          `${error.code} ${file.source.slice(
+            error.span!.start.offset,
+            error.span!.end.offset
+          )} | ${error.message.includes(SUGGESTION) ? SUGGESTION : error.message}`
+      )
+    );
+  }
+
+  const SUGGESTION =
+    "Declare the field as Review::Channel (input: { c: Review::Channel }): a run carries the member's name, and a String field may carry any text";
+
+  it('I1c — a String field compared with an imported member is E_TYPE_001 on the comparison, naming Review::Channel (F-U4)', () => {
+    write('lib.pcl', ENUM_LIB(true));
+    const loaded = load(
+      'main.pcl',
+      mainWith('String', 'input.c == Review::Channel.Sms')
+    );
+    expect(refusalsOf(loaded)).toEqual([
+      `E_TYPE_001 input.c == Review::Channel.Sms | ${SUGGESTION}`,
+    ]);
+    const { message } = loaded.files.flatMap((file) => file.errors)[0]!;
+    expect(message).not.toContain('Sms');
+    expect(message).not.toContain('"text"');
+  });
+
+  it('I1d — the member on the left is refused alike', () => {
+    write('lib.pcl', ENUM_LIB(true));
+    const loaded = load(
+      'main.pcl',
+      mainWith('String', 'Review::Channel.Sms != input.c')
+    );
+    expect(refusalsOf(loaded)).toEqual([
+      `E_TYPE_001 Review::Channel.Sms != input.c | ${SUGGESTION}`,
+    ]);
+  });
+
   it('I2 — an enum Review does not export is E_SEMANTIC_137 in main.pcl', () => {
     write('lib.pcl', ENUM_LIB(false));
     const loaded = load('main.pcl', MAIN);
+    // Refused where the field is typed, and where the member is named.
+    expect(
+      loaded.files.flatMap((file) =>
+        file.errors.map(
+          (error) =>
+            `${error.code} ${error.span!.start.line}:${error.span!.start.column}`
+        )
+      )
+    ).toEqual(['E_SEMANTIC_137 4:15', 'E_SEMANTIC_137 5:20']);
     expect(errorsOf(loaded)).toEqual([
+      'main.pcl: E_SEMANTIC_137 Review::Channel',
       'main.pcl: E_SEMANTIC_137 Review::Channel',
     ]);
   });

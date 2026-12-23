@@ -12,10 +12,10 @@
 import { rmSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseCommand } from '../../src/commands';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { VerifierRegistry } from '../../src/runtime/gates';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
+import { parseAnalysed } from '../helpers/analysed';
 
 const PROGRAM = `
 persona Auditor { intent: "review a diff" }
@@ -28,7 +28,7 @@ team Review {
 `;
 
 function build(source = PROGRAM) {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
@@ -131,7 +131,7 @@ describe('snapshot', () => {
         run: async () => ({ status: 'pass' as const, summary: 'ok' }),
       },
     ]);
-    const parsed = parse(`
+    const parsed = parseAnalysed(`
 persona Reporter {
   intent: "summarise"
   verify { secrets: "output.no-secrets" }
@@ -373,7 +373,7 @@ describe('pack and template', () => {
       const result = await run(runtime, `/persona template ${kind}`);
       expect(result.ok, kind).toBe(true);
 
-      const parsed = parse(String(result.data?.text));
+      const parsed = parseAnalysed(String(result.data?.text));
       expect(parsed.ok, kind).toBe(true);
       if (parsed.ok)
         expect(parsed.value.errors.map((e) => e.message)).toEqual([]);

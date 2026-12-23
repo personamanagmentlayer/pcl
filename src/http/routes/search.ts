@@ -12,17 +12,18 @@ export function createSearchRoutes(controller: SearchController): Router {
 
   /**
    * GET /search
-   * Search artifacts with full-text search
+   * The registry's full-text search (ADR-074) over published artifacts only.
    *
    * Rate limit: 30 requests per minute
    *
-   * Query parameters:
-   * - q: search query (required)
+   * Query parameters (strict: any other is refused with 400):
+   * - q: search query (required, at most 256 characters and 16 words)
    * - type: persona | skill | workflow | team
-   * - fuzzy: true | false (enable fuzzy matching)
-   * - highlight: true | false (highlight matches, default: true)
-   * - limit: number (default: 20, max: 50)
-   * - offset: number (default: 0)
+   * - fuzzy: true | false (match within one edit; 400 where unsupported)
+   * - highlight: true | false (default: true)
+   * - includeYanked: true | false (default: false)
+   * - limit: whole number (default: 20, max: 50)
+   * - offset: whole number (default: 0)
    *
    * Response: 200
    * {
@@ -32,10 +33,10 @@ export function createSearchRoutes(controller: SearchController): Router {
    *       {
    *         "artifact": { ... },
    *         "score": 0.95,
+   *         "scoreKind": "bm25",
    *         "highlights": {
-   *           "name": ["Expert <em>Python</em> Developer"],
-   *           "description": ["..."],
-   *           "tags": ["<em>python</em>"]
+   *           "name": ["Expert <mark>Python</mark> Developer"],
+   *           "tags": ["<mark>python</mark>"]
    *         }
    *       }
    *     ],

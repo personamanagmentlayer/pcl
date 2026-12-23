@@ -1,83 +1,28 @@
-# PCL Integration with AI Platforms
+# Connecting PCL to other software
 
-## Overview
+PCL offers three surfaces to software outside it. Each is a different trust
+model, so pick by **who calls** and **who holds the runtime**:
 
-This guide states what PCL provides for connecting AI platforms and assistants, and where that stops.
+| Surface                                                                             | Who calls it                                                                                        | Runs personas?                                                      | Where it is documented                                                                |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `pcl serve mcp <file.pcl>` — an MCP server over **stdio**                           | an MCP client that launches it as a child process (Claude Code, Claude Desktop, Cursor, VS Code, …) | yes, with a provider key in its environment; discovery only without | [MCP Integration Guide](./MCP_INTEGRATION_GUIDE.md), [MCP reference](./mcp/README.md) |
+| `POST /api/v1/execute` — `pcl serve http --program`, off by default (ADR-049)       | one trusted service of yours holding one account's credential                                       | yes, with mandatory budgets, an audit log, TLS beyond loopback      | [Running personas over HTTP](./guides/EXECUTE-ROUTE.md)                               |
+| `/api/v1/agents` — instantiating agents from templates, off by default (ADR-044 D8) | operators of a host that embeds the HTTP server beside its own runtime                              | no — it creates and retires agents; it runs no persona              | [below](#instantiating-agents-over-http-off-by-default)                               |
 
----
+What is **not** provided:
 
-## What PCL provides
-
-PCL provides one integration: `pcl serve mcp <file.pcl>`, a Model Context
-Protocol server over **stdio** (see the [MCP Integration Guide](./MCP_INTEGRATION_GUIDE.md)
-and the [MCP reference](./mcp/README.md)). Any client that can launch an MCP
-server as a child process and speak stdio can use it. Which third-party
-products do so, and how each is configured, is that product's documentation to
-state, not this repository's: nothing here was run against them.
-
-Remote MCP over HTTP is not provided. The HTTP server started by
-`pcl serve http` is the **artifact registry** API (artifacts, versions, search,
-auth), not an MCP endpoint. Two routes beyond it exist, both off by default:
-`POST /api/v1/execute`, which runs the personas, teams and workflows of one
-program for one trusted integration (`pcl serve http --program`, see the
-[execution route guide](./guides/EXECUTE-ROUTE.md)), and the route that
-**creates and retires agents** of templates for a host that embeds the server
-(see [below](#instantiating-agents-over-http-off-by-default)), which runs no
-persona.
-
-## Configuring an MCP client
-
-Every client that launches MCP servers runs the same command
-(`pcl serve mcp <file>`), but **the configuration file's shape is not the
-same across clients**. Claude Code, Claude Desktop and Cursor read
-`mcpServers` at the root:
-
-```json
-{
-  "mcpServers": {
-    "pcl": {
-      "command": "pcl",
-      "args": ["serve", "mcp", "/absolute/path/to/team.pcl"],
-      "env": { "ANTHROPIC_API_KEY": "<your key>" }
-    }
-  }
-}
-```
-
-VS Code reads `servers` at the root instead, and each entry names a `type`:
-
-```json
-{
-  "servers": {
-    "pcl": {
-      "type": "stdio",
-      "command": "pcl",
-      "args": ["serve", "mcp", "${workspaceFolder}/team.pcl"],
-      "env": { "ANTHROPIC_API_KEY": "<your key>" }
-    }
-  }
-}
-```
-
-If `pcl` is not on the client's `PATH`, pin the package when falling back to
-`npx` — `npx pcl` alone lets `npx` resolve to any package that publishes a
-`pcl` binary, which is a real supply-chain risk:
-`"command": "npx", "args": ["-y", "-p", "@pcl/sdk", "pcl", "serve", "mcp", "/absolute/path/to/team.pcl"]`.
-
-For Claude Code: `claude mcp add pcl -- pcl serve mcp /absolute/path/to/team.pcl`.
-
-Without `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the server's environment the
-client sees the discovery tools only (`persona_list`, `persona_get`,
-`team_list`, `team_get`, `workflow_list`); with one, `persona_execute`,
-`team_execute` and `workflow_run` are offered too.
-
-## Platforms that do not launch MCP servers
-
-PCL offers them no MCP integration. `pcl serve http --program` exposes
-`POST /api/v1/execute` (ADR-049): one account, a list of targets, mandatory
-budgets, an audit log and TLS beyond loopback — for a service of yours that
-holds that account's credential, not for a platform's end users. See the
-[execution route guide](./guides/EXECUTE-ROUTE.md).
+- **Remote MCP.** There is no MCP endpoint over HTTP (ADR-071 was rejected; a
+  remote MCP server is not built). The HTTP server `pcl serve http` starts is
+  the **artifact registry** API (artifacts, versions, search, auth); the two
+  routes above are the only ones beyond it, and both are off unless
+  configured.
+- **A per-platform integration.** Which third-party products launch stdio MCP
+  servers, and how each is configured, is that product's documentation to
+  state. Nothing here was run against them: this repository has no route to
+  any of them. The client configuration shapes PCL documents are in the
+  [MCP Integration Guide](./MCP_INTEGRATION_GUIDE.md#3-configure-the-client).
+- **An endpoint for a platform's end users.** `POST /api/v1/execute` serves one
+  integration of yours, not the public.
 
 ## Instantiating agents over HTTP (off by default)
 
@@ -148,4 +93,5 @@ whose operators relay end-user text should not enable it.
 
 - [MCP Integration Guide](./MCP_INTEGRATION_GUIDE.md)
 - [MCP reference](./mcp/README.md)
+- [Running personas over HTTP](./guides/EXECUTE-ROUTE.md)
 - [MCP Protocol Spec](https://modelcontextprotocol.io)

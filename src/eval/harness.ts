@@ -21,7 +21,11 @@ import { createAuditLog, type AuditSink } from '../audit';
 import type { PersonaTier } from '../types';
 import { parse } from '../parser';
 import { analyze } from '../semantic';
-import { expandSkillSources, skillSourcesFor } from '../loader/skill-source';
+import {
+  composeSkillItems,
+  expandSkillSources,
+} from '../compose/skill-sources';
+import { skillSourcesFor } from '../loader/skill-source';
 import { textSourcesFor } from '../loader/text-source';
 import { expandTextSources } from '../compose/text-sources';
 import {
@@ -465,8 +469,9 @@ export async function runEvalCase(
   });
   runtime.setDefaultProvider(provider);
   try {
+    // As the analysis saw it: each `skills { }` path composed (ADR-053 A2).
     const read = expandTextSources(
-      parsed.value.program,
+      composeSkillItems(parsed.value.program, skillSources?.resolver).program,
       textSources?.resolver
     ).program;
     runtime.load(

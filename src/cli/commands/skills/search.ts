@@ -79,7 +79,11 @@ export async function skillSearchCommand(
     }
 
     // Execute search
-    console.log(`Searching for skills: "${query || '(all)'}"`);
+    console.log(
+      query.trim() === ''
+        ? 'Listing published skills by name'
+        : `Searching for skills: "${query}"`
+    );
     if (Object.keys(filters).length > 0) {
       console.log('Filters:', JSON.stringify(filters, null, 2));
     }
@@ -111,7 +115,9 @@ export async function skillSearchCommand(
         tools:
           r.metadata.tools.slice(0, 3).join(', ') +
           (r.metadata.tools.length > 3 ? '...' : ''),
-        relevance: `${(r.relevance * 100).toFixed(0)}%`,
+        ...(r.relevance === undefined
+          ? {}
+          : { relevance: `${(r.relevance * 100).toFixed(0)}%` }),
       }));
 
       console.log(formatOutput(displayData, format));

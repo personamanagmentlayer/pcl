@@ -10,7 +10,6 @@
 
 import { createAuditLog, parseEntry } from '../../src/audit';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import {
   createPersona,
   createRuntime,
@@ -21,6 +20,7 @@ import {
 } from '../../src/runtime';
 import { AuditUnavailableError } from '../../src/runtime/workflow/errors';
 import { MemorySink } from './helpers';
+import { parseAnalysed } from '../helpers/analysed';
 
 const message = (content: string): Message => ({
   id: 'm1',
@@ -46,7 +46,7 @@ persona W {
 }`;
 
   function build() {
-    const parsed = parse(PROGRAM);
+    const parsed = parseAnalysed(PROGRAM);
     if (!parsed.ok) throw new Error('parse');
     expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
     const sink = new MemorySink();

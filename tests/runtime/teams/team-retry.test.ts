@@ -20,7 +20,6 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../../src/eval/scripted-provider';
-import { parse } from '../../../src/parser';
 import { MockProvider } from '../../../src/runtime/providers/mock';
 import {
   createPersona,
@@ -41,6 +40,7 @@ import {
   WorkflowCancelledError,
   WorkflowConfigurationError,
 } from '../../../src/runtime/workflow/errors';
+import { parseAnalysed, itByHost, hostVouched } from '../../helpers/analysed';
 
 /** `delayMs` for the first call of `slow`, then immediate. */
 class SlowFirstProvider extends ScriptedProvider {
@@ -72,8 +72,8 @@ function load(
     readonly provider?: ScriptedProvider;
   } = {}
 ) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   const provider = options.provider ?? new ScriptedProvider({ script });
   const runtime = createRuntime(
@@ -84,7 +84,7 @@ function load(
   runtime.on((event) => {
     events.push(event);
   });
-  runtime.load(parsed.value.program);
+  runtime.load(parsed.value.program, hostVouched());
   return { runtime, provider, events };
 }
 
@@ -241,11 +241,14 @@ describe('retry: on a team, from a file', () => {
     expect(provider.callCount('Flaky')).toBe(1);
   });
 
-  it('refuses a count outside 0–10 at load, for an AST that skipped the analyzer', () => {
-    expect(() => load(PANEL('retry: 11'), ONE_FAILURE)).toThrow(
-      /Team "Panel": invalid retry count 11, expected an integer between 0 and 10 \(E_SEMANTIC_019\)/
-    );
-  });
+  itByHost(
+    'refuses a count outside 0–10 at load, for an AST that skipped the analyzer',
+    () => {
+      expect(() => load(PANEL('retry: 11'), ONE_FAILURE)).toThrow(
+        /Team "Panel": invalid retry count 11, expected an integer between 0 and 10 \(E_SEMANTIC_019\)/
+      );
+    }
+  );
 });
 
 describe('(b) a merge is never retried (ADR-028 D6)', () => {
@@ -492,36 +495,42 @@ describe('(d) @onRetry on a team (ADR-050 D2.6)', () => {
     ]);
   });
 
-  it('is refused at load on a team that declares no retry (E_SEMANTIC_076)', () => {
-    for (const clause of ['', 'retry: 0']) {
-      expect(() => hooked(clause, ONE_FAILURE), clause).toThrow(
-        /@onRetry on team "Panel": it never fires: team "Panel" declares no retry.*\(E_SEMANTIC_076\)/
-      );
+  itByHost(
+    'is refused at load on a team that declares no retry (E_SEMANTIC_076)',
+    () => {
+      for (const clause of ['', 'retry: 0']) {
+        expect(() => hooked(clause, ONE_FAILURE), clause).toThrow(
+          /@onRetry on team "Panel": it never fires: team "Panel" declares no retry.*\(E_SEMANTIC_076\)/
+        );
+      }
     }
-  });
+  );
 
-  it('is refused at load on a workflow that declares no retry (E_SEMANTIC_076)', () => {
-    const source = `
+  itByHost(
+    'is refused at load on a workflow that declares no retry (E_SEMANTIC_076)',
+    () => {
+      const source = `
 capability retried { input { workflow: String, step: String, attempt: Int } output { ok: Bool } }
 persona Flaky { intent: "flaky" capabilities: [retried] }
 workflow NoRetry {
   @onRetry(retried)
   steps: Flaky
 }`;
-    expect(() =>
-      load(
-        source,
-        {},
-        {
-          capabilities: new Map([
-            ['retried', (async () => ({ ok: true })) as CapabilityHandler],
-          ]),
-        }
-      )
-    ).toThrow(
-      /@onRetry on workflow "NoRetry": it never fires: workflow "NoRetry" declares no retry.*\(E_SEMANTIC_076\)/
-    );
-  });
+      expect(() =>
+        load(
+          source,
+          {},
+          {
+            capabilities: new Map([
+              ['retried', (async () => ({ ok: true })) as CapabilityHandler],
+            ]),
+          }
+        )
+      ).toThrow(
+        /@onRetry on workflow "NoRetry": it never fires: workflow "NoRetry" declares no retry.*\(E_SEMANTIC_076\)/
+      );
+    }
+  );
 
   it('a team built by hand without retry never emits a replayable failure', async () => {
     // Defence in depth: whatever binds the hook, nothing triggers it without

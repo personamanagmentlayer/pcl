@@ -13,7 +13,6 @@
  */
 
 import type * as AST from '../../src/ast';
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { lookupsFromProgram } from '../../src/compose/capability-desugar';
 import {
@@ -49,10 +48,11 @@ function switchOff(method: 'escalationRefusal' | 'escalationsRefusal') {
 import { STANDARD_EVENTS } from '../../src/audit/policy';
 import { createAuditLog } from '../../src/audit';
 import { MemorySink } from '../audit/helpers';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 function codes(source: string): string[] {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   const analysis = analyze(parsed.value.program);
   if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
@@ -60,8 +60,8 @@ function codes(source: string): string[] {
 }
 
 function program(source: string) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -204,9 +204,18 @@ describe('C1 — the runtime holds the rule at load, at swap and before each sen
         `${CAP}persona D { intent: "d"  provider: drafts  on_low_confidence: escalate(Senior, below: 0.60) }\npersona Senior { intent: "s"  provider: seniors }\n`
       )
     );
+    // A declaration the analysis accepted — its own file's `D` does not
+    // escalate — swapped into a runtime whose `D` escalates to `Senior`: the
+    // cycle exists only at the swap, which refuses it (ADR-080 D2 requires
+    // an analysed declaration; the swap's re-check stays reachable with one).
     const widened = program(
-      'persona Senior { intent: "s"  provider: seniors  on_low_confidence: escalate(D, below: 0.60) }\n'
-    ).statements.find((s) => s.kind === 'PersonaDeclaration') as never;
+      'persona D { intent: "d" }\n' +
+        'persona Senior { intent: "s"  provider: seniors  on_low_confidence: escalate(D, below: 0.60) }\n'
+    ).statements.find(
+      (s) =>
+        s.kind === 'PersonaDeclaration' &&
+        (s as { id: { name: string } }).id.name === 'Senior'
+    ) as never;
 
     const swapped = runtime.replacePersonas([widened]);
 
@@ -214,45 +223,53 @@ describe('C1 — the runtime holds the rule at load, at swap and before each sen
     expect(swapped.ok ? '' : swapped.error.message).toMatch(/E_SEMANTIC_199/);
   });
 
-  it('refuses at load an AST whose escalation does not hold, though no analyzer ran (R3)', () => {
-    const runtime = createRuntime({});
-    expect(() =>
-      runtime.load(
-        program(
-          'persona D { intent: "d"  on_low_confidence: escalate(Senior, below: 0.60) }\n' +
-            'persona Senior { intent: "s"  on_low_confidence: escalate(D, below: 0.60) }\n'
+  itByHost(
+    'refuses at load an AST whose escalation does not hold, though no analyzer ran (R3)',
+    () => {
+      const runtime = createRuntime({});
+      expect(() =>
+        runtime.load(
+          program(
+            'persona D { intent: "d"  on_low_confidence: escalate(Senior, below: 0.60) }\n' +
+              'persona Senior { intent: "s"  on_low_confidence: escalate(D, below: 0.60) }\n'
+          ),
+          hostVouched()
         )
-      )
-    ).toThrow(/E_SEMANTIC_199/);
-  });
+      ).toThrow(/E_SEMANTIC_199/);
+    }
+  );
 });
 
 describe('C2 — one step, whatever the analysis said', () => {
-  it('an unchecked cycle makes exactly one draft and one target call', async () => {
-    // Every check of the rule switched off: the bound alone must hold.
-    const off = switchOff('escalationRefusal');
-    try {
-      const drafts = provider('drafts', 0.1);
-      const seniors = provider('seniors', 0.1);
-      const runtime = createRuntime({
-        providers: new Map<string, AIProvider>([
-          ['drafts', drafts],
-          ['seniors', seniors],
-        ]),
-      });
-      runtime.load(
-        program(
-          'persona D { intent: "d"  provider: drafts  on_low_confidence: escalate(Senior, below: 0.60) }\n' +
-            'persona Senior { intent: "s"  provider: seniors  on_low_confidence: escalate(D, below: 0.60) }\n'
-        )
-      );
-      const answer = await runtime.getPersona('D')!.process(message('q'));
-      expect(answer.content).toBe('seniors answer');
-      expect([drafts.asked.length, seniors.asked.length]).toEqual([1, 1]);
-    } finally {
-      off.mockRestore();
+  itByHost(
+    'an unchecked cycle makes exactly one draft and one target call',
+    async () => {
+      // Every check of the rule switched off: the bound alone must hold.
+      const off = switchOff('escalationRefusal');
+      try {
+        const drafts = provider('drafts', 0.1);
+        const seniors = provider('seniors', 0.1);
+        const runtime = createRuntime({
+          providers: new Map<string, AIProvider>([
+            ['drafts', drafts],
+            ['seniors', seniors],
+          ]),
+        });
+        runtime.load(
+          program(
+            'persona D { intent: "d"  provider: drafts  on_low_confidence: escalate(Senior, below: 0.60) }\n' +
+              'persona Senior { intent: "s"  provider: seniors  on_low_confidence: escalate(D, below: 0.60) }\n'
+          ),
+          hostVouched()
+        );
+        const answer = await runtime.getPersona('D')!.process(message('q'));
+        expect(answer.content).toBe('seniors answer');
+        expect([drafts.asked.length, seniors.asked.length]).toEqual([1, 1]);
+      } finally {
+        off.mockRestore();
+      }
     }
-  });
+  );
 });
 
 describe('C7 — the target receives the request whole', () => {
@@ -486,7 +503,7 @@ describe('K1 — the contract compared is the composed one', () => {
     ).toEqual([]);
   });
 
-  it('refuses it at load, though no analyzer ran (A21, runtime)', () => {
+  itByHost('refuses it at load, though no analyzer ran (A21, runtime)', () => {
     const runtime = createRuntime({
       verifiers: new VerifierRegistry([
         {
@@ -500,7 +517,8 @@ describe('K1 — the contract compared is the composed one', () => {
       runtime.load(
         program(
           `${CAREFUL}persona D requires(Careful) { intent: "d"  ${ESCALATE} }\n${SENIOR}`
-        )
+        ),
+        hostVouched()
       )
     ).toThrow(/does not bind its contract "honest".*E_SEMANTIC_199/);
   });
@@ -723,35 +741,47 @@ describe('an escalation inside a module resolves where it is written', () => {
     expect(seniors.asked).toHaveLength(1);
   });
 
-  it('refuses at load a module target holding a module capability', () => {
-    expect(() =>
-      runtimeWith().load(
-        program(
-          `module Pack {\n  ${CAP}  persona D { intent: "d"  provider: drafts  ${ESCALATE} }\n  persona Senior { intent: "s"  provider: seniors  capabilities: [Deploy] }\n}\n`
+  itByHost(
+    'refuses at load a module target holding a module capability',
+    () => {
+      expect(() =>
+        runtimeWith().load(
+          program(
+            `module Pack {\n  ${CAP}  persona D { intent: "d"  provider: drafts  ${ESCALATE} }\n  persona Senior { intent: "s"  provider: seniors  capabilities: [Deploy] }\n}\n`
+          ),
+          hostVouched()
         )
-      )
-    ).toThrow(/Pack::D.*holds "Deploy".*E_SEMANTIC_199/);
-  });
+      ).toThrow(/Pack::D.*holds "Deploy".*E_SEMANTIC_199/);
+    }
+  );
 
-  it('refuses at load a module target inheriting a capability from a module parent', () => {
-    expect(() =>
-      runtimeWith().load(
-        program(
-          `module Pack {\n  ${CAP}  persona Base { intent: "b"  capabilities: [Deploy] }\n  persona D { intent: "d"  provider: drafts  ${ESCALATE} }\n  persona Senior extends Base { intent: "s"  provider: seniors }\n}\n`
+  itByHost(
+    'refuses at load a module target inheriting a capability from a module parent',
+    () => {
+      expect(() =>
+        runtimeWith().load(
+          program(
+            `module Pack {\n  ${CAP}  persona Base { intent: "b"  capabilities: [Deploy] }\n  persona D { intent: "d"  provider: drafts  ${ESCALATE} }\n  persona Senior extends Base { intent: "s"  provider: seniors }\n}\n`
+          ),
+          hostVouched()
         )
-      )
-    ).toThrow(/Pack::D.*holds "Deploy".*E_SEMANTIC_199/);
-  });
+      ).toThrow(/Pack::D.*holds "Deploy".*E_SEMANTIC_199/);
+    }
+  );
 
-  it('refuses at load a module origin inheriting a capability from a module parent', () => {
-    expect(() =>
-      runtimeWith().load(
-        program(
-          `module Pack {\n  ${CAP}  persona Base { intent: "b"  capabilities: [Deploy] }\n  persona D extends Base { intent: "d"  provider: drafts  ${ESCALATE} }\n  persona Senior { intent: "s"  provider: seniors }\n}\n`
+  itByHost(
+    'refuses at load a module origin inheriting a capability from a module parent',
+    () => {
+      expect(() =>
+        runtimeWith().load(
+          program(
+            `module Pack {\n  ${CAP}  persona Base { intent: "b"  capabilities: [Deploy] }\n  persona D extends Base { intent: "d"  provider: drafts  ${ESCALATE} }\n  persona Senior { intent: "s"  provider: seniors }\n}\n`
+          ),
+          hostVouched()
         )
-      )
-    ).toThrow(/Pack::D.*escalates and holds capabilities.*E_SEMANTIC_199/);
-  });
+      ).toThrow(/Pack::D.*escalates and holds capabilities.*E_SEMANTIC_199/);
+    }
+  );
 });
 
 describe('a template’s escalation is its agents’ (ADR-044)', () => {
@@ -786,69 +816,81 @@ describe('a template’s escalation is its agents’ (ADR-044)', () => {
     expect(seniors.asked).toHaveLength(1);
   });
 
-  it('refuses at load a template escalating to a target with rights, though no analyzer ran', () => {
-    expect(() =>
-      runtimeWith().load(
-        program(
-          `${CAP}${TEMPLATE('persona Senior { intent: "s"  provider: seniors  capabilities: [Deploy] }\n')}`
+  itByHost(
+    'refuses at load a template escalating to a target with rights, though no analyzer ran',
+    () => {
+      expect(() =>
+        runtimeWith().load(
+          program(
+            `${CAP}${TEMPLATE('persona Senior { intent: "s"  provider: seniors  capabilities: [Deploy] }\n')}`
+          ),
+          hostVouched()
         )
-      )
-    ).toThrow(
-      /Persona "T" escalates to "Senior", which holds "Deploy".*E_SEMANTIC_199/
-    );
-  });
+      ).toThrow(
+        /Persona "T" escalates to "Senior", which holds "Deploy".*E_SEMANTIC_199/
+      );
+    }
+  );
 });
 
 describe('K6 — the rule is checked again before each send', () => {
-  it('checks a module persona’s escalation under its own key before the draft', async () => {
-    const off = switchOff('escalationsRefusal');
-    try {
-      const drafts = provider('drafts', 0.1);
-      const runtime = createRuntime({
-        providers: new Map<string, AIProvider>([
-          ['drafts', drafts],
-          ['seniors', provider('seniors', 0.9)],
-        ]),
-      });
-      runtime.load(
-        program(
-          `module Pack {\n  persona D { intent: "d"  provider: drafts  ${ESCALATE} }\n` +
-            '  persona Senior { intent: "s"  provider: seniors  on_low_confidence: escalate(D, below: 0.60) }\n}\n'
-        )
-      );
-      await expect(
-        runtime.getPersona('Pack::D')!.process(message('q'))
-      ).rejects.toThrow(/Pack::D.*escalates in turn.*E_SEMANTIC_199/);
-      expect(drafts.asked).toHaveLength(0);
-    } finally {
-      off.mockRestore();
+  itByHost(
+    'checks a module persona’s escalation under its own key before the draft',
+    async () => {
+      const off = switchOff('escalationsRefusal');
+      try {
+        const drafts = provider('drafts', 0.1);
+        const runtime = createRuntime({
+          providers: new Map<string, AIProvider>([
+            ['drafts', drafts],
+            ['seniors', provider('seniors', 0.9)],
+          ]),
+        });
+        runtime.load(
+          program(
+            `module Pack {\n  persona D { intent: "d"  provider: drafts  ${ESCALATE} }\n` +
+              '  persona Senior { intent: "s"  provider: seniors  on_low_confidence: escalate(D, below: 0.60) }\n}\n'
+          ),
+          hostVouched()
+        );
+        await expect(
+          runtime.getPersona('Pack::D')!.process(message('q'))
+        ).rejects.toThrow(/Pack::D.*escalates in turn.*E_SEMANTIC_199/);
+        expect(drafts.asked).toHaveLength(0);
+      } finally {
+        off.mockRestore();
+      }
     }
-  });
+  );
 
-  it('refuses before the draft an escalation load and swap never judged (M22)', async () => {
-    // The load and swap checks switched off; the per-send check alone.
-    const off = switchOff('escalationsRefusal');
-    try {
-      const drafts = provider('drafts', 0.1);
-      const seniors = provider('seniors', 0.9);
-      const runtime = createRuntime({
-        providers: new Map<string, AIProvider>([
-          ['drafts', drafts],
-          ['seniors', seniors],
-        ]),
-      });
-      runtime.load(
-        program(
-          `persona D { intent: "d"  provider: drafts  ${ESCALATE} }\n` +
-            `persona Senior { intent: "s"  provider: seniors  ${'on_low_confidence: escalate(D, below: 0.60)'} }\n`
-        )
-      );
-      await expect(
-        runtime.getPersona('D')!.process(message('q'))
-      ).rejects.toThrow(/E_SEMANTIC_199/);
-      expect([drafts.asked.length, seniors.asked.length]).toEqual([0, 0]);
-    } finally {
-      off.mockRestore();
+  itByHost(
+    'refuses before the draft an escalation load and swap never judged (M22)',
+    async () => {
+      // The load and swap checks switched off; the per-send check alone.
+      const off = switchOff('escalationsRefusal');
+      try {
+        const drafts = provider('drafts', 0.1);
+        const seniors = provider('seniors', 0.9);
+        const runtime = createRuntime({
+          providers: new Map<string, AIProvider>([
+            ['drafts', drafts],
+            ['seniors', seniors],
+          ]),
+        });
+        runtime.load(
+          program(
+            `persona D { intent: "d"  provider: drafts  ${ESCALATE} }\n` +
+              `persona Senior { intent: "s"  provider: seniors  ${'on_low_confidence: escalate(D, below: 0.60)'} }\n`
+          ),
+          hostVouched()
+        );
+        await expect(
+          runtime.getPersona('D')!.process(message('q'))
+        ).rejects.toThrow(/E_SEMANTIC_199/);
+        expect([drafts.asked.length, seniors.asked.length]).toEqual([0, 0]);
+      } finally {
+        off.mockRestore();
+      }
     }
-  });
+  );
 });

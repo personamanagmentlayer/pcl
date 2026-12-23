@@ -7,15 +7,15 @@
  * `executeEntry` already refused it up front; `sendToTeam` did not.
  */
 
-import { parse } from '../../src/parser';
 import { createRuntime, WorkflowConfigurationError } from '../../src/runtime';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
+import { parseAnalysed } from '../helpers/analysed';
 
 function teamRuntime(merge: string) {
-  const parsed = parse(`persona A { intent: "a" }
+  const parsed = parseAnalysed(`persona A { intent: "a" }
 persona B { intent: "b" }
 team T { members: [A, B]\n merge: ${merge} }`);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   const runtime = createRuntime();
   runtime.load(parsed.value.program);

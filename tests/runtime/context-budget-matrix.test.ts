@@ -22,7 +22,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   type Message,
@@ -36,6 +35,7 @@ import {
   WorkflowConfigurationError,
 } from '../../src/runtime/workflow/errors';
 import type { AIProvider } from '../../src/runtime/providers';
+import { parseAnalysed } from '../helpers/analysed';
 
 function message(content: string): Message {
   return {
@@ -412,8 +412,8 @@ describe('whose tokenizer counts', () => {
 
 describe('the announcement', () => {
   function build(window: number, source: string) {
-    const parsed = parse(source);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(source);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     // `parse` returns Ok with diagnostics, so the errors are what to inspect.
     expect(parsed.value.errors).toEqual([]);
 

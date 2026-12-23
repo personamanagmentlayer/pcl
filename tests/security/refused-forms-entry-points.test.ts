@@ -18,14 +18,14 @@
 import type * as AST from '../../src/ast';
 import { collectGenerationContext, generatePrompt } from '../../src/codegen';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { ErrorCode } from '../../src/types';
+import { parseAnalysed } from '../helpers/analysed';
 
 /** The AST as parsed: decorators and type parameters kept for the analyzer. */
 function parsed(source: string): AST.Program {
-  const result = parse(source);
-  if (!result.ok) throw new Error('parse() is expected to return Ok');
+  const result = parseAnalysed(source);
+  if (!result.ok) throw new Error('parseAnalysed() is expected to return Ok');
   return result.value.program;
 }
 
@@ -146,8 +146,8 @@ describe('G3 — the prompt generators refuse what they read', () => {
 
 describe('item (b) — a modifier with nothing to carry it is refused (E_SEMANTIC_132)', () => {
   const errorsOf = (source: string) => {
-    const result = parse(source);
-    if (!result.ok) throw new Error('parse() is expected to return Ok');
+    const result = parseAnalysed(source);
+    if (!result.ok) throw new Error('parseAnalysed() is expected to return Ok');
     return result.value.errors;
   };
 

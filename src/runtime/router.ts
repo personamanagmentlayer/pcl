@@ -69,6 +69,9 @@ export function routerRuleMatches(
   metadata: MessageMetadata
 ): boolean {
   for (const predicate of rule.predicates) {
+    // A value kept by its nature (ADR-076 C4) is no text to compare: it
+    // never matches, so it cannot widen a rule. `load` refuses it first.
+    if ((predicate.unroutable?.length ?? 0) > 0) return false;
     const wanted = predicate.values.map((value) => value.value);
 
     switch (predicate.field.name) {
@@ -190,10 +193,11 @@ export function validateRequestMetadata(
   }
 
   const record = value as Record<string, unknown>;
+  // A key is caller data too: it is counted, never copied (ADR-076 C5).
   for (const key of Object.keys(record)) {
     if (!REQUEST_KEYS.has(key)) {
       throw new WorkflowConfigurationError(
-        `${where}: "${key}" is not a request field; a request carries topic, tags or priority — the fields a router reads (E_SEMANTIC_051)`
+        `${where}: request metadata carries a key that is not a request field; a request carries topic, tags or priority — the fields a router reads (E_SEMANTIC_051)`
       );
     }
   }

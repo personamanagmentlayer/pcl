@@ -11,8 +11,10 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   AGENT_OPERATOR_ENV,
+  EXECUTOR_ENV,
   OPERATOR_ENV,
   readOperatorConfiguration,
+  sharedExecutorAccount,
 } from '../../../src/http/utils/operator';
 import {
   createAccountService,
@@ -143,6 +145,109 @@ describe('the operator account in the preflight', () => {
       env
     );
     expect(block).not.toContain('nolowercase-ONLY');
+  });
+});
+
+describe('the executor (ADR-049 B2): its own three variables', () => {
+  const executorFull = {
+    [EXECUTOR_ENV.username]: 'exec',
+    [EXECUTOR_ENV.email]: 'exec@example.com',
+    [EXECUTOR_ENV.password]: SECRET_PASSWORD,
+  };
+
+  it('reads its own three variables, and not the operator ones', () => {
+    expect(readOperatorConfiguration(full, EXECUTOR_ENV)).toEqual({
+      kind: 'absent',
+    });
+    expect(readOperatorConfiguration(executorFull, EXECUTOR_ENV).kind).toBe(
+      'configured'
+    );
+    expect(readOperatorConfiguration(executorFull).kind).toBe('absent');
+  });
+
+  it('refuses a half-written executor account in the preflight, naming the missing variables', () => {
+    const problems = collectStartupProblems(
+      { origin: '*' },
+      { NODE_ENV: 'development', [EXECUTOR_ENV.username]: 'exec' }
+    );
+
+    expect(problems.map((p) => p.setting)).toEqual(['the executor account']);
+    expect(problems[0].always).toBe(true);
+    expect(problems[0].problem).toContain(EXECUTOR_ENV.password);
+  });
+});
+
+describe('sharedExecutorAccount (ADR-049 B2): a credential must not spend and also read or create', () => {
+  it('is empty when the executor is not configured at all', () => {
+    expect(sharedExecutorAccount({})).toEqual([]);
+  });
+
+  it('is empty when the executor shares neither username nor email with anyone', () => {
+    const env = {
+      [EXECUTOR_ENV.username]: 'exec',
+      [EXECUTOR_ENV.email]: 'exec@example.com',
+      [EXECUTOR_ENV.password]: SECRET_PASSWORD,
+      ...full,
+    };
+
+    expect(sharedExecutorAccount(env)).toEqual([]);
+  });
+
+  it('flags a username shared with the operator', () => {
+    const env = {
+      [EXECUTOR_ENV.username]: 'ops',
+      [EXECUTOR_ENV.email]: 'exec@example.com',
+      [EXECUTOR_ENV.password]: SECRET_PASSWORD,
+      ...full,
+    };
+
+    expect(sharedExecutorAccount(env)).toEqual([
+      `${OPERATOR_ENV.username} and ${EXECUTOR_ENV.username}`,
+    ]);
+  });
+
+  it('flags an email shared with the agent operator, case-insensitively', () => {
+    const agentFull = {
+      [AGENT_OPERATOR_ENV.username]: 'agentops',
+      [AGENT_OPERATOR_ENV.email]: 'Shared@Example.com',
+      [AGENT_OPERATOR_ENV.password]: SECRET_PASSWORD,
+    };
+    const env = {
+      [EXECUTOR_ENV.username]: 'exec',
+      [EXECUTOR_ENV.email]: 'shared@example.com',
+      [EXECUTOR_ENV.password]: SECRET_PASSWORD,
+      ...agentFull,
+    };
+
+    expect(sharedExecutorAccount(env)).toEqual([
+      `${AGENT_OPERATOR_ENV.email} and ${EXECUTOR_ENV.email}`,
+    ]);
+  });
+
+  it('flags both the username and the email, against both the operator and the agent operator', () => {
+    // full's username/email ('ops' / 'ops@example.com') is reused for the
+    // agent operator too: sharedExecutorAccount checks each role against the
+    // executor independently, so this exercises both username and email
+    // matching against both OPERATOR_ENV and AGENT_OPERATOR_ENV in one read.
+    const agentFull = {
+      [AGENT_OPERATOR_ENV.username]: full[OPERATOR_ENV.username],
+      [AGENT_OPERATOR_ENV.email]: full[OPERATOR_ENV.email],
+      [AGENT_OPERATOR_ENV.password]: SECRET_PASSWORD,
+    };
+    const env = {
+      [EXECUTOR_ENV.username]: full[OPERATOR_ENV.username],
+      [EXECUTOR_ENV.email]: full[OPERATOR_ENV.email],
+      [EXECUTOR_ENV.password]: SECRET_PASSWORD,
+      ...full,
+      ...agentFull,
+    };
+
+    expect(sharedExecutorAccount(env)).toEqual([
+      `${OPERATOR_ENV.username} and ${EXECUTOR_ENV.username}`,
+      `${OPERATOR_ENV.email} and ${EXECUTOR_ENV.email}`,
+      `${AGENT_OPERATOR_ENV.username} and ${EXECUTOR_ENV.username}`,
+      `${AGENT_OPERATOR_ENV.email} and ${EXECUTOR_ENV.email}`,
+    ]);
   });
 });
 

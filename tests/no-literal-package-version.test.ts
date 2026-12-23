@@ -31,7 +31,6 @@ const ALLOWED: Readonly<Record<string, string>> = {
     'JSON target document format (paired with $schema …/v1.json)',
   'src/codegen/index.ts \'version: "1.0.0':
     'YAML target document format (paired with $schema …/v1.yaml)',
-  "src/cli/commands/install.ts version: '1.0.0'": 'pcl.lock file format',
   "src/runtime/snapshot.ts VERSION = '1.0.0'": 'runtime snapshot format',
 
   // Defaults for the user's own artifact: the first version of something the

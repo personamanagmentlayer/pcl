@@ -33,6 +33,7 @@ import {
   projectAnalysisOptions,
   type AnalysisImplementations,
 } from '../capabilities/analysis-resolver';
+import { derivedProgram } from '../compose/analysed';
 import { programAsLoaded } from '../compose/loaded-program';
 import {
   analyze,
@@ -45,7 +46,16 @@ import {
 } from '../semantic';
 import { ErrorCode, PROJECT_FILE_LIMITS, type PCLError } from '../types';
 import { parseSource } from './index';
-import { expandSkillSources, skillSourcesFor } from './skill-source';
+import {
+  composeSkillItems,
+  expandSkillSources,
+} from '../compose/skill-sources';
+import {
+  skillContextFor,
+  skillSourcesFor,
+  type SkillSourceContext,
+} from './skill-source';
+import { LOCK_FILE } from '../build/lock-file';
 import { confinedPath, projectRootOf, readBounded } from './project-file';
 import { textSourcesFor } from './text-source';
 import { expandTextSources } from '../compose/text-sources';
@@ -93,8 +103,9 @@ export interface LoadedProgram {
   /**
    * The program the runtime loads and the targets emit (D7): every file's
    * declarations, dependencies first, imports removed, `fn` and `export`
-   * normalised, named values folded (`programAsLoaded`), and each
-   * `skill X from "…"` given the body of the SKILL.md it read (ADR-053 D5).
+   * normalised, named values folded (`programAsLoaded`), each
+   * `skill X from "…"` given the body of the SKILL.md it read (ADR-053 D5),
+   * and each `skills { }` path it could read composed as a skill (A2).
    * Only meaningful when `ok`.
    */
   readonly program: AST.Program;
@@ -105,6 +116,12 @@ export interface LoadedProgram {
    * references rather than the text they read (ADR-053 D5).
    */
   readonly declared: AST.Program;
+  /**
+   * The lock whose `skills` section the load read (ADR-081 D11): the
+   * entry's `pcl-lock.json` when its `pcl.json` configures remote skills,
+   * null otherwise — what hot reload watches with the cache files read.
+   */
+  readonly skillLock: string | null;
 }
 
 export interface LoadOptions {
@@ -119,6 +136,11 @@ export interface LoadOptions {
 
 interface Unit extends LoadedFile {
   readonly errors: PCLError[];
+  /**
+   * `program` with each `skills { }` path it could read composed as a skill
+   * (ADR-053 A2), as the analysis saw it: what the runtime receives.
+   */
+  readonly composedProgram: AST.Program | null;
   /**
    * What an importer sees of it, built on the first import that asks: an
    * entry nobody imports never pays for its export table.
@@ -137,7 +159,6 @@ export function loadProgramFile(
   source: string,
   options: LoadOptions = {}
 ): LoadedProgram {
-  const loader = new ProgramLoader(options);
   const entryPath = resolve(file);
   let real = entryPath;
   try {
@@ -146,48 +167,113 @@ export function loadProgramFile(
     // Not on disk — an unsaved editor buffer. It can still import: its
     // directory is where the editor says it is.
   }
+  // ADR-081 R3: `skillSources`, the lock and the cache are read once, from
+  // the entry's manifest, and hold for the whole closure — an imported file
+  // under another pcl.json cannot widen the organisations it may name.
+  const skillContext = skillContextFor(real);
+  const loader = new ProgramLoader(options, skillContext);
   const entry = loader.load(real, options.display ?? file, source);
   const files = loader.ordered();
   loader.refuseCollisions(files);
 
   // Two merges of the same closure: as written, for the documents (a
-  // `skill X from "…"` stays a reference, ADR-053 D5), and with each
-  // reference replaced by the SKILL.md it read, for the runtime and the
-  // targets that compose.
+  // `skill X from "…"` stays a reference and a `skills { }` path stays an
+  // item, ADR-053 D5, A2), and with each reference replaced by the SKILL.md
+  // it read, for the runtime and the targets that compose.
   const statements: AST.Statement[] = [];
-  const composed: AST.Statement[] = [];
   for (const unit of files) {
     if (!unit.program) continue;
-    const expanded = expandSkillSources(unit.program, unit.skillSources);
     for (const statement of unit.program.statements) {
       if (statement.kind !== 'ImportDeclaration') statements.push(statement);
     }
-    for (const statement of expanded.statements) {
-      if (statement.kind !== 'ImportDeclaration') composed.push(statement);
-    }
   }
+  const composed = composedStatements(files);
   const span = entry.program?.span ?? {
     start: { line: 1, column: 1, offset: 0 },
     end: { line: 1, column: 1, offset: 0 },
   };
-  const merged: AST.Program = {
-    kind: 'Program',
-    statements,
-    comments: [],
-    span,
-  };
-
+  // The merge carries the mark of every file it merges (ADR-076 C1,
+  // closure): a file read past an error, or one that could not be read at
+  // all, leaves the closure short of what its sources wrote.
+  const readPastAnError = files.some(
+    (unit) => unit.program === null || unit.program.recovered === true
+  );
+  const mark = readPastAnError ? { recovered: true as const } : {};
   const ok = files.every((unit) => unit.errors.length === 0);
+  // Marked as accepted (ADR-080 D4) only when every file of the closure was
+  // analysed without error, each one's program carrying its own mark: the
+  // merge adds no declaration, it gathers the ones the analyses accepted.
+  const merge = (
+    sources: readonly (AST.Program | null)[],
+    merged: readonly AST.Statement[]
+  ): AST.Program => {
+    const read = sources.filter(
+      (program): program is AST.Program => program !== null
+    );
+    const fields = { comments: [], span, ...mark };
+    return read.length === 0
+      ? { kind: 'Program', statements: merged, ...fields }
+      : derivedProgram(read, merged, {
+          fields,
+          covered: ok && read.length === sources.length,
+        });
+  };
+  const merged = merge(
+    files.map((unit) => unit.program),
+    statements
+  );
+
   return {
     entry,
     files,
     ok,
     program: loadedForm(
-      { kind: 'Program', statements: composed, comments: [], span },
+      merge(
+        files.map((unit) => unit.composedProgram ?? unit.program),
+        composed
+      ),
       ok
     ),
     declared: merged,
+    skillLock:
+      skillContext.registry !== null && skillContext.root !== null
+        ? join(skillContext.root, LOCK_FILE)
+        : null,
   };
+}
+
+/**
+ * The closure as it composes: each file's program with its `skills { }`
+ * paths composed and every `skill X from "…"` given its SKILL.md's body,
+ * imports removed. A path composed in two files is one skill, named by the
+ * file it read (ADR-053 A2): it is declared once.
+ */
+function composedStatements(files: readonly Unit[]): AST.Statement[] {
+  const composed: AST.Statement[] = [];
+  const declared = new Set<string>();
+  for (const unit of files) {
+    const program = unit.composedProgram ?? unit.program;
+    if (!program) continue;
+    for (const statement of expandSkillSources(program, unit.skillSources)
+      .statements) {
+      if (statement.kind === 'ImportDeclaration') continue;
+      const key = composedSkillKey(statement);
+      if (key !== null) {
+        if (declared.has(key)) continue;
+        declared.add(key);
+      }
+      composed.push(statement);
+    }
+  }
+  return composed;
+}
+
+/** A skill read from a file, by name and file; null for anything else. */
+function composedSkillKey(statement: AST.Statement): string | null {
+  if (statement.kind !== 'SkillDeclaration') return null;
+  const source = (statement as AST.SkillDeclaration).source;
+  if (source === null || source.file === null) return null;
+  return `${(statement as AST.SkillDeclaration).id.name}\u0000${source.file}`;
 }
 
 /**
@@ -215,7 +301,10 @@ class ProgramLoader {
   private readonly stack: { real: string; display: string }[] = [];
   private readonly implementations = new Map<string, AnalysisImplementations>();
 
-  constructor(private readonly options: LoadOptions) {}
+  constructor(
+    private readonly options: LoadOptions,
+    private readonly skillContext: SkillSourceContext
+  ) {}
 
   ordered(): readonly Unit[] {
     return this.order;
@@ -240,6 +329,7 @@ class ProgramLoader {
         skillSources: new Map(),
         skillFiles: [],
         textFiles: [],
+        composedProgram: null,
         imported: () => null,
       });
     }
@@ -260,6 +350,7 @@ class ProgramLoader {
         skillSources: new Map(),
         skillFiles: [],
         textFiles: [],
+        composedProgram: null,
         imported: () => null,
       });
     }
@@ -279,6 +370,7 @@ class ProgramLoader {
         skillSources: new Map(),
         skillFiles: [],
         textFiles: [],
+        composedProgram: null,
         imported: () => null,
       });
     }
@@ -286,7 +378,10 @@ class ProgramLoader {
     const imports: string[] = [];
     // `skill X from "…"` is read here, by the host, never by the analyzer
     // (ADR-053 D3): an open editor buffer wins over the disk, as for imports.
-    const skills = skillSourcesFor(real, { read: this.options.read });
+    const skills = skillSourcesFor(real, {
+      read: this.options.read,
+      context: this.skillContext,
+    });
     // `const X from "…"` likewise (ADR-066 D3): one resolver for the analysis
     // and for the program the runtime receives, so both see the same text.
     const texts = textSourcesFor(real, { read: this.options.read });
@@ -325,6 +420,12 @@ class ProgramLoader {
       // Each `const … from` with the text the analysis read (the resolver
       // answers from its cache): what the runtime and the targets receive.
       program: expandTextSources(program, texts.resolver).program,
+      // The same resolvers, the same answers: the program the analysis
+      // checked, with each `skills { }` path it could read composed.
+      composedProgram: expandTextSources(
+        composeSkillItems(program, skills.resolver).program,
+        texts.resolver
+      ).program,
       errors,
       warnings,
       imports,

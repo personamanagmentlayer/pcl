@@ -19,6 +19,7 @@
  * @module @pcl/runtime/persona-config
  */
 
+import { createHash } from 'node:crypto';
 import type * as AST from '../ast';
 import { skillItemName, unfoldedNamedValue } from '../ast';
 import {
@@ -56,10 +57,14 @@ import type {
 } from '../compose/persona-inheritance';
 import { fragmentToolRefusal } from '../semantic/aral-persona';
 import { readRetrieval } from '../compose/retrieval';
+import { readPersonaMeta } from '../compose/persona-meta';
+import { readFrontmatterExpression } from '../compose/skill-frontmatter';
 import { WorkflowConfigurationError } from './workflow/errors';
 import type {
   FoldedProperty,
   FragmentInstruction,
+  OnDemandSkill,
+  OnDemandSkillConfig,
   PersonaConfig,
   PersonaConstraint,
   PersonaContractBinding,
@@ -94,12 +99,14 @@ export const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   composedFrom: [],
   inheritedFrom: [],
   fragmentInstructions: [],
+  onDemandSkills: [],
   onViolation: { kind: 'fail' },
   onStream: 'auto',
   access: null,
   lock: null,
   approvals: null,
   retrieval: null,
+  meta: null,
 };
 
 /** A configuration with every unsaid setting at its default. */
@@ -162,6 +169,59 @@ export function assertSkillSourceResolved(
   }
 }
 
+/**
+ * Refuses a `skills: [ … ]` reference nothing desugared (ADR-081 D3): the
+ * loader and `compile(source, { skillSources })` replace each one by the
+ * skill it resolves to; one still here was never resolved, and composing it
+ * as nothing — or as a label — would be a skill the file says it adds and
+ * the persona never receives. Every consumer that composes a persona (the
+ * runtime, the prompt, TypeScript and Markdown targets) fails closed here.
+ */
+export function assertNoSkillReference(
+  persona: string,
+  block: AST.SkillBlock
+): void {
+  const reference = block.items.find(
+    (item): item is AST.SkillReference => item.kind === 'SkillReference'
+  );
+  if (reference === undefined) return;
+  throw new WorkflowConfigurationError(
+    `Persona "${persona}" still lists the skill reference ${reference.quoted ? JSON.stringify(reference.specifier) : reference.specifier} in skills: [ … ], which nothing resolved. ` +
+      'Load the program loadProgramFile() returns, or compile(source, { skillSources }): either resolves each reference to the skill it names (ADR-081 D3).'
+  );
+}
+
+/**
+ * A skill's `frontmatter: { … }` is carried, never composed — but a program
+ * nobody analysed is held to the analyzer's rules here: a key outside the
+ * vocabulary is refused, and so are hooks, which composing would drop
+ * (ADR-053 D4: a guard its author relies on must not vanish in silence).
+ */
+function assertComposableFrontmatter(
+  property: AST.PropertyDeclaration,
+  name: string
+): void {
+  const reading =
+    property.initializer === null
+      ? null
+      : readFrontmatterExpression(property.initializer);
+  if (reading === null || !reading.ok) {
+    throw new WorkflowConfigurationError(
+      `Skill "${name}" has a frontmatter PCL cannot read: ${
+        reading === null
+          ? 'it has no value'
+          : reading.problems.map((problem) => problem.message).join('; ')
+      }`
+    );
+  }
+  if (reading.value.hooks !== undefined) {
+    throw new WorkflowConfigurationError(
+      `Skill "${name}" declares hooks in its frontmatter, which PCL never runs: composing it would drop them. ` +
+        'Remove the hooks from the skill a persona requires, or keep them only in a skill nothing composes (E_SEMANTIC_167).'
+    );
+  }
+}
+
 /** Reads a skill declaration as the fragment `requires(...)` will compose. */
 export function fragmentFromDeclaration(
   decl: AST.SkillDeclaration,
@@ -202,17 +262,81 @@ export function fragmentFromDeclaration(
           }))
         );
         break;
+      case 'PropertyDeclaration':
+        if (member.name.name === 'frontmatter') {
+          assertComposableFrontmatter(member, name);
+        }
+        break;
     }
   }
 
+  const onDemand =
+    decl.onDemand === true ? onDemandOf(decl, name, instructions) : null;
   return {
     name,
-    instructions,
+    ...(decl.source !== null &&
+    decl.source !== undefined &&
+    decl.source.file !== null
+      ? {
+          source: {
+            specifier: decl.source.specifier.value,
+            file: decl.source.file,
+            digest: decl.source.skillDigest ?? null,
+            ...(decl.source.skillProvenance !== undefined
+              ? { skillProvenance: decl.source.skillProvenance }
+              : {}),
+          },
+        }
+      : {}),
+    // An on-demand skill's text is served by `load_skill`, never composed.
+    instructions: onDemand === null ? instructions : null,
     items,
     constraints,
     preconditions,
     verify,
     tools,
+    onDemand,
+  };
+}
+
+/**
+ * Tiers 2 and 3 of an `on_demand` skill (ADR-053 A3), held here so the
+ * fragment — which the signature manifest digests — binds them (A3-R1 D2).
+ * Fails closed: an on-demand skill states its description (tier 1), has a
+ * text to serve, and a `from` skill was read with its files by the loader.
+ */
+function onDemandOf(
+  decl: AST.SkillDeclaration,
+  name: string,
+  instructions: string | null
+): OnDemandSkill {
+  const described = decl.body.members.find(
+    (member): member is AST.PropertyDeclaration =>
+      member.kind === 'PropertyDeclaration' &&
+      member.name.name === 'description'
+  )?.initializer;
+  if (described?.kind !== 'StringLiteral' || described.value.trim() === '') {
+    throw new WorkflowConfigurationError(
+      `Skill "${name}" is on_demand and states no description: the prompt names an on-demand skill by its description, and the model loads it from that alone (ADR-053 A3 D2)`
+    );
+  }
+  if (instructions === null || instructions.trim() === '') {
+    throw new WorkflowConfigurationError(
+      `Skill "${name}" is on_demand and has no instructions to serve`
+    );
+  }
+  if (decl.source !== null && decl.source.bundled === undefined) {
+    throw new WorkflowConfigurationError(
+      `Skill "${name}" is on_demand and its directory was not read: load the program loadProgramFile() returns, which reads it inside the project (ADR-053 A3 D5)`
+    );
+  }
+  return {
+    description: (described as AST.StringLiteral).value,
+    instructions,
+    instructionsSha256: createHash('sha256')
+      .update(instructions, 'utf8')
+      .digest('hex'),
+    files: decl.source?.bundled ?? [],
   };
 }
 
@@ -293,6 +417,11 @@ export function declaredPersonaConfig(
   // Narrowed across the ancestry by the one resolution the analyzer and the
   // targets also call (ADR-015 D8).
   config.access = effective.access;
+  // Provenance (ADR-085): the declaration's own block, never an ancestor's,
+  // frozen by its reader. Absent when none is declared, so a persona without
+  // one generates the configuration it always did.
+  const meta = readPersonaMeta(decl.body.members).meta;
+  if (meta !== null) config.meta = meta;
 
   // The **effective** members: an inherited property, skill, tag or constraint
   // is applied here exactly as an own one is (ADR-010 D3), and a contract
@@ -308,8 +437,10 @@ export function declaredPersonaConfig(
       case 'SkillBlock': {
         // Union, not assignment: a parent's block and the child's both
         // contribute (ADR-010 D3), and a persona may declare several.
+        assertNoSkillReference(decl.id.name, member as AST.SkillBlock);
         const skills = config.skills ?? [];
         for (const item of (member as AST.SkillBlock).items) {
+          if (item.kind === 'SkillReference') continue;
           const name = skillItemName(item);
           if (!skills.includes(name)) skills.push(name);
         }
@@ -632,7 +763,11 @@ export function composeFragments(
   }
 
   const composedFrom: string[] = [];
+  const composedSources: NonNullable<
+    PersonaConfig['composedSources']
+  >[number][] = [];
   const fragmentInstructions: FragmentInstruction[] = [];
+  const onDemandSkills: OnDemandSkillConfig[] = [];
   const skills: string[] = [...(config.skills ?? [])];
   const constraints: PersonaConstraint[] = [...(config.constraints ?? [])];
   const comparisons: ComparisonConstraint[] = [...(config.comparisons ?? [])];
@@ -666,6 +801,14 @@ export function composeFragments(
     // duplicating its constraints would double every prompt line.
     if (composedFrom.includes(fragment.name)) continue;
     composedFrom.push(fragment.name);
+    if (fragment.source !== undefined) {
+      composedSources.push({ fragment: fragment.name, ...fragment.source });
+    }
+    // Tier 1 in the prompt, tiers 2 and 3 through the governed tools
+    // (ADR-053 A3): an on-demand fragment's text is never composed here.
+    if (fragment.onDemand !== null) {
+      onDemandSkills.push({ name: fragment.name, ...fragment.onDemand });
+    }
 
     if (fragment.instructions !== null) {
       fragmentInstructions.push({
@@ -719,7 +862,9 @@ export function composeFragments(
       comparisons,
       verify: [...bindings.values()],
       composedFrom,
+      ...(composedSources.length > 0 ? { composedSources } : {}),
       fragmentInstructions,
+      onDemandSkills,
     },
     effective
   );

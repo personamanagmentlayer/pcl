@@ -11,9 +11,9 @@
 import { CommandExecutor, parseCommand } from '../../src/commands';
 import { createAuditLog } from '../../src/audit';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import { createRuntime, type Runtime } from '../../src/runtime';
 import { MemorySink } from '../audit/helpers';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = `persona Concierge {
   slot customer: Name(max: 48)
@@ -32,8 +32,8 @@ function host(): Runtime {
   runtime.setDefaultProvider(
     new ScriptedProvider({ script: { '*': [{ content: 'ok' }] } })
   );
-  const parsed = parse(SOURCE);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(SOURCE);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   runtime.load(parsed.value.program);
   return runtime;
 }

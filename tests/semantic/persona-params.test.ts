@@ -518,3 +518,64 @@ persona R { param warmth: Warmth = Warmth.Cold
     ).toEqual([]);
   });
 });
+
+describe('ADR-072 D8: the five forms are types everywhere but where a parameter chooses', () => {
+  it.each([
+    'Option<Region>',
+    'Map<String, Region>',
+    'Set<Region>',
+    'Tuple<Region, Region>',
+    'Result<Region, String>',
+  ])('refuses param x: %s at the type (E_SEMANTIC_149)', (type) => {
+    expect(
+      diagnostics(`persona R { param x: ${type}
+ intent: \`\${x}\` }`)
+    ).toEqual([
+      expect.objectContaining({ code: 'E_SEMANTIC_149', line: 1, column: 22 }),
+    ]);
+  });
+
+  it.each([
+    ['Option<Region>', 52],
+    ['Set<Region>', 49],
+  ])(
+    'refuses a bound argument typed %s: a parameter binds one member, never null nor a set',
+    (type, column) => {
+      expect(
+        diagnostics(`persona R { param region: Region = Region.Eu
+ intent: "x"
+ fn search(query: String, region: ${type} = region) -> { hits: Array<String> } }`)
+      ).toEqual([
+        expect.objectContaining({ code: 'E_SEMANTIC_153', line: 3, column }),
+      ]);
+    }
+  );
+
+  it.each(['Option<Language>', 'Set<Language>'])(
+    'refuses input.language: %s passed to a Language parameter',
+    (type) => {
+      expect(
+        diagnostics(`persona Reviewer {
+ param language: Language = Language.TypeScript
+ intent: \`Review \${language} code\` }
+workflow Review {
+ input: { language: ${type} }
+ steps: Reviewer(language: input.language) }`)
+      ).toEqual([
+        expect.objectContaining({
+          code: 'E_SEMANTIC_153',
+          line: 6,
+          column: 28,
+        }),
+      ]);
+    }
+  );
+
+  it('accepts the five in the other fields of a fn that binds a parameter', () => {
+    expect(
+      codes(`persona R { param region: Region = Region.Eu
+ intent: "x"
+ fn search(query: Map<String, Int>, tags: Option<Set<String>>, region: Region = region) -> { hits: Map<Region, Tuple<String, Int>> } }`)
+    ).toEqual([]);
+  });
+});

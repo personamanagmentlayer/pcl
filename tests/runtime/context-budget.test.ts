@@ -18,7 +18,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   type Message,
@@ -31,6 +30,7 @@ import type {
   GenerationRequest,
   GenerationResponse,
 } from '../../src/runtime/providers';
+import { parseAnalysed } from '../helpers/analysed';
 
 function message(content: string, from: string | null = null): Message {
   return {
@@ -174,8 +174,8 @@ describe('through a persona', () => {
     window: number,
     source = 'persona A { intent: "x" max_tokens: 20 }'
   ) {
-    const parsed = parse(source);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(source);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     const provider = sized(window);
     const runtime = createRuntime({});
     runtime.setDefaultProvider(provider);

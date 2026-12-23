@@ -19,7 +19,6 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import {
   ARAL_PERSONA_SECTIONS,
@@ -30,10 +29,11 @@ import {
 import * as AST from '../../src/ast';
 import { createRuntime, type RuntimeEvent } from '../../src/runtime';
 import { PersonaContractError } from '../../src/runtime/workflow/errors';
+import { parseAnalysed } from '../helpers/analysed';
 
 function build(source: string, script: Script = {}) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
   // No VerifierRegistry: a manifest contract carries its own verifier, because
@@ -312,8 +312,8 @@ describe('the manifest of applied keys matches what is enforced', () => {
   }
   audit: { auditability: { audit_level: "full", record_tool_calls: true } }`);
 
-    const parsed = parse(source);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(source);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     const decl = parsed.value.program.statements[0] as AST.PersonaDeclaration;
 
     const enforcement = extractAralEnforcement(decl);
@@ -333,8 +333,8 @@ describe('the manifest of applied keys matches what is enforced', () => {
 
   it('does not call the section carried, and emits no ARAL manifest warning at all', () => {
     const source = persona(`  tools: { allowlist: [{ id: "web.search" }] }`);
-    const parsed = parse(source);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(source);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     const analysis = analyze(parsed.value.program);
     if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
 
@@ -351,8 +351,8 @@ describe('the manifest of applied keys matches what is enforced', () => {
     tool_policy: { enabled: true, default_mode: "allow-listed" }
     allowlist: [{ id: "web.search" }]
   }`);
-    const parsed = parse(source);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(source);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     const analysis = analyze(parsed.value.program);
     if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
 
@@ -367,8 +367,8 @@ describe('the manifest of applied keys matches what is enforced', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 function diagnose(body: string) {
-  const parsed = parse(persona(body));
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(persona(body));
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   const analysis = analyze(parsed.value.program);
   if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
@@ -474,8 +474,8 @@ describe('an applied key declared in an unreadable shape is refused', () => {
 
 describe('the reader stays narrow', () => {
   function enforcementOf(body: string) {
-    const parsed = parse(persona(body));
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(persona(body));
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     return extractAralEnforcement(
       parsed.value.program.statements[0] as AST.PersonaDeclaration
     );

@@ -17,6 +17,8 @@ import { Err as err, Ok as ok } from '../types';
 import type {
   Artifact,
   ArtifactType,
+  Query,
+  QueryFilter,
   SearchCriteria,
   SearchResult,
 } from './interfaces';
@@ -38,7 +40,10 @@ import { calculateCompatibilityScore } from './skill-metadata';
  */
 export interface SkillRegistry {
   /**
-   * Search for skills with advanced filters
+   * Published skills matching `query`, most relevant first. With no words,
+   * the published skills by name, without a relevance (there is nothing to
+   * rank against). Category, complexity, tools and token range are applied
+   * before `limit` and `offset`, so a page is never short for their sake.
    */
   searchSkills(
     query: string,
@@ -78,6 +83,24 @@ export interface SkillRegistry {
 export interface SkillStore {
   read(id: string): Promise<Result<Artifact | null>>;
   search(criteria: SearchCriteria): Promise<Result<SearchResult[]>>;
+  find(query: Query): Promise<Result<Artifact[]>>;
+}
+
+/** A skill the store answered, before the metadata filters. */
+interface Candidate {
+  artifact?: Artifact;
+  /** Absent when listed without words. */
+  relevance?: number;
+}
+
+/** Whether a filter is applied to the skills' metadata, after the store answered. */
+function filtersMetadata(filters: SkillSearchFilters): boolean {
+  return (
+    filters.category !== undefined ||
+    filters.complexity !== undefined ||
+    (filters.tools !== undefined && filters.tools.length > 0) ||
+    filters.tokenRange !== undefined
+  );
 }
 
 /**
@@ -115,38 +138,48 @@ export class SkillRegistryImpl implements SkillRegistry {
     options: { limit?: number; offset?: number } = {}
   ): Promise<Result<SkillSearchResult[], Error>> {
     try {
-      // Build search criteria
-      const criteria: SearchCriteria = {
-        query,
-        filter: {
-          type: 'skill' as ArtifactType,
-          tags: filters.tags,
-          published: true,
-        },
-        pagination: {
-          limit: options.limit || 20,
-          offset: options.offset || 0,
-        },
+      const limit = options.limit || 20;
+      const offset = options.offset || 0;
+      const filter: QueryFilter = {
+        type: 'skill' as ArtifactType,
+        published: true,
+        deleted: false,
+        ...(filters.tags ? { tags: filters.tags } : {}),
       };
+      // A metadata filter applied to one page would leave it short, or empty
+      // while matches exist further on: those take every match (bounded by
+      // the registry, like a list) and paginate after filtering.
+      const whole = filtersMetadata(filters);
+      const page = { limit, offset };
 
-      // Execute search
-      const searchResult = await this.backend.search(criteria);
-
-      if (!searchResult.ok) {
+      let hits: Candidate[];
+      if (query.trim() === '') {
+        // No words, nothing to rank: the published skills by name, with no
+        // relevance rather than an invented one (ADR-074).
+        const listed = await this.backend.find({
+          filter,
+          sort: { field: 'name', order: 'asc' },
+          ...(whole ? {} : { pagination: page }),
+        });
+        if (!listed.ok) return err(new Error(listed.error.message));
+        hits = listed.value.map((artifact) => ({ artifact }));
+      } else {
+        const searched = await this.backend.search({
+          query,
+          filter,
+          ...(whole ? {} : { pagination: page }),
+        });
         // Wrapped, not forwarded: the store fails with a `PCLError`, this
-        // method is declared to fail with an `Error`, and the `as any` on the
-        // call above let the mismatch through — so a caller reading `.name` or
-        // `.stack` off this got `undefined`.
-        return err(new Error(searchResult.error.message));
+        // method is declared to fail with an `Error`.
+        if (!searched.ok) return err(new Error(searched.error.message));
+        hits = searched.value.map((hit) => ({
+          artifact: hit.artifact,
+          relevance: hit.score,
+        }));
       }
 
-      // Filter and enhance results
-      const filteredResults = await this.filterSkillResults(
-        searchResult.value,
-        filters
-      );
-
-      return ok(filteredResults);
+      const matched = await this.filterSkillResults(hits, filters);
+      return ok(whole ? matched.slice(offset, offset + limit) : matched);
     } catch (error) {
       return err(
         error instanceof Error ? error : new Error('Skill search failed')
@@ -255,7 +288,7 @@ export class SkillRegistryImpl implements SkillRegistry {
    * Filter skill search results
    */
   private async filterSkillResults(
-    results: SearchResult[],
+    results: readonly Candidate[],
     filters: SkillSearchFilters
   ): Promise<SkillSearchResult[]> {
     const filtered: SkillSearchResult[] = [];
@@ -312,7 +345,9 @@ export class SkillRegistryImpl implements SkillRegistry {
       filtered.push({
         skill: artifact,
         metadata,
-        relevance: result.score,
+        ...(result.relevance === undefined
+          ? {}
+          : { relevance: result.relevance }),
       });
     }
 

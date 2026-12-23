@@ -16,11 +16,11 @@ import {
   type Script,
 } from '../../src/eval/scripted-provider';
 import { createAuditLog } from '../../src/audit';
-import { parse } from '../../src/parser';
 import { MemorySink } from '../audit/helpers';
 import { createRuntime, type Runtime } from '../../src/runtime';
 import { executeEntry } from '../../src/runtime/entry-execution';
 import type { GenerationRequest } from '../../src/runtime/providers';
+import { parseAnalysed } from '../helpers/analysed';
 
 const PROGRAM = `
 persona Writer { intent: "Write" }
@@ -38,8 +38,8 @@ function runtimeWith(
   script: Script | null,
   source = PROGRAM
 ): { runtime: Runtime; provider: ScriptedProvider | null } {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   // Instantiating an agent needs a keyed audit log (ADR-044 D9).
   const runtime = createRuntime({

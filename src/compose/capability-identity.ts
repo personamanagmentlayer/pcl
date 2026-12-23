@@ -54,6 +54,16 @@ export interface CapabilityLookups {
    * handler.
    */
   readonly capabilityKey: (decl: AST.CapabilityDeclaration) => string | null;
+  /**
+   * The key of the skill `written` designates where `from` writes it — an
+   * ancestor's `requires(Careful)` names its own module's `Careful` (ADR-041
+   * D3) — or null when nothing there declares that skill. Two entries are one
+   * composition exactly when their keys are equal, never by their spelling.
+   */
+  readonly skillKey: (
+    written: string,
+    from: AST.PersonaDeclaration
+  ) => string | null;
 }
 
 /**

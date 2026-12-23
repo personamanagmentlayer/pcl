@@ -12,16 +12,16 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseCommand } from '../../src/commands';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { RegistryManager } from '../../src/registry/manager';
 import { MemoryBackend } from '../../src/registry/backends/memory';
 import { ArtifactType } from '../../src/registry/interfaces';
 import { diagnosticsOf } from '../helpers/diagnostics';
+import { BY_HOST, parseAnalysed } from '../helpers/analysed';
 
 const PROGRAM = `
-persona Auditor { intent: "review a diff" skills: ["review"] }
+persona Auditor { intent: "review a diff" skills { "review" } }
 persona Critic { intent: "argue the other side" }
 
 team Review {
@@ -35,7 +35,7 @@ workflow Pipeline { steps: Auditor -> Critic }
 const WORK = 'pcl-test-eco';
 
 async function build(source = PROGRAM, withRegistry = false) {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
@@ -325,10 +325,13 @@ workflow Broken { steps: Auditor }
     runtime.reset();
     runtime.load(
       (() => {
-        const parsed = parse('workflow Orphan { steps: Missing }');
+        const parsed = parseAnalysed('workflow Orphan { steps: Missing }');
         if (!parsed.ok) throw new Error('parse');
         return parsed.value.program;
-      })()
+      })(),
+      // A reference that resolves to nothing is what this test reports, and
+      // the analysis refuses it: loaded as the host's word (ADR-080 D3).
+      BY_HOST
     );
 
     const result = await run(runtime, '/persona module deps');
@@ -362,7 +365,7 @@ workflow Broken { steps: Auditor }
     const result = await run(runtime, '/persona module create security');
 
     expect(result.ok).toBe(true);
-    const parsed = parse(String(result.data?.text));
+    const parsed = parseAnalysed(String(result.data?.text));
     expect(diagnosticsOf(parsed)).toEqual([]);
   });
 });

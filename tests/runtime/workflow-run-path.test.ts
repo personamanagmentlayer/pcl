@@ -13,7 +13,6 @@
  * - `reset()` leaves no runnable workflow or router behind.
  */
 
-import { parse } from '../../src/parser';
 import type * as AST from '../../src/ast';
 import {
   createRuntime,
@@ -30,6 +29,8 @@ import {
 } from '../../src/eval/scripted-provider';
 import { runEvalCase } from '../../src/eval/harness';
 import { VerifierRegistry } from '../../src/runtime/gates';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
+import { parse } from '../../src/parser';
 
 const CAST = `persona A { intent: "a" }
 persona B { intent: "b" }
@@ -37,8 +38,8 @@ persona C { intent: "c" }
 `;
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -74,7 +75,7 @@ function build(
     ? new HangingOnB({ script })
     : new ScriptedProvider({ script });
   runtime.setDefaultProvider(provider);
-  runtime.load(program(source));
+  runtime.load(program(source), hostVouched());
   for (const persona of runtime.getAllPersonas()) {
     runtime.activate(persona.getState().name);
   }
@@ -462,13 +463,19 @@ workflow Outer { input: String\n steps: Inner :: B }`,
     expect(provider.requests.map((request) => request.persona)).toEqual(['A']);
   });
 
-  it('refuses at load an output type no value can be checked against', () => {
-    const runtime = createRuntime();
-    runtime.setDefaultProvider(new ScriptedProvider({ script: {} }));
-    expect(() =>
-      runtime.load(program(`${CAST}workflow W { output: A\n steps: A }`))
-    ).toThrow(/returns output A.*E_SEMANTIC_043/);
-  });
+  itByHost(
+    'refuses at load an output type no value can be checked against',
+    () => {
+      const runtime = createRuntime();
+      runtime.setDefaultProvider(new ScriptedProvider({ script: {} }));
+      expect(() =>
+        runtime.load(
+          program(`${CAST}workflow W { output: A\n steps: A }`),
+          hostVouched()
+        )
+      ).toThrow(/returns output A.*E_SEMANTIC_043/);
+    }
+  );
 
   it('checks a declaration handed in by its own types, not a namesake', async () => {
     const { runtime } = build(
@@ -556,33 +563,46 @@ workflow Top { input: String\n steps: (B::W) :: P }`,
     expect(run.ok).toBe(true);
   });
 
-  it('refuses a module workflow composing itself, naming it by key', async () => {
-    const parsed = parse(`persona P { intent: "p" }
+  itByHost(
+    'refuses a module workflow composing itself, naming it by key',
+    async () => {
+      const parsed = parseAnalysed(`persona P { intent: "p" }
 module A { export workflow W { steps: P -> ((A::W) :: P) } }`);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
-    const runtime = createRuntime();
-    runtime.setDefaultProvider(new ScriptedProvider({ script: {} }));
-    runtime.load(parsed.value.program);
-    runtime.activate('P');
-    const run = await runtime.runWorkflow('A::W', 'hi');
-    expect((run as unknown as { error: Error }).error.message).toBe(
-      'Workflow composition cycle: A::W :: A::W'
-    );
-  });
+      if (!parsed.ok)
+        throw new Error('parseAnalysed() is expected to return Ok');
+      const runtime = createRuntime();
+      runtime.setDefaultProvider(new ScriptedProvider({ script: {} }));
+      runtime.load(parsed.value.program, hostVouched());
+      runtime.activate('P');
+      const run = await runtime.runWorkflow('A::W', 'hi');
+      expect((run as unknown as { error: Error }).error.message).toBe(
+        'Workflow composition cycle: A::W :: A::W'
+      );
+    }
+  );
 });
 
 describe('a loop count outside the bound, past the analyzer', () => {
-  it('refuses `times 0` at run time as at compile time', async () => {
-    const { runtime, provider } = build(
-      `${CAST}workflow W { input: String\n steps: loop A times 1 }`,
-      { A: [{ content: 'a' }] }
+  itByHost('refuses `times 0` at run time as at compile time', async () => {
+    // analyze() always refuses `times 0` (E_SEMANTIC_012): the only way it
+    // reaches the runtime is a program that skipped analysis — by-host, per
+    // ADR-080 — run here **by name**, the one path `runWorkflow` does not
+    // hold to `isAnalysed` (I2 does, for an inline workflow's context; this
+    // is a loaded program's own declaration, run as loaded).
+    const parsed = parse(
+      `${CAST}workflow W { input: String\n steps: loop A times 0 }`
     );
-    const declaration = runtime.getWorkflow('W')!;
-    // An AST that skipped analyze(): the count rewritten to 0.
-    const zero = JSON.parse(
-      JSON.stringify(declaration).replace('"value":1,', '"value":0,')
-    ) as AST.WorkflowDeclaration;
-    const run = await runtime.runWorkflow(zero, 'hi');
+    if (!parsed.ok) throw new Error('parse');
+    const runtime = createRuntime();
+    const provider = new ScriptedProvider({
+      script: { A: [{ content: 'a' }] },
+    });
+    runtime.setDefaultProvider(provider);
+    runtime.load(parsed.value.program, hostVouched());
+    for (const persona of runtime.getAllPersonas()) {
+      runtime.activate(persona.getState().name);
+    }
+    const run = await runtime.runWorkflow('W', 'hi');
     expect((run as unknown as { error: Error }).error.message).toContain(
       'Invalid loop count 0'
     );
@@ -593,7 +613,9 @@ describe('a loop count outside the bound, past the analyzer', () => {
 describe('reset()', () => {
   it('leaves no workflow or router runnable', async () => {
     const { runtime } = build(
-      `${CAST}router R { rules: [ { topic: "x", route: A } ]\n fallback: A }
+      // Two targets: a router naming one decides nothing (E_SEMANTIC_055),
+      // and the program loaded is one the analysis accepted (ADR-080).
+      `${CAST}router R { rules: [ { topic: "x", route: A } ]\n fallback: B }
 workflow W { input: String\n steps: A }`,
       { A: [{ content: 'a' }] }
     );

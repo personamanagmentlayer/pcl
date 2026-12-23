@@ -403,8 +403,20 @@ const stop = traceWorkflows(runtime); // uses the global OpenTelemetry tracer
 
 - One span per run (`invoke_workflow <name>`), one child span per step
   (`invoke_agent <persona>`, `pcl.team <name>`, `pcl.gate <names>`).
-- Model usage on step spans: `gen_ai.usage.input_tokens`, `output_tokens`,
-  `cache_read.input_tokens`, `cache_creation.input_tokens`, `gen_ai.response.model`.
+- Every other persona answer is an `invoke_agent <persona>` span of its own:
+  each member of a team step (child of the step's span), a routed or forked
+  call, and a persona or team the host calls outside any workflow (a team so
+  called gets a `pcl.team <name>` span). Its start is its end minus the
+  answer's measured duration.
+- Model usage: a step's span totals every call made under it
+  (`gen_ai.usage.input_tokens`, `output_tokens`, `cache_read.input_tokens`,
+  `cache_creation.input_tokens`); `gen_ai.provider.name` and
+  `gen_ai.response.model` are on the span of the call that used them.
+- There is no separate span for the provider request alone: the event stream
+  carries the duration of a persona's answer, not of the HTTP call inside it.
+- `pcl run` and `pcl serve http` subscribe the runtime themselves; spans
+  reach an exporter only once a tracer provider is registered
+  (`initTelemetry`).
 - Gate results, retries, escalations, fallbacks and iteration limits are span
   events. Failed runs carry `error.type` (the error code) and no message.
 - **No prompt, response, input or output is captured by default.** With

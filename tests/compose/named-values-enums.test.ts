@@ -1,16 +1,18 @@
 /**
  * ═══════════════════════════════════════════════════════════════════════════════
- * PCL — `Enum.Member` reaches every consumer as the literal it names
+ * PCL — `Enum.Member`: its value as text, its name on the wire
  * ═══════════════════════════════════════════════════════════════════════════════
  *
- * The analyzer types `Channel.Sms` as `"text"` (tests/semantic/
- * enum-declaration.test.ts). Everything after it — the five targets, the
- * runtime and its condition evaluator, which sees no declaration — reads the
- * program the named-value fold rewrote (`resolveNamedValues`, ADR-042 D5 —
- * the fold enums share with constants and templates), through
- * `programAsLoaded` and `Runtime.load`. These cases pin that one resolution end to end: the rewrite
- * itself, a run deciding on it, a `fn` taking an enum, a document carrying it,
- * and an enum imported from another file.
+ * ADR-043 D7, F-U4 (signed by the Language Designer on 2026-12-19): an enum is
+ * a closed set of member NAMES on the wire — a run's input and output, a
+ * capability's arguments and result, a workflow condition — and a member's
+ * value is text only: `${Channel.Sms}` in a prompt, a setting a property
+ * names. The named-value fold (`resolveNamedValues`, ADR-042 D5) folds a
+ * member to its value everywhere but in a workflow condition, where it folds
+ * to its name, the data a run carries. A document writes a condition with the
+ * member, `Channel.Sms`, the one spelling a condition compares an enum with.
+ * These cases pin that end to end: the rewrite itself, a run deciding on it,
+ * a `fn` taking an enum, a document carrying it, and an imported enum.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
@@ -29,9 +31,7 @@ import { resolveNamedValues } from '../../src/compose/named-values';
 import { indexProgramScopes, lookupBare } from '../../src/compose/scope';
 import { programAsLoaded } from '../../src/compose/loaded-program';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parseSource } from '../../src/loader';
 import { loadProgramFile } from '../../src/loader/program-loader';
-import { parse } from '../../src/parser';
 import { createRuntime, WorkflowExecutor } from '../../src/runtime';
 import {
   describeViolation,
@@ -39,13 +39,19 @@ import {
   validateShape,
 } from '../../src/runtime/capabilities';
 import { analyze } from '../../src/semantic';
+import {
+  hostVouched,
+  itByHost,
+  parseAnalysed,
+  parseSourceAnalysed,
+} from '../helpers/analysed';
 
 const CHANNEL = 'enum Channel { Email, Sms = "text" }\n';
 const PERSONA = 'persona A { intent: "a" }\n';
 
 function programOf(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -107,10 +113,11 @@ describe('resolveNamedValues, for enum members', () => {
     expect(JSON.stringify(personaValue(resolved, 'pick'))).toContain(
       '"value":"text"'
     );
+    // In a condition the member folds to its name: what the input carries.
     expect(whenOf(resolved)).toMatchObject({
       kind: 'BinaryExpression',
       left: { kind: 'MemberExpression', property: { name: 'channel' } },
-      right: { kind: 'StringLiteral', value: 'text' },
+      right: { kind: 'StringLiteral', value: 'Sms' },
     });
     const steps = workflowOf(resolved).body.members.find(
       (m) => m.kind === 'WorkflowStepsDeclaration'
@@ -147,12 +154,12 @@ describe('resolveNamedValues, for enum members', () => {
 
   it('is what programAsLoaded gives every target', () => {
     expect(whenOf(programAsLoaded(original))).toMatchObject({
-      right: { kind: 'StringLiteral', value: 'text' },
+      right: { kind: 'StringLiteral', value: 'Sms' },
     });
   });
 });
 
-describe('a run decides on the member’s value', () => {
+describe('a run decides on the member’s name', () => {
   async function statusOf(channel: string): Promise<string> {
     const program = programOf(
       `${CHANNEL}${PERSONA}workflow W {\n  input: { channel: Channel }\n  when: input.channel == Channel.Sms\n  steps: A\n}`
@@ -177,10 +184,34 @@ describe('a run decides on the member’s value', () => {
     return executor.getState()!.status;
   }
 
-  it('runs when the input holds the member’s value, not its name', async () => {
-    expect(await statusOf('text')).toBe('completed');
-    expect(await statusOf('Sms')).toBe('skipped');
+  it('runs when the input names the member, not when it holds its value', async () => {
+    expect(await statusOf('Sms')).toBe('completed');
+    expect(await statusOf('text')).toBe('skipped');
     expect(await statusOf('Email')).toBe('skipped');
+  });
+
+  it('refuses the value, naming the enum — never the value, never the members', async () => {
+    const program = programOf(
+      `${CHANNEL}${PERSONA}workflow W {\n  input: { channel: Channel }\n  when: input.channel == Channel.Sms\n  steps: A\n}`
+    );
+    const provider = new ScriptedProvider({
+      script: { A: [{ content: 'sent' }] },
+    });
+    const runtime = createRuntime();
+    runtime.setDefaultProvider(provider);
+    runtime.load(program);
+    const refused = (await runtime.runWorkflow('W', {
+      channel: 'text',
+    })) as unknown as {
+      error: { code: string; message: string };
+    };
+    expect(refused.error.code).toBe('WORKFLOW_INPUT_REFUSED');
+    expect(refused.error.message).toContain(
+      '"input.channel" is not a member of Channel'
+    );
+    expect(refused.error.message).not.toContain('text');
+    expect(refused.error.message).not.toContain('Email');
+    expect(provider.requests).toEqual([]);
   });
 });
 
@@ -202,9 +233,9 @@ describe('a fn taking an enum', () => {
     ]);
   });
 
-  it('offers the model the enum’s values, as a literal union would be', () => {
+  it('offers the model the enum’s names, as the literal union of them would be', () => {
     const literal = programOf(
-      'fn notify(channel: "Email" | "text", urgent: Bool) -> { ok: Bool, via: "Email" | "text" }'
+      'fn notify(channel: "Email" | "Sms", urgent: Bool) -> { ok: Bool, via: "Email" | "Sms" }'
     );
     const fromUnion = desugarCapabilities(
       literal,
@@ -216,7 +247,7 @@ describe('a fn taking an enum', () => {
     expect(toolFor(capability).parameters).toEqual({
       type: 'object',
       properties: {
-        channel: { type: 'string', enum: ['Email', 'text'] },
+        channel: { type: 'string', enum: ['Email', 'Sms'] },
         urgent: { type: 'boolean' },
       },
       required: ['channel', 'urgent'],
@@ -224,35 +255,37 @@ describe('a fn taking an enum', () => {
     expect(toolFor(capability)).toEqual(toolFor(fromUnion));
   });
 
-  it('refuses an argument and a result outside the set, at run time', () => {
+  it('refuses an argument and a result outside the names, a member’s value included', () => {
     expect(
-      validateShape(capability.input, { channel: 'Sms', urgent: true }).map(
+      validateShape(capability.input, { channel: 'text', urgent: true }).map(
         describeViolation
       )
-    ).toEqual(['"channel" is not one of "Email" | "text"']);
-    expect(validateShape(capability.output, { ok: true, via: 'text' })).toEqual(
+    ).toEqual(['"channel" is not one of "Email" | "Sms"']);
+    expect(validateShape(capability.output, { ok: true, via: 'Sms' })).toEqual(
       []
     );
     expect(
       validateShape(capability.output, { ok: true, via: 'fax' }).map(
         describeViolation
       )
-    ).toEqual(['"via" is not one of "Email" | "text"']);
+    ).toEqual(['"via" is not one of "Email" | "Sms"']);
   });
 });
 
-describe('a document carries an enum reference as the value it names', () => {
+describe('a document carries a condition’s enum member as written', () => {
   const source = `${CHANNEL}${PERSONA}workflow W {\n  input: { channel: Channel }\n  when: input.channel == Channel.Sms\n  steps: A\n}`;
 
   it.each([
     ['json', generateJSON],
     ['yaml', generateYAML],
   ] as const)(
-    '%s: written as the literal, re-read clean, written again identically',
+    '%s: written with the member, re-read clean, written again identically',
     (format, write) => {
       const first = write(programOf(source));
-      expect(first).toContain('input.channel == \\"text\\"');
-      const read = parseSource(first, { format });
+      // The one spelling a condition compares an enum with (F-U4 M2): a name
+      // written as a string would be refused on the way back.
+      expect(first).toContain('input.channel == Channel.Sms');
+      const read = parseSourceAnalysed(first, { format });
       if (!read.ok) throw new Error(`${format} did not re-read`);
       expect(read.value.errors.map((e) => e.message)).toEqual([]);
       expect(errorsOf(read.value.program)).toEqual([]);
@@ -273,7 +306,7 @@ describe('a document carries an enum reference as the value it names', () => {
       '    steps: { type: persona, ref: A }',
       '',
     ].join('\n');
-    const read = parseSource(yaml, { format: 'yaml' });
+    const read = parseSourceAnalysed(yaml, { format: 'yaml' });
     if (!read.ok) throw new Error('yaml did not read');
     expect(read.value.errors.map((e) => e.message)).toEqual([]);
     expect(errorsOf(read.value.program)).toEqual([]);
@@ -283,7 +316,7 @@ describe('a document carries an enum reference as the value it names', () => {
   });
 
   it('refuses a hand-written member the enum does not declare', () => {
-    const read = parseSource(
+    const read = parseSourceAnalysed(
       JSON.stringify({
         enums: { Channel: { Email: null } },
         personas: { A: { intent: 'a' } },
@@ -327,7 +360,7 @@ describe('an enum imported from another file', () => {
     expect(loaded.entry.errors.map((e) => e.message)).toEqual([]);
     expect(loaded.ok).toBe(true);
     expect(whenOf(loaded.program)).toMatchObject({
-      right: { kind: 'StringLiteral', value: 'text' },
+      right: { kind: 'StringLiteral', value: 'Sms' },
     });
   });
 
@@ -355,7 +388,7 @@ describe('an enum imported from another file', () => {
 //  ADR-041 A — `Review::Channel.Sms`, a path in a value (R1–R4)
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('a path in a value reaches every consumer as its literal (ADR-041 A)', () => {
+describe('a path in a value reaches every consumer (ADR-041 A): its value as text, its name in a condition', () => {
   const REVIEW =
     'module Review {\n  export enum Channel { Email, Sms = "text" }\n  export persona Critic { intent: "c" }\n}\n';
   const AB = 'persona A { intent: "a" }\npersona B { intent: "b" }\n';
@@ -401,9 +434,11 @@ workflow W {
     expect(errorsOf(original)).toEqual([]);
     const resolved = resolveNamedValues(original);
 
-    it('replaces each path — when:, if, loop bound, property — by its literal, at its span', () => {
+    it('replaces each path by its literal, at its span: the value in a property, the name in a condition', () => {
+      // The property is text (ADR-042): "text". The `if` and the loop bound
+      // are conditions, compared with what a run carries: the name (F-U4).
       expect(literalsAtPaths(resolved, S1)).toEqual({
-        'Review::Channel.Sms': ['text', 'text', 'text'],
+        'Review::Channel.Sms': ['text', 'Sms', 'Sms'],
         'Review::Channel.Email': ['Email', 'Email'],
       });
       expect(JSON.stringify(resolved.statements)).not.toMatch(
@@ -437,7 +472,7 @@ workflow W {
   });
 
   describe('R2 — an AST nobody analysed fails closed at load', () => {
-    it.each([
+    itByHost.each([
       [
         'an enum the module does not export',
         `module Review { enum Channel { Email } }\n${AB}workflow W { when: input == Review::Channel.Email steps: A }`,
@@ -460,7 +495,7 @@ workflow W {
       ],
     ])('%s: Runtime.load throws with %s', (_case, source, code) => {
       const program = programOf(source);
-      expect(() => createRuntime().load(program)).toThrow(code);
+      expect(() => createRuntime().load(program, hostVouched())).toThrow(code);
       expect(() => programAsLoaded(program)).toThrow(code);
     });
 
@@ -478,7 +513,7 @@ workflow W {
     });
   });
 
-  describe('R3 — a run decides on the member’s value', () => {
+  describe('R3 — a run decides on the member’s name', () => {
     async function ranWith(c: string): Promise<string> {
       const program = programOf(
         `${REVIEW}${AB}workflow W {\n  input: { c: Review::Channel }\n  steps: if input.c == Review::Channel.Sms then A else B\n}`
@@ -505,15 +540,15 @@ workflow W {
       return JSON.stringify(result.value);
     }
 
-    it('takes the `then` branch on the value "text", the `else` on "Email"', async () => {
-      expect(await ranWith('text')).toContain('from A');
+    it('takes the `then` branch on the name "Sms", the `else` on "Email"', async () => {
+      expect(await ranWith('Sms')).toContain('from A');
       expect(await ranWith('Email')).toContain('from B');
-      // The member's name is not its value.
-      expect(await ranWith('Sms')).toContain('from B');
+      // The member's value is not what the wire carries.
+      expect(await ranWith('text')).toContain('from B');
     });
   });
 
-  describe('R4 — the five targets read the literal', () => {
+  describe('R4 — the five targets', () => {
     const program = programOf(S1);
 
     it.each(['typescript', 'markdown'] as const)(
@@ -550,12 +585,16 @@ persona P implements Routed { intent: "p"
       expect(prompt).not.toContain('Review::Channel.');
     });
 
-    it('json carries the literals where the conditions were written', () => {
+    it('json carries each condition with the member it compares, as written', () => {
+      // The one spelling a condition compares an enum with (F-U4 M2): a name
+      // written as a string would be refused when the document is re-read.
       const document = JSON.parse(generate(program, { target: 'json' }));
       expect(document.workflows.W.when).toBe(
-        'input.c != "Email" || input.c == "Email"'
+        'input.c != Review::Channel.Email || input.c == Review::Channel.Email'
       );
-      expect(document.workflows.W.steps.condition).toBe('input.c == "text"');
+      expect(document.workflows.W.steps.condition).toBe(
+        'input.c == Review::Channel.Sms'
+      );
     });
 
     it.each([
@@ -563,7 +602,7 @@ persona P implements Routed { intent: "p"
       ['yaml', generateYAML],
     ] as const)('%s: read → write → read is a fixed point', (format, write) => {
       const first = write(program);
-      const read = parseSource(first, { format });
+      const read = parseSourceAnalysed(first, { format });
       if (!read.ok) throw new Error(`${format} did not re-read`);
       expect(read.value.errors.map((e) => e.message)).toEqual([]);
       expect(errorsOf(read.value.program)).toEqual([]);
@@ -585,12 +624,12 @@ persona P implements Routed { intent: "p"
         '    steps: { type: persona, ref: A }',
         '',
       ].join('\n');
-      const read = parseSource(yaml, { format: 'yaml' });
+      const read = parseSourceAnalysed(yaml, { format: 'yaml' });
       if (!read.ok) throw new Error('yaml did not read');
       expect(read.value.errors.map((e) => e.message)).toEqual([]);
       expect(errorsOf(read.value.program)).toEqual([]);
       expect(generateYAML(read.value.program)).toContain(
-        'when: "input == \\"text\\""'
+        'when: "input == Review::Channel.Sms"'
       );
     });
   });
@@ -615,7 +654,7 @@ module M {
 }
 persona Top { intent: "t" }
 workflow Outside {
-  input: { c: String }
+  input: { c: Channel }
   when: input.c == Channel.Email
   steps: Top
 }
@@ -666,8 +705,9 @@ workflow Outside {
     const inside = moduleWhen(resolved) as AST.BinaryExpression;
     expect(inside.right.kind).toBe('MemberExpression');
     expect(JSON.stringify(inside)).not.toContain('"value":"outer"');
+    // Outside M it is the enum's member — in a condition, by its name (F-U4).
     expect(whenOf(resolved, 'Outside')).toMatchObject({
-      right: { kind: 'StringLiteral', value: 'outer' },
+      right: { kind: 'StringLiteral', value: 'Email' },
     });
   });
 
@@ -678,8 +718,10 @@ persona A { intent: "a" }
 workflow W { when: input.a == "enum-a" steps: A }
 `)
     );
+    // The enum wins: `input.a` is its member, folded in a condition to its
+    // name (F-U4), never read as the run's input.
     expect(whenOf(program)).toMatchObject({
-      left: { kind: 'StringLiteral', value: 'enum-a' },
+      left: { kind: 'StringLiteral', value: 'a' },
     });
   });
 

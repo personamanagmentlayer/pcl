@@ -145,8 +145,11 @@ export interface SkillSearchResult {
   skill: Artifact;
   /** Extended metadata */
   metadata: SkillMetadata;
-  /** Relevance score (0-1) */
-  relevance: number;
+  /**
+   * Relevance in ]0, 1], relative to the best match of the same search;
+   * absent when the skills were listed without words to rank against.
+   */
+  relevance?: number;
   /** Related skills */
   related?: string[];
   /** Highlighted matches (for search term highlighting) */

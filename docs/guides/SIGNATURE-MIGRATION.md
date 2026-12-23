@@ -101,6 +101,40 @@ under version 1 a `fn`'s signature left the persona's declaration when it was
 compiled into a capability, and no component digested it either. A persona
 that may invoke no capability has an empty `newlyCovered`.
 
+## Personas that compose a skill: re-sign (2026-12-19)
+
+Before 2026-12-19, `pcl sign` left the fragments a persona composes
+(`requires(…)`) out of its manifest, while the runtime digests every one. A
+signature it wrote for such a persona never loaded under `requireSignatures`
+("the persona is built from 2 component(s) and 1 were signed"), and `pcl verify`
+passed it even after the skill's text changed. `pcl sign` now signs what
+`pcl run` loads — each composed fragment (the text of a `skill X from "…"`
+SKILL.md included) and ancestors from imported files — and `pcl verify` checks
+the same.
+
+Such an old signature now fails `pcl verify` by component count. It is not a
+version change, so `--migrate` does not apply: review the persona and its
+skills, then sign again with plain `pcl sign`.
+
+## Parents and skills declared in a module: re-sign (2026-12-20)
+
+Before 2026-12-20, the manifest looked a persona's parents and skills up again
+by their bare name at the top level, and left out any it did not find. A
+parent declared in a module (`extends Review::Base`), or a skill a persona or
+its parent composes from a module, was not covered: editing it — a skill's
+`verify` contract included — did not fail verification. Where a top-level
+skill had the same name, that one was signed instead of the one that runs.
+
+The manifest now covers exactly the parents and skills the persona is built
+from, wherever they are declared, and a skill it cannot resolve refuses the
+load. `pcl sign` also signs personas, teams and experiments declared inside a
+module, each under its key (`Review::Base`) — the name `createRuntime({
+signatures })` and `pcl run --signatures` look it up by.
+
+A signature of a persona with a module parent or a module skill fails by
+component; re-sign it with `pcl sign`. A persona whose parents and skills are
+all top-level keeps its signature.
+
 ## For hosts that build signatures programmatically
 
 `migrateSignature(old, actual, signer, privateKeys)` in
@@ -108,4 +142,7 @@ that may invoke no capability has an empty `newlyCovered`.
 `{ status: 'current' }`, `{ status: 'migrated', signature, newlyCovered }` or
 `{ status: 'refused', reasons }`. `buildManifest` takes the new required
 `capabilities` argument: one entry per `EffectivePersona.capabilities`
-element, by key.
+element, by key. Its `ancestors` are `EffectivePersona.ancestors`, named by
+`EffectivePersona.ancestry` at the same index; its `fragments` are the
+fragments the persona composes, each named by its key (`Review::Careful`) and
+listed once.

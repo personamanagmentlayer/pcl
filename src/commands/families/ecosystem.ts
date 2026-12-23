@@ -18,6 +18,7 @@
 import { dirname } from 'node:path';
 import type * as AST from '../../ast';
 import { workflowChildExpressions } from '../../ast';
+import { derivedProgram } from '../../compose/analysed';
 import { autonomousPersonasIn } from '../../compose/risk';
 import { runEvalSuite, type EvalReport } from '../../eval/harness';
 import { ScriptedProvider } from '../../eval/scripted-provider';
@@ -459,24 +460,25 @@ async function importModule(
       'Write a name of letters, digits and underscores, e.g. as security'
     );
   }
+  // The whole accepted program moved into one module (ADR-080 C3): no
+  // declaration is added or changed, and every name the file resolved is
+  // declared in the file, so it resolves to the same declaration inside the
+  // module — the analysis covered it, and the mark carries over.
   const program: AST.Program =
     prefix === null
       ? checked.program
-      : {
-          ...checked.program,
-          statements: [
-            {
-              kind: 'ModuleDeclaration',
-              id: {
-                kind: 'Identifier',
-                name: prefix,
-                span: checked.program.span,
-              },
-              body: checked.program.statements,
+      : derivedProgram(checked.program, [
+          {
+            kind: 'ModuleDeclaration',
+            id: {
+              kind: 'Identifier',
+              name: prefix,
               span: checked.program.span,
-            } satisfies AST.ModuleDeclaration,
-          ],
-        };
+            },
+            body: checked.program.statements,
+            span: checked.program.span,
+          } satisfies AST.ModuleDeclaration,
+        ]);
 
   const before = new Set([
     ...context.runtime.getAllPersonas().map((p) => p.getState().name),

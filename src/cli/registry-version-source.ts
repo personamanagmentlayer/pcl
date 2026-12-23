@@ -20,8 +20,15 @@
  * @module @pcl/cli/registry-version-source
  */
 
-import type { VersionSource } from '../build/dependency-resolver.js';
-import type { Artifact, IRegistry } from '../registry/interfaces.js';
+import type {
+  PublishedManifest,
+  VersionSource,
+} from '../build/dependency-resolver.js';
+import type {
+  Artifact,
+  IRegistry,
+  PackageManifest,
+} from '../registry/interfaces.js';
 
 export interface SourceOptions {
   /** Offer unpublished heads too (dev, or `--allow-unpublished`). */
@@ -37,6 +44,13 @@ export interface SourceOptions {
 interface Candidate {
   readonly version: string;
   readonly artifact: Artifact;
+  /**
+   * The manifest recorded in this version's published snapshot (ADR-077 C2);
+   * null when there is none to read — a draft, a head published before
+   * versions were recorded, or a version recorded before ADR-077. Never the
+   * head's.
+   */
+  readonly manifest: PackageManifest | null;
 }
 
 /** A version withdrawn from new installs, and why (ADR-065). */
@@ -95,18 +109,22 @@ async function candidates(
         });
         if (!options.includeYanked) continue;
       }
-      // The version's own files, never the head's: a file belongs to the
-      // version that carries it (ADR-067 D12).
-      const { files: _headFiles, ...head } = artifact;
+      // The version's own files and manifest, never the head's: they belong
+      // to the version that carries them (ADR-067 D12, ADR-077 C1, C2).
+      const { files: _headFiles, manifest: _headManifest, ...head } = artifact;
       installable.push({
         version: version.version,
         artifact: {
           ...head,
           source: version.source,
           ...(version.files !== undefined && { files: version.files }),
+          ...(version.manifest !== undefined && {
+            manifest: version.manifest,
+          }),
           metadata: { ...artifact.metadata, version: version.version },
           published: true,
         },
+        manifest: version.manifest ?? null,
       });
     }
 
@@ -117,9 +135,9 @@ async function candidates(
     // A head flagged published with no snapshot was published before
     // versions were recorded; it is installable as it stands.
     if (artifact.published) {
-      installable.push({ version: head, artifact });
+      installable.push({ version: head, artifact, manifest: null });
     } else {
-      drafts.push({ version: head, artifact });
+      drafts.push({ version: head, artifact, manifest: null });
     }
   }
 
@@ -131,9 +149,9 @@ async function candidates(
 /**
  * A `VersionSource` backed by `registry`.
  *
- * `manifestOf` is deliberately absent: a PCL artifact carries source and
- * metadata, not a dependency manifest, so transitive resolution has nothing to
- * read.
+ * `manifestOf` reads the manifest frozen in a version's published snapshot
+ * (ADR-077 C2), never the head nor a draft: null when there is none to read,
+ * which the resolver reports as unknown rather than as "no dependencies".
  */
 export function registryVersionSource(
   registry: IRegistry,
@@ -143,6 +161,24 @@ export function registryVersionSource(
     async versions(name: string): Promise<readonly string[]> {
       const { installable } = await candidates(registry, name, options);
       return [...new Set(installable.map((candidate) => candidate.version))];
+    },
+    async manifestOf(
+      name: string,
+      version: string
+    ): Promise<PublishedManifest | null> {
+      const { installable } = await candidates(registry, name, options);
+      const candidate = installable.find(
+        (entry) => entry.version === version && entry.manifest !== null
+      );
+      if (candidate === undefined || candidate.manifest === null) return null;
+      return {
+        ...(candidate.manifest.dependencies !== undefined && {
+          dependencies: candidate.manifest.dependencies,
+        }),
+        ...(candidate.manifest.peerDependencies !== undefined && {
+          peerDependencies: candidate.manifest.peerDependencies,
+        }),
+      };
     },
   };
 }

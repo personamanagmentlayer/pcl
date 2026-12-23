@@ -12,23 +12,79 @@
  * @version 2.0.0
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { PCLError, Result } from '../types';
-import { Err, ErrorCode, Ok } from '../types';
+import { AUTHOR_EMAIL_PATTERN, Err, ErrorCode, Ok } from '../types';
 import { accessListProblem, allows, roleOf } from './access';
+import {
+  AUDIT_SWEEP_LIMIT,
+  auditCutoff,
+  auditQueryProblem,
+  auditRetentionProblem,
+  currentAuditOrigin,
+  DEFAULT_AUDIT_RETENTION_DAYS,
+  nextAuditId,
+  type AuditAction,
+  type AuditDetail,
+  type AuditEntry,
+  type AuditOutcome,
+  type AuditQuery,
+} from './audit';
 import { yankReasonProblem } from './accounts';
+import {
+  DEFAULT_REPORT_PAGE,
+  redactedReport,
+  reporterRetentionCutoff,
+  reportQueryProblem,
+  reportReasonProblem,
+  reportResolutionProblem,
+  REPORTS_PER_DAY,
+  reportWindowStart,
+} from './reports';
+import {
+  isScoped,
+  orgMembersProblem,
+  orgNameProblem,
+  parseScopedName,
+  scopedNameProblem,
+  type ScopedName,
+} from './scope';
 import { cacheFailure } from './cache/contract';
+import {
+  parseIndexState,
+  serializeIndexState,
+  withArtifact,
+  type StaleReason,
+} from './registry-state';
+import {
+  highlightsFor,
+  isSearchable,
+  searchCorpusFilter,
+  searchTerms,
+} from './search/lexical';
 import { artifactFilesUpdateProblem, sameArtifactFiles } from './files';
+import {
+  manifestProblems,
+  normalizeManifest,
+  recordedManifest,
+  sameManifest,
+} from './manifest';
+import { satisfies } from '../build/semver-range';
 import type {
   AccessKind,
   AccountDeletion,
   AccountStore,
   AccountSummary,
+  Organization,
   Artifact,
   ArtifactAccess,
+  ArtifactReport,
+  ReportQuery,
+  ReportStatus,
   ArtifactStats,
   ArtifactUpdate,
   IBackend,
+  PackageManifest,
   ICache,
   IRegistry,
   ISearchEngine,
@@ -70,34 +126,33 @@ export interface RegistryManagerConfig {
   validateArtifacts?: boolean;
   /** Cache TTL in seconds (default: 3600) */
   cacheTTL?: number;
+  /**
+   * Days an audit entry is kept (ADR-075): 1 to 3650, default 90. Older
+   * entries are removed on every write and by `purgeAudit`.
+   */
+  auditRetentionDays?: number;
 }
 
-type SearchField = NonNullable<SearchCriteria['fields']>[number];
+/**
+ * Scores as ADR-074 D7 states them: each engine's raw score divided by the
+ * best of the page, so in ]0, 1] and comparable within one answer only.
+ */
+function relativeScores(results: readonly SearchResult[]): SearchResult[] {
+  const best = results.reduce((max, r) => Math.max(max, r.score), 0);
+  if (!(best > 0)) return [...results];
+  return results.map((result) => ({ ...result, score: result.score / best }));
+}
 
-/** What a search without `fields` matches: everything but the source. */
-const DEFAULT_SEARCH_FIELDS: readonly SearchField[] = [
-  'name',
-  'description',
-  'tags',
-  'skills',
-];
-
-/** The text of one searchable field of an artefact. */
-function searchableText(artifact: Artifact, field: SearchField): string[] {
-  switch (field) {
-    case 'name':
-      return [artifact.metadata.name];
-    case 'description':
-      return artifact.metadata.description
-        ? [artifact.metadata.description]
-        : [];
-    case 'tags':
-      return artifact.metadata.tags;
-    case 'skills':
-      return artifact.metadata.skills ?? [];
-    case 'source':
-      return [artifact.source];
-  }
+/** The refusal a search meets while the engine's index is out of step. */
+function searchIndexOutOfStep(cause?: PCLError): PCLError {
+  return {
+    code: ErrorCode.SEARCH_INDEX_NOT_BUILT,
+    // Neither ids nor a reason: the caller may be anonymous, and the state
+    // names unpublished artefacts (security review, ADR-074).
+    message:
+      'The search index is out of step with the registry; an administrator must rebuild it.',
+    ...(cause ? { cause } : {}),
+  };
 }
 
 /** Every cached artefact page: a write may change any of them. */
@@ -142,6 +197,31 @@ function filesRefusal(
       });
 }
 
+/**
+ * The refusal of a manifest no store keeps (ADR-077 D1), or null. `self` is
+ * the artefact's name and slug: a dependency on either is a cycle of one.
+ */
+function manifestRefusal(
+  manifest: unknown,
+  self: readonly (string | undefined)[]
+): Result<never> | null {
+  if (manifest === undefined || manifest === null) return null;
+  const names = self.filter((name): name is string => name !== undefined);
+  const problems = [
+    ...new Set(
+      names.length === 0
+        ? manifestProblems(manifest)
+        : names.flatMap((name) => manifestProblems(manifest, name))
+    ),
+  ];
+  return problems.length === 0
+    ? null
+    : Err({
+        ...validationError(`Invalid manifest: ${problems.join('; ')}`),
+        details: { field: 'manifest' },
+      });
+}
+
 function notFound(id: string): PCLError {
   return {
     code: ErrorCode.NOT_FOUND,
@@ -175,6 +255,12 @@ function withoutPrincipal(
 interface SharedState {
   /** False from a failed invalidation until a successful `clearCache()`. */
   cacheTrusted: boolean;
+  /**
+   * False when a committed write left the search index out of step and the
+   * backend could not record it either: this process refuses to search, the
+   * only protection left when nothing persistent could say so.
+   */
+  searchIndexTrusted: boolean;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -213,10 +299,16 @@ export class RegistryManager implements IRegistry {
   private readonly settings: Required<
     Pick<
       RegistryManagerConfig,
-      'autoGenerateSlugs' | 'validateArtifacts' | 'cacheTTL'
+      | 'autoGenerateSlugs'
+      | 'validateArtifacts'
+      | 'cacheTTL'
+      | 'auditRetentionDays'
     >
   >;
-  private shared: SharedState = { cacheTrusted: true };
+  private shared: SharedState = {
+    cacheTrusted: true,
+    searchIndexTrusted: true,
+  };
 
   constructor(config: RegistryManagerConfig) {
     if (
@@ -227,6 +319,9 @@ export class RegistryManager implements IRegistry {
         'RegistryManager needs the principal it acts for: config.principal.id (ADR-059)'
       );
     }
+    const retention = config.auditRetentionDays ?? DEFAULT_AUDIT_RETENTION_DAYS;
+    const retentionProblem = auditRetentionProblem(retention);
+    if (retentionProblem !== null) throw new Error(retentionProblem);
     this.backend = config.backend;
     this.cache = config.cache;
     this.searchEngine = config.searchEngine;
@@ -235,6 +330,7 @@ export class RegistryManager implements IRegistry {
       autoGenerateSlugs: config.autoGenerateSlugs ?? true,
       validateArtifacts: config.validateArtifacts ?? true,
       cacheTTL: config.cacheTTL ?? 3600,
+      auditRetentionDays: retention,
     };
   }
 
@@ -277,6 +373,19 @@ export class RegistryManager implements IRegistry {
     // what keeps a store and an installer from holding more than they read.
     const filesRefused = filesRefusal(artifact.files);
     if (filesRefused) return filesRefused;
+    const manifestRefused = manifestRefusal(artifact.manifest, [
+      artifact.metadata.name,
+      artifact.metadata.slug,
+    ]);
+    if (manifestRefused) return manifestRefused;
+    // One that declares nothing is stored as none (ADR-077 D1).
+    const { manifest: declared, ...withoutManifest } = artifact;
+    const manifest =
+      declared === undefined ? undefined : normalizeManifest(declared);
+    artifact = {
+      ...withoutManifest,
+      ...(manifest !== undefined && { manifest }),
+    };
 
     const access: ArtifactAccess = artifact.access ?? {
       owner: this.principal.id,
@@ -286,14 +395,31 @@ export class RegistryManager implements IRegistry {
     const problem = accessListProblem(access);
     if (problem) return Err(validationError(problem));
     if (!this.principal.admin && access.owner !== this.principal.id) {
-      return Err({
-        code: ErrorCode.FORBIDDEN,
-        message: `Principal "${this.principal.id}" may create an artifact it owns, not one owned by "${access.owner}"`,
-      });
+      return this.deny(
+        'artifact.create',
+        null,
+        {
+          code: ErrorCode.FORBIDDEN,
+          message: `Principal "${this.principal.id}" may create an artifact it owns, not one owned by "${access.owner}"`,
+        },
+        { owner: access.owner }
+      );
     }
 
+    // Whatever `validateArtifacts` says: a scoped name is what keeps a name
+    // under `@org/` to the members of `@org` (ADR-079).
+    const scope = this.scopeOf(artifact.metadata);
+    if (!scope.ok) return scope;
+
     let toCreate = { ...artifact, access };
-    if (this.settings.autoGenerateSlugs && !artifact.metadata.slug) {
+    if (scope.value !== null) {
+      // Its slug is its name: the slug is the key every backend keeps unique
+      // among live artefacts, so two artefacts never share a scoped name.
+      toCreate = {
+        ...toCreate,
+        metadata: { ...artifact.metadata, slug: artifact.metadata.name },
+      };
+    } else if (this.settings.autoGenerateSlugs && !artifact.metadata.slug) {
       toCreate = {
         ...toCreate,
         metadata: {
@@ -303,6 +429,30 @@ export class RegistryManager implements IRegistry {
       };
     }
 
+    if (scope.value !== null) {
+      const admitted = await this.orgGate(scope.value, 'artifact.create');
+      if (!admitted.ok) return admitted;
+    }
+
+    return this.audited(
+      'artifact.create',
+      null,
+      {
+        type: toCreate.type,
+        slug: toCreate.metadata.slug ?? null,
+        version: toCreate.metadata.version,
+        published: toCreate.published === true,
+        owner: access.owner,
+      },
+      () => this.createAudited(toCreate, artifact.published === true),
+      (created) => created.id
+    );
+  }
+
+  private async createAudited(
+    toCreate: Omit<Artifact, 'id' | 'createdAt' | 'updatedAt'>,
+    publish: boolean
+  ): Promise<Result<Artifact>> {
     // Created unpublished, then published once its version is recorded: a
     // failure in between leaves a draft, never a published head without its
     // snapshot.
@@ -313,12 +463,14 @@ export class RegistryManager implements IRegistry {
     if (!createResult.ok) return createResult;
     let created = createResult.value;
 
-    if (artifact.published) {
+    if (publish) {
       const recorded = await this.recordSnapshot(
         created.id,
         created.metadata.version,
         created.source,
-        created.files
+        created.files,
+        created.manifest,
+        created.signature
       );
       if (!recorded.ok) return recorded;
       const flipped = await this.backend.update(created.id, {
@@ -374,6 +526,18 @@ export class RegistryManager implements IRegistry {
   }
 
   async update(id: string, updates: ArtifactUpdate): Promise<Result<Artifact>> {
+    const renamed = updates.metadata?.name;
+    const reslugged = updates.metadata?.slug;
+    if (
+      (renamed !== undefined && isScoped(renamed)) ||
+      (reslugged !== undefined && isScoped(reslugged))
+    ) {
+      return Err(
+        validationError(
+          'A scoped name (and its slug) is given when the artifact is created and never changes: create the artifact under the new name (ADR-079)'
+        )
+      );
+    }
     if (updates.access !== undefined) {
       return Err(
         validationError(
@@ -395,9 +559,36 @@ export class RegistryManager implements IRegistry {
     const filesRefused = filesRefusal(updates.files);
     if (filesRefused) return filesRefused;
 
-    const current = await this.authorized(id, 'update');
+    const current = await this.authorized(id, 'update', 'artifact.update');
     if (!current.ok) return current;
     const before = current.value;
+    const manifestRefused = manifestRefusal(updates.manifest, [
+      updates.metadata?.name ?? before.metadata.name,
+      updates.metadata?.slug ?? before.metadata.slug,
+    ]);
+    if (manifestRefused) return manifestRefused;
+    // Absent keeps it, null removes it, and one that declares nothing is
+    // stored as none (ADR-077 D1).
+    const manifest: PackageManifest | undefined =
+      updates.manifest === undefined
+        ? before.manifest
+        : updates.manifest === null
+          ? undefined
+          : normalizeManifest(updates.manifest);
+    if (updates.manifest !== undefined) {
+      updates = { ...updates, manifest: manifest ?? null };
+    }
+    if (
+      isScoped(before.metadata.name) &&
+      ((renamed !== undefined && renamed !== before.metadata.name) ||
+        (reslugged !== undefined && reslugged !== before.metadata.slug))
+    ) {
+      return Err(
+        validationError(
+          `Artifact "${id}" has the scoped name "${before.metadata.name}", which never changes (ADR-079)`
+        )
+      );
+    }
 
     const version = updates.metadata?.version ?? before.metadata.version;
     const source = updates.source ?? before.source;
@@ -411,8 +602,11 @@ export class RegistryManager implements IRegistry {
           ? undefined
           : updates.files;
     const versionChanged = version !== before.metadata.version;
+    // The manifest belongs to the version as the source does (ADR-077 C1).
     const sourceChanged =
-      source !== before.source || !sameArtifactFiles(files, before.files);
+      source !== before.source ||
+      !sameArtifactFiles(files, before.files) ||
+      !sameManifest(manifest, before.manifest);
 
     // A new version of a published artefact is published with it; anything
     // else keeps the flag the caller asked for, or the one stored.
@@ -421,7 +615,14 @@ export class RegistryManager implements IRegistry {
       (before.published && versionChanged ? true : before.published);
 
     if (published !== before.published && !this.may('publish', before)) {
-      return Err(this.forbidden('publish', before));
+      return this.deny(
+        'artifact.update',
+        id,
+        this.forbidden('publish', before),
+        {
+          action: 'publish',
+        }
+      );
     }
     if (before.published && published && !versionChanged && sourceChanged) {
       return Err(
@@ -437,7 +638,8 @@ export class RegistryManager implements IRegistry {
       if (
         taken.value !== null &&
         (taken.value.source !== source ||
-          !sameArtifactFiles(taken.value.files, files))
+          !sameArtifactFiles(taken.value.files, files) ||
+          !sameManifest(taken.value.manifest, manifest))
       ) {
         return Err({
           code: ErrorCode.DUPLICATE,
@@ -445,27 +647,68 @@ export class RegistryManager implements IRegistry {
         });
       }
     }
-    if (published && (!before.published || versionChanged || sourceChanged)) {
-      const recorded = await this.recordSnapshot(id, version, source, files);
-      if (!recorded.ok) return recorded;
+    // A new version, new source or a publication under `@org/` is a publish
+    // in that organisation: its members only, whatever the artefact's access
+    // list or the principal's administration says (ADR-079).
+    if (versionChanged || sourceChanged || published !== before.published) {
+      const member = await this.publishesInScope(before, 'artifact.update');
+      if (!member.ok) return member;
     }
-
-    const updateResult = await this.backend.update(id, {
-      ...updates,
-      published,
-    });
-    if (!updateResult.ok) return updateResult;
-    return this.afterWrite('update', updateResult.value);
+    return this.audited(
+      'artifact.update',
+      id,
+      {
+        // Which parts changed, never their content.
+        fields: Object.keys(updates)
+          .filter((key) => updates[key as keyof ArtifactUpdate] !== undefined)
+          .sort(),
+        version,
+        published,
+      },
+      async () => {
+        if (
+          published &&
+          (!before.published || versionChanged || sourceChanged)
+        ) {
+          const recorded = await this.recordSnapshot(
+            id,
+            version,
+            source,
+            files,
+            manifest,
+            updates.signature !== undefined
+              ? updates.signature
+              : before.signature
+          );
+          if (!recorded.ok) return recorded;
+        }
+        const updateResult = await this.backend.update(id, {
+          ...updates,
+          published,
+        });
+        if (!updateResult.ok) return updateResult;
+        return this.afterWrite('update', updateResult.value);
+      }
+    );
   }
 
   async delete(id: string): Promise<Result<boolean>> {
-    const current = await this.authorized(id, 'delete');
+    const current = await this.authorized(id, 'delete', 'artifact.delete');
     // Deleting what is absent — or invisible to this principal — is a no-op.
     if (!current.ok) return absentIsFalse(current.error);
 
-    const deleteResult = await this.backend.delete(id);
-    if (!deleteResult.ok || !deleteResult.value) return deleteResult;
+    return this.audited('artifact.delete', id, {}, async () => {
+      const deleteResult = await this.backend.delete(id);
+      if (!deleteResult.ok || !deleteResult.value) return deleteResult;
+      return this.afterRemoval(id, deleteResult);
+    });
+  }
 
+  /** Drops the cached copies and the index entry of a removed artefact. */
+  private async afterRemoval(
+    id: string,
+    removed: Result<boolean>
+  ): Promise<Result<boolean>> {
     const dropped = await this.dropCached(
       'delete',
       id,
@@ -478,37 +721,28 @@ export class RegistryManager implements IRegistry {
 
     if (!dropped.ok) return dropped;
     if (!unindexed.ok) return unindexed;
-    return deleteResult;
+    return removed;
   }
 
   /**
    * Physically removes the artifact's row, and its versions, from the
    * backend: what GDPR/RGPD erasure requires and `delete` does not provide.
+   * Its audit entries stay, for the retention window: they hold its id and
+   * no content (ADR-075).
    */
   async purge(id: string): Promise<Result<boolean>> {
-    const current = await this.authorized(id, 'purge');
+    const current = await this.authorized(id, 'purge', 'artifact.purge');
     if (!current.ok) return absentIsFalse(current.error);
 
-    const purgeResult = await this.backend.purge(id);
-    if (!purgeResult.ok || !purgeResult.value) return purgeResult;
-
-    const dropped = await this.dropCached(
-      'delete',
-      id,
-      [`artifact:${id}`],
-      [SLUG_KEYS, LIST_KEYS]
-    );
-    const unindexed = await this.indexed('delete', id, (engine) =>
-      engine.remove(id)
-    );
-
-    if (!dropped.ok) return dropped;
-    if (!unindexed.ok) return unindexed;
-    return purgeResult;
+    return this.audited('artifact.purge', id, {}, async () => {
+      const purgeResult = await this.backend.purge(id);
+      if (!purgeResult.ok || !purgeResult.value) return purgeResult;
+      return this.afterRemoval(id, purgeResult);
+    });
   }
 
   async restore(id: string): Promise<Result<Artifact>> {
-    const current = await this.authorized(id, 'restore');
+    const current = await this.authorized(id, 'restore', 'artifact.restore');
     if (!current.ok) return current;
     if (!current.value.deleted) return Ok(current.value);
 
@@ -527,9 +761,11 @@ export class RegistryManager implements IRegistry {
       }
     }
 
-    const restored = await this.backend.update(id, { deleted: false });
-    if (!restored.ok) return restored;
-    return this.afterWrite('update', restored.value);
+    return this.audited('artifact.restore', id, {}, async () => {
+      const restored = await this.backend.update(id, { deleted: false });
+      if (!restored.ok) return restored;
+      return this.afterWrite('update', restored.value);
+    });
   }
 
   async setAccess(
@@ -539,18 +775,29 @@ export class RegistryManager implements IRegistry {
     const problem = accessListProblem(access);
     if (problem) return Err(validationError(problem));
 
-    const current = await this.authorized(id, 'share');
+    const current = await this.authorized(id, 'share', 'artifact.share');
     if (!current.ok) return current;
 
-    const shared = await this.backend.update(id, {
-      access: {
+    return this.audited(
+      'artifact.share',
+      id,
+      {
         owner: access.owner,
         editors: [...access.editors],
         viewers: [...access.viewers],
       },
-    });
-    if (!shared.ok) return shared;
-    return this.afterWrite('update', shared.value);
+      async () => {
+        const shared = await this.backend.update(id, {
+          access: {
+            owner: access.owner,
+            editors: [...access.editors],
+            viewers: [...access.viewers],
+          },
+        });
+        if (!shared.ok) return shared;
+        return this.afterWrite('update', shared.value);
+      }
+    );
   }
 
   async recordAccess(
@@ -577,20 +824,26 @@ export class RegistryManager implements IRegistry {
     id: string,
     starred: boolean
   ): Promise<Result<StarState>> {
-    const current = await this.readableLive(id);
+    const action = starred ? 'artifact.star' : 'artifact.unstar';
+    const current = await this.readableLive(id, action);
     if (!current.ok) return current;
-    const set = await this.backend.setStar(id, this.principal.id, starred);
-    if (!set.ok) return set;
-    const dropped = await this.dropCounters(id);
-    return dropped.ok ? set : dropped;
+    return this.audited(action, id, {}, async () => {
+      const set = await this.backend.setStar(id, this.principal.id, starred);
+      if (!set.ok) return set;
+      const dropped = await this.dropCounters(id);
+      return dropped.ok ? set : dropped;
+    });
   }
 
   /**
    * The artefact if this principal may read it and it is not deleted:
    * counting or starring a deleted artefact is counting nothing.
    */
-  private async readableLive(id: string): Promise<Result<Artifact>> {
-    const current = await this.authorized(id, 'read');
+  private async readableLive(
+    id: string,
+    audit?: AuditAction
+  ): Promise<Result<Artifact>> {
+    const current = await this.authorized(id, 'read', audit);
     if (!current.ok) return current;
     if (current.value.deleted) return Err(notFound(id));
     return current;
@@ -637,12 +890,20 @@ export class RegistryManager implements IRegistry {
     return this.backend.count({ ...query, filter: scoped.value });
   }
 
+  /**
+   * Full-text search (ADR-074): the configured search engine, otherwise the
+   * backend's own index — never a third path. Searches published, live
+   * artefacts only (`searchCorpusFilter`), narrowed to what this principal
+   * may read; highlights are computed here, from the stored artefact.
+   */
   async search(criteria: SearchCriteria): Promise<Result<SearchResult[]>> {
-    const scoped = this.scoped(criteria.filter);
-    if (!scoped.ok) return scoped;
-    const effective: SearchCriteria = { ...criteria, filter: scoped.value };
+    const prepared = this.searchCriteria(criteria);
+    if (!prepared.ok) return prepared;
+    const effective = prepared.value;
 
     if (this.searchEngine) {
+      const usable = await this.searchIndexUsable();
+      if (!usable.ok) return usable;
       let found: Result<SearchResult[]>;
       try {
         found = await this.searchEngine.search(effective);
@@ -654,42 +915,99 @@ export class RegistryManager implements IRegistry {
         });
       }
       if (!found.ok) return found;
-      return this.verifiedHits(found.value, effective.filter);
+      const verified = await this.verifiedHits(found.value);
+      if (!verified.ok) return verified;
+      return Ok(relativeScores(this.highlighted(verified.value, effective)));
     }
 
-    // Fallback to basic text matching in backend. The page is cut after
-    // matching, not before: paginating the unfiltered artefacts returned a
-    // short or empty page while matches sat on the next one.
-    const findResult = await this.backend.find({
-      filter: effective.filter,
-      sort: effective.sort,
+    let native: Result<SearchResult[]>;
+    try {
+      native = await this.backend.search(effective);
+    } catch (error) {
+      native = Err({
+        code: ErrorCode.REGISTRY_ERROR,
+        message: `The backend search failed: ${error instanceof Error ? error.message : String(error)}`,
+        cause: error instanceof Error ? error : undefined,
+      });
+    }
+    if (!native.ok) return native;
+    return Ok(relativeScores(this.highlighted(native.value, effective)));
+  }
+
+  /**
+   * How many artefacts `search` matches, whatever the page: the same
+   * criteria, corpus, access narrowing and refusals, counted by the same
+   * engine.
+   */
+  async searchCount(criteria: SearchCriteria): Promise<Result<number>> {
+    const prepared = this.searchCriteria(criteria);
+    if (!prepared.ok) return prepared;
+    const effective: SearchCriteria = {
+      ...prepared.value,
+      pagination: undefined,
+    };
+    try {
+      if (this.searchEngine) {
+        const usable = await this.searchIndexUsable();
+        if (!usable.ok) return usable;
+        return await this.searchEngine.count(effective);
+      }
+      return await this.backend.searchCount(effective);
+    } catch (error) {
+      return Err({
+        code: ErrorCode.REGISTRY_ERROR,
+        message: `The search count failed: ${error instanceof Error ? error.message : String(error)}`,
+        cause: error instanceof Error ? error : undefined,
+      });
+    }
+  }
+
+  /** The criteria every engine receives: words checked, corpus and access forced. */
+  private searchCriteria(criteria: SearchCriteria): Result<SearchCriteria> {
+    const terms = searchTerms(criteria.query);
+    if (!terms.ok) return terms;
+    const corpus = searchCorpusFilter(criteria.filter);
+    if (!corpus.ok) return corpus;
+    const scoped = this.scoped(corpus.value);
+    if (!scoped.ok) return scoped;
+    return Ok({ ...criteria, filter: scoped.value });
+  }
+
+  /**
+   * Whether the engine's index may be searched: not while the backend — the
+   * state every process reads — records it out of step, nor when that state
+   * cannot be read, nor in a process that could not record it.
+   */
+  private async searchIndexUsable(): Promise<Result<void>> {
+    if (!this.shared.searchIndexTrusted) return Err(searchIndexOutOfStep());
+    let stored: Awaited<ReturnType<IBackend['readRegistryState']>>;
+    try {
+      stored = await this.backend.readRegistryState('search_index_stale');
+    } catch (error) {
+      return Err(
+        searchIndexOutOfStep({
+          code: ErrorCode.REGISTRY_ERROR,
+          message: error instanceof Error ? error.message : String(error),
+        })
+      );
+    }
+    if (!stored.ok) return Err(searchIndexOutOfStep(stored.error));
+    if (stored.value === null) return Ok(undefined);
+    const parsed = parseIndexState('search_index_stale', stored.value.value);
+    return Err(searchIndexOutOfStep(parsed.ok ? undefined : parsed.error));
+  }
+
+  /** Highlights from the stored artefact, never an engine's copy. */
+  private highlighted(
+    results: readonly SearchResult[],
+    criteria: SearchCriteria
+  ): SearchResult[] {
+    return results.map((result) => {
+      const { highlights: _engine, ...rest } = result;
+      if (!criteria.highlight || !result.artifact) return rest;
+      const marked = highlightsFor(result.artifact, criteria);
+      return marked.ok ? { ...rest, highlights: marked.value } : rest;
     });
-    if (!findResult.ok) return Err(findResult.error);
-
-    const query = criteria.query.toLowerCase();
-    const fields = criteria.fields ?? DEFAULT_SEARCH_FIELDS;
-    const filtered = findResult.value.filter((artifact) =>
-      fields.some((field) =>
-        searchableText(artifact, field).some((text) =>
-          text.toLowerCase().includes(query)
-        )
-      )
-    );
-    const page = criteria.pagination
-      ? filtered.slice(
-          criteria.pagination.offset,
-          criteria.pagination.offset + criteria.pagination.limit
-        )
-      : filtered;
-
-    return Ok(
-      page.map((artifact) => ({
-        id: artifact.id,
-        artifact,
-        score: 1.0,
-        highlights: undefined,
-      }))
-    );
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -734,9 +1052,15 @@ export class RegistryManager implements IRegistry {
    * again is idempotent while the source is the one recorded.
    */
   async publish(artifactId: string, version: string): Promise<Result<boolean>> {
-    const current = await this.authorized(artifactId, 'publish');
+    const current = await this.authorized(
+      artifactId,
+      'publish',
+      'artifact.publish'
+    );
     if (!current.ok) return Err(current.error);
     const artifact = current.value;
+    const member = await this.publishesInScope(artifact, 'artifact.publish');
+    if (!member.ok) return Err(member.error);
 
     const stored = artifact.metadata.version;
     if (version !== stored) {
@@ -749,23 +1073,32 @@ export class RegistryManager implements IRegistry {
       );
     }
 
-    const recorded = await this.recordSnapshot(
+    return this.audited(
+      'artifact.publish',
       artifactId,
-      stored,
-      artifact.source,
-      artifact.files
-    );
-    if (!recorded.ok) return Err(recorded.error);
+      { version: stored },
+      async (): Promise<Result<boolean>> => {
+        const recorded = await this.recordSnapshot(
+          artifactId,
+          stored,
+          artifact.source,
+          artifact.files,
+          artifact.manifest,
+          artifact.signature
+        );
+        if (!recorded.ok) return Err(recorded.error);
 
-    if (!artifact.published) {
-      const flipped = await this.backend.update(artifactId, {
-        published: true,
-      });
-      if (!flipped.ok) return Err(flipped.error);
-      const after = await this.afterWrite('update', flipped.value);
-      if (!after.ok) return Err(after.error);
-    }
-    return Ok(true);
+        if (!artifact.published) {
+          const flipped = await this.backend.update(artifactId, {
+            published: true,
+          });
+          if (!flipped.ok) return Err(flipped.error);
+          const after = await this.afterWrite('update', flipped.value);
+          if (!after.ok) return Err(after.error);
+        }
+        return Ok(true);
+      }
+    );
   }
 
   /**
@@ -783,7 +1116,7 @@ export class RegistryManager implements IRegistry {
       const problem = yankReasonProblem(reason);
       if (problem) return Err(validationError(problem));
     }
-    const recorded = await this.yankable(artifactId, version);
+    const recorded = await this.yankable(artifactId, version, 'version.yank');
     if (!recorded.ok) return recorded;
     if (!recorded.value.published) {
       return Err(
@@ -792,24 +1125,33 @@ export class RegistryManager implements IRegistry {
         )
       );
     }
-    const yanked = await this.backend.setVersionYank(artifactId, version, {
-      // Yanking again replaces the reason; when it was withdrawn stays.
-      at: recorded.value.yankedAt ?? new Date(),
-      ...(reason !== undefined && { reason }),
-    });
-    return this.afterYank(artifactId, yanked);
+    return this.audited(
+      'version.yank',
+      artifactId,
+      { version, ...(reason !== undefined && { reason }) },
+      async () => {
+        const yanked = await this.backend.setVersionYank(artifactId, version, {
+          // Yanking again replaces the reason; when it was withdrawn stays.
+          at: recorded.value.yankedAt ?? new Date(),
+          ...(reason !== undefined && { reason }),
+        });
+        return this.afterYank(artifactId, yanked);
+      }
+    );
   }
 
   /** Withdraws a yank (ADR-065); a no-op on a version that is not yanked. */
   async unyank(artifactId: string, version: string): Promise<Result<Version>> {
-    const recorded = await this.yankable(artifactId, version);
+    const recorded = await this.yankable(artifactId, version, 'version.unyank');
     if (!recorded.ok || !recorded.value.yanked) return recorded;
-    const restored = await this.backend.setVersionYank(
-      artifactId,
-      version,
-      null
-    );
-    return this.afterYank(artifactId, restored);
+    return this.audited('version.unyank', artifactId, { version }, async () => {
+      const restored = await this.backend.setVersionYank(
+        artifactId,
+        version,
+        null
+      );
+      return this.afterYank(artifactId, restored);
+    });
   }
 
   /**
@@ -821,14 +1163,11 @@ export class RegistryManager implements IRegistry {
   accounts(): AccountStore {
     const backend = this.backend;
     return {
-      createAccount: (account) => backend.createAccount(account),
+      ...this.auditedAccounts(),
       readAccount: (id) => backend.readAccount(id),
       findAccount: (lookup) => backend.findAccount(lookup),
-      updateAccount: (id, update) => backend.updateAccount(id, update),
-      deleteAccount: (id) => backend.deleteAccount(id),
       saveSession: (session, bounds) => backend.saveSession(session, bounds),
       takeSession: (digest, now) => backend.takeSession(digest, now),
-      deleteSessions: (accountId) => backend.deleteSessions(accountId),
     };
   }
 
@@ -894,9 +1233,13 @@ export class RegistryManager implements IRegistry {
       naming.value.owned.length === 0 &&
       naming.value.granted.length === 0
     ) {
+      // Stars it left (an erasure before they went with the account) are
+      // still removed; nothing else names it.
+      const cleared = await this.auditedAccounts().deleteAccount(id);
+      if (!cleared.ok) return cleared;
       return Err({
         code: ErrorCode.NOT_FOUND,
-        message: `Account "${id}" not found, and no artifact names it`,
+        message: `Account "${id}" not found, and no artifact names it (any star it left is removed)`,
       });
     }
     if (naming.value.owned.length > 0 && target === undefined) {
@@ -939,10 +1282,10 @@ export class RegistryManager implements IRegistry {
       ungranted += 1;
     }
 
-    if (exists) {
-      const deleted = await this.backend.deleteAccount(id);
-      if (!deleted.ok) return partial(deleted.error);
-    }
+    // Also for an id whose account is already gone: the backend removes
+    // the stars it gave, which an erasure before ADR-065's fix left behind.
+    const deleted = await this.auditedAccounts().deleteAccount(id);
+    if (!deleted.ok) return partial(deleted.error);
 
     // What the account created while it was being scanned: after the
     // deletion no token names it, so nothing can be added past this pass.
@@ -971,6 +1314,420 @@ export class RegistryManager implements IRegistry {
       ungranted += 1;
     }
     return Ok({ reassigned, ungranted, orphaned });
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              ABUSE REPORTS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * Files an abuse report on an artefact this principal may read and holds
+   * no write grant on (`src/registry/reports.ts`, Q1): its owner and editors
+   * yank or update it instead, and an administrator — the CLI, which holds the
+   * store — resolves reports and does not file them (Q6). An artefact the
+   * principal may not read, or a deleted one, is `NOT_FOUND`, as a missing
+   * one is. Duplicates and the daily quota are refused by the store (Q3).
+   * The report changes nothing about the artefact (Q5); the audit trail
+   * records its id, never its reason (Q4).
+   */
+  async report(
+    artifactId: string,
+    input: { readonly reason: string; readonly version?: string }
+  ): Promise<Result<ArtifactReport>> {
+    const problem = reportReasonProblem(input.reason);
+    if (problem) return Err(validationError(problem));
+    if (
+      input.version !== undefined &&
+      (typeof input.version !== 'string' || input.version.trim() === '')
+    ) {
+      return Err(validationError('A reported version cannot be empty'));
+    }
+    if (this.principal.admin === true) {
+      return this.deny('report.file', artifactId, {
+        code: ErrorCode.FORBIDDEN,
+        message:
+          'An administrator does not file reports: it resolves them, and withdraws a version with a yank',
+      });
+    }
+    const current = await this.readableLive(artifactId, 'report.file');
+    if (!current.ok) return current;
+    const role = roleOf(current.value.access, this.principal.id);
+    if (role === 'owner' || role === 'editor') {
+      return this.deny('report.file', artifactId, {
+        code: ErrorCode.FORBIDDEN,
+        message: `Principal "${this.principal.id}" holds a write grant on artifact "${artifactId}": yank or update it instead of reporting it`,
+      });
+    }
+    if (input.version !== undefined) {
+      const version = await this.getVersion(artifactId, input.version);
+      if (!version.ok) return version;
+      if (version.value === null) {
+        return Err({
+          code: ErrorCode.NOT_FOUND,
+          message: `Version "${input.version}" of artifact "${artifactId}" is not recorded`,
+        });
+      }
+    }
+    const now = new Date();
+    const swept = await this.sweepReporters(now);
+    if (!swept.ok) return swept;
+    const id = randomUUID();
+    return this.audited(
+      'report.file',
+      artifactId,
+      { report: id, version: input.version ?? null },
+      () =>
+        this.backend.fileReport(
+          {
+            id,
+            artifactId,
+            version: input.version ?? null,
+            reporterPrincipalId: this.principal.id,
+            reason: input.reason,
+            filedAt: now,
+          },
+          { since: reportWindowStart(now), limit: REPORTS_PER_DAY }
+        )
+    );
+  }
+
+  /**
+   * One page of the reports this principal may see, newest first (Q2):
+   *
+   * - an administrator sees every report, as stored;
+   * - with `artifactId`, the owner and editors of that artefact see the
+   *   reports on it with neither reporter nor resolver;
+   * - otherwise a principal sees the reports it filed, without the resolver.
+   *
+   * Nobody else sees anything: a page of none, never a refusal that would
+   * tell an id apart.
+   */
+  async listReports(
+    query: {
+      readonly artifactId?: string;
+      readonly status?: ReportStatus;
+      readonly offset?: number;
+      readonly limit?: number;
+    } = {}
+  ): Promise<Result<ArtifactReport[]>> {
+    const page: ReportQuery = {
+      offset: query.offset ?? 0,
+      limit: query.limit ?? DEFAULT_REPORT_PAGE,
+      ...(query.artifactId !== undefined && { artifactId: query.artifactId }),
+      ...(query.status !== undefined && { status: query.status }),
+    };
+    const problem = reportQueryProblem(page);
+    if (problem) return Err(validationError(problem));
+    const swept = await this.sweepReporters(new Date());
+    if (!swept.ok) return swept;
+    if (this.principal.admin === true) return this.backend.listReports(page);
+
+    const me = this.principal.id;
+    const own = (report: ArtifactReport): ArtifactReport => ({
+      ...report,
+      resolvedBy: null,
+    });
+    if (page.artifactId !== undefined) {
+      // From the backend, never the cache: the grant decided on is the one
+      // stored now.
+      const stored = await this.backend.read(page.artifactId);
+      if (!stored.ok) return stored;
+      const role =
+        stored.value === null ? null : roleOf(stored.value.access, me);
+      if (role === 'owner' || role === 'editor') {
+        const listed = await this.backend.listReports(page);
+        if (!listed.ok) return listed;
+        return Ok(
+          listed.value.map((report) =>
+            report.reporterPrincipalId === me
+              ? own(report)
+              : redactedReport(report)
+          )
+        );
+      }
+    }
+    const listed = await this.backend.listReports({
+      ...page,
+      reporterPrincipalId: me,
+    });
+    if (!listed.ok) return listed;
+    return Ok(listed.value.map(own));
+  }
+
+  /**
+   * Closes an open report with a note. Administrators only (Q2): no HTTP
+   * route reaches it. The artefact is not touched (Q5): withdraw a version
+   * with `yank`, an artefact with `delete`.
+   */
+  async resolveReport(
+    id: string,
+    note: string
+  ): Promise<Result<ArtifactReport>> {
+    const refused = this.adminOnly('resolve reports');
+    if (refused) return refused;
+    const problem = reportResolutionProblem(note);
+    if (problem) return Err(validationError(problem));
+    const stored = await this.backend.readReport(id);
+    if (!stored.ok) return stored;
+    if (stored.value === null) {
+      return Err({
+        code: ErrorCode.NOT_FOUND,
+        message: `Report "${id}" not found`,
+      });
+    }
+    return this.audited(
+      'report.resolve',
+      stored.value.artifactId,
+      { report: id },
+      () =>
+        this.backend.resolveReport(id, {
+          resolvedBy: this.principal.id,
+          resolvedAt: new Date(),
+          resolution: note,
+        })
+    );
+  }
+
+  /**
+   * How many reports are open: the signal an operator watches (Q5).
+   * Administrators only.
+   */
+  async countOpenReports(): Promise<Result<number>> {
+    const refused = this.adminOnly('count reports');
+    if (refused) return refused;
+    return this.backend.countReports({ status: 'open' });
+  }
+
+  /**
+   * Sets to null now the reporter of every report resolved more than
+   * `REPORTER_RETENTION_DAYS` ago (Q4) — what every report operation also
+   * does first. Administrators only, and recorded.
+   */
+  async forgetReporters(): Promise<Result<number>> {
+    const refused = this.adminOnly('forget reporters');
+    if (refused) return refused;
+    const before = reporterRetentionCutoff(new Date());
+    return this.audited(
+      'report.forget',
+      null,
+      { before: before.toISOString() },
+      () => this.backend.forgetReporters(before)
+    );
+  }
+
+  /** The retention of reporters, applied before a report is read or filed. */
+  private async sweepReporters(now: Date): Promise<Result<number>> {
+    return this.backend.forgetReporters(reporterRetentionCutoff(now));
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              ORGANISATIONS (ADR-079)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * An organisation, for an administrator or one of its members. Anyone else
+   * is refused the same way whether it exists or not: membership is not
+   * disclosed, nor whether a name is claimed.
+   */
+  async readOrg(name: string): Promise<Result<Organization | null>> {
+    const problem = orgNameProblem(name);
+    if (problem) return Err(validationError(problem));
+    const read = await this.backend.readOrg(name);
+    if (!read.ok || this.principal.admin === true) return read;
+    if (read.value !== null && read.value.members.includes(this.principal.id)) {
+      return read;
+    }
+    return Err(this.notAMember(name));
+  }
+
+  /**
+   * Replaces the members of an organisation (ADR-079). A member may; an
+   * administrator may, and may give members to an organisation nobody has
+   * claimed yet — how one whose names were created before ADR-079 gets an
+   * owner. The list is never empty.
+   */
+  async setOrgMembers(
+    name: string,
+    members: readonly string[]
+  ): Promise<Result<Organization>> {
+    const problem = orgNameProblem(name) ?? orgMembersProblem(members);
+    if (problem) return Err(validationError(problem));
+    const existing = await this.backend.readOrg(name);
+    if (!existing.ok) return existing;
+    const member =
+      existing.value !== null &&
+      existing.value.members.includes(this.principal.id);
+    if (this.principal.admin !== true && !member) {
+      return this.deny('org.members', null, this.notAMember(name), {
+        org: name,
+      });
+    }
+    return this.audited(
+      'org.members',
+      null,
+      { org: name, members: [...members] },
+      async () => {
+        if (existing.value === null) {
+          const claimed = await this.backend.claimOrg(name, members[0]!);
+          if (!claimed.ok) return claimed;
+        }
+        return this.backend.setOrgMembers(name, members);
+      }
+    );
+  }
+
+  /**
+   * Whether the organisation of an artefact is claimed (ADR-079 D10): what
+   * an installer asks before trusting a scoped name, since only a name under
+   * a claimed organisation was created by one of its members. Needs nothing
+   * but the right to read the artefact — installing is a public read, and
+   * membership gates publishing only. An artefact this principal may not
+   * read is `NOT_FOUND`, as `read` answers; the organisation's members are
+   * never disclosed (`readOrg` is the membership-gated view).
+   */
+  async scopeStanding(
+    artifactId: string
+  ): Promise<Result<'unscoped' | 'claimed' | 'unclaimed'>> {
+    const readable = await this.read(artifactId);
+    if (!readable.ok) return readable;
+    if (readable.value === null) return Err(notFound(artifactId));
+    const scope = parseScopedName(readable.value.metadata.name);
+    if (scope === null) return Ok('unscoped');
+    const org = await this.backend.readOrg(scope.org);
+    if (!org.ok) return org;
+    return Ok(org.value === null ? 'unclaimed' : 'claimed');
+  }
+
+  /**
+   * The scoped name an artefact is created with, null when it has none, or
+   * the refusal: a malformed scoped name, a slug other than the scoped name,
+   * or a slug that poses as one on an artefact that is not scoped.
+   */
+  private scopeOf(metadata: {
+    readonly name: string;
+    readonly slug?: string;
+  }): Result<ScopedName | null> {
+    if (isScoped(metadata.name)) {
+      const problem = scopedNameProblem(metadata.name);
+      if (problem) return Err(validationError(problem));
+      if (metadata.slug !== undefined && metadata.slug !== metadata.name) {
+        return Err(
+          validationError(
+            `A scoped artifact is addressed by its name: its slug is "${metadata.name}" or nothing, not "${metadata.slug}"`
+          )
+        );
+      }
+      return Ok(parseScopedName(metadata.name));
+    }
+    if (metadata.slug !== undefined && isScoped(metadata.slug)) {
+      return Err(
+        validationError(
+          `A slug starting with "@" is a scoped name, kept for artifacts named "${metadata.slug}"`
+        )
+      );
+    }
+    return Ok(null);
+  }
+
+  /**
+   * Admits the acting principal to create a name under `@org/`: a member of
+   * the organisation, or — when nobody holds it — its first claimant, unless
+   * names under it already belong to someone else. No principal is exempt,
+   * administrators included: they give membership with `setOrgMembers`.
+   */
+  private async orgGate(
+    scope: ScopedName,
+    action: AuditAction
+  ): Promise<Result<void>> {
+    const org = scope.org;
+    const existing = await this.backend.readOrg(org);
+    if (!existing.ok) return existing;
+    if (existing.value !== null) {
+      return this.admitMember(existing.value, action);
+    }
+
+    // Names created under `@org/` before anybody held it (an import, or a
+    // store older than ADR-079): a claimant who does not own them all would
+    // take over a namespace others already publish in.
+    const all = await this.backend.find({});
+    if (!all.ok) return all;
+    const foreign = all.value.find(
+      (artifact) =>
+        parseScopedName(artifact.metadata.name)?.org === org &&
+        artifact.access?.owner !== this.principal.id
+    );
+    if (foreign !== undefined) {
+      return this.deny(
+        action,
+        null,
+        {
+          code: ErrorCode.FORBIDDEN,
+          message:
+            `Organisation @${org} is not claimed, but artifacts under it belong to others: ` +
+            `it cannot be claimed by publishing. An administrator gives it members (pcl registry org set).`,
+        },
+        { org }
+      );
+    }
+
+    const claim = await this.audited('org.claim', null, { org }, () =>
+      this.backend.claimOrg(org, this.principal.id)
+    );
+    if (!claim.ok) return claim;
+    // Lost to a concurrent claim: what decides is the winner's membership.
+    return claim.value.claimed
+      ? Ok(undefined)
+      : this.admitMember(claim.value.org, action);
+  }
+
+  /**
+   * For an artefact under `@org/`, that the acting principal is a member of
+   * `@org`. Nothing is claimed here: an organisation nobody holds — names
+   * written before ADR-079, or imported — admits no publisher until an
+   * administrator gives it members.
+   */
+  private async publishesInScope(
+    artifact: Artifact,
+    action: AuditAction
+  ): Promise<Result<void>> {
+    const scope = parseScopedName(artifact.metadata.name);
+    if (scope === null) return Ok(undefined);
+    const org = await this.backend.readOrg(scope.org);
+    if (!org.ok) return org;
+    if (org.value === null) {
+      return this.deny(
+        action,
+        artifact.id,
+        {
+          code: ErrorCode.FORBIDDEN,
+          message:
+            `Organisation @${scope.org} has no members, so nothing is published under it. ` +
+            `An administrator gives it members (pcl registry org set).`,
+        },
+        { org: scope.org }
+      );
+    }
+    return this.admitMember(org.value, action, artifact.id);
+  }
+
+  private async admitMember(
+    org: Organization,
+    action: AuditAction,
+    artifactId: string | null = null
+  ): Promise<Result<void>> {
+    if (org.members.includes(this.principal.id)) return Ok(undefined);
+    return this.deny(action, artifactId, this.notAMember(org.name), {
+      org: org.name,
+    });
+  }
+
+  private notAMember(org: string): PCLError {
+    return {
+      code: ErrorCode.FORBIDDEN,
+      message:
+        `Principal "${this.principal.id}" is not a member of organisation @${org}: ` +
+        `only its members create names under @${org}/ and manage it.`,
+    };
   }
 
   private adminOnly(what: string): Result<never> | null {
@@ -1003,9 +1760,10 @@ export class RegistryManager implements IRegistry {
   /** The recorded version, if this principal may yank versions of the artefact. */
   private async yankable(
     artifactId: string,
-    version: string
+    version: string,
+    audit: AuditAction
   ): Promise<Result<Version>> {
-    const current = await this.authorized(artifactId, 'yank');
+    const current = await this.authorized(artifactId, 'yank', audit);
     if (!current.ok) return current;
     if (current.value.deleted) {
       return Err(
@@ -1106,6 +1864,184 @@ export class RegistryManager implements IRegistry {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
+  //                              AUDIT TRAIL (ADR-075)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * One page of the audit trail, newest first. Administrators only: the
+   * trail names every principal and every client address (ADR-059 D7).
+   */
+  async queryAudit(query: AuditQuery): Promise<Result<AuditEntry[]>> {
+    const refused = this.adminOnly('read the audit trail');
+    if (refused) return refused;
+    const problem = auditQueryProblem(query);
+    if (problem !== null) return Err(validationError(problem));
+    return this.backend.queryAudit(query);
+  }
+
+  /**
+   * Removes every entry older than the retention window now. Administrators
+   * only, and itself recorded.
+   */
+  async purgeAudit(): Promise<Result<number>> {
+    const refused = this.adminOnly('purge the audit trail');
+    if (refused) return refused;
+    const before = auditCutoff(this.settings.auditRetentionDays, new Date());
+    return this.audited(
+      'audit.purge',
+      null,
+      { before: before.toISOString() },
+      () => this.backend.purgeAudit(before)
+    );
+  }
+
+  /** The retention window this manager applies, in days. */
+  get auditRetentionDays(): number {
+    return this.settings.auditRetentionDays;
+  }
+
+  /** Stores one entry; an `Err` means it is not stored. */
+  private async record(
+    action: AuditAction,
+    outcome: AuditOutcome,
+    artifactId: string | null,
+    details: Readonly<Record<string, AuditDetail>>
+  ): Promise<Result<void>> {
+    const at = new Date();
+    const origin = currentAuditOrigin();
+    const entry: AuditEntry = {
+      id: nextAuditId(at.getTime()),
+      at,
+      principal: this.principal.id,
+      action,
+      outcome,
+      artifactId,
+      details,
+      ipAddress: origin.ipAddress,
+      userAgent: origin.userAgent,
+    };
+    let written: Result<void>;
+    try {
+      written = await this.backend.appendAudit(entry, {
+        before: auditCutoff(this.settings.auditRetentionDays, at),
+        limit: AUDIT_SWEEP_LIMIT,
+      });
+    } catch (error) {
+      written = Err({
+        code: ErrorCode.REGISTRY_ERROR,
+        message: error instanceof Error ? error.message : String(error),
+        cause: error instanceof Error ? error : undefined,
+      });
+    }
+    if (written.ok) return written;
+    return Err({
+      code: ErrorCode.REGISTRY_ERROR,
+      message: `The audit trail could not record ${action} (${outcome}), so it is refused: ${written.error.message}`,
+      cause: written.error,
+      details: { audit: true },
+    });
+  }
+
+  /**
+   * Runs `effect` between its `authorized` entry and its `completed` or
+   * `failed` one. No entry, no effect. An effect that answers an `Err` with
+   * `details.committed` did change the store, and is recorded `completed`.
+   * A completed change whose closing entry cannot be written answers that
+   * failure with `details.committed: true`.
+   */
+  private async audited<T>(
+    action: AuditAction,
+    artifactId: string | null,
+    details: Readonly<Record<string, AuditDetail>>,
+    effect: () => Promise<Result<T>>,
+    idOf?: (value: T) => string | null
+  ): Promise<Result<T>> {
+    const opened = await this.record(action, 'authorized', artifactId, details);
+    if (!opened.ok) return opened;
+
+    let outcome: Result<T>;
+    try {
+      outcome = await effect();
+    } catch (error) {
+      await this.record(action, 'failed', artifactId, {
+        ...details,
+        error: 'EXCEPTION',
+      });
+      throw error;
+    }
+
+    if (!outcome.ok && outcome.error.details?.committed !== true) {
+      // The attempt is already on record; the effect's own error is the answer.
+      await this.record(action, 'failed', artifactId, {
+        ...details,
+        error: outcome.error.code,
+      });
+      return outcome;
+    }
+
+    const closed = await this.record(
+      action,
+      'completed',
+      outcome.ok && idOf ? idOf(outcome.value) : artifactId,
+      outcome.ok ? details : { ...details, error: outcome.error.code }
+    );
+    if (!closed.ok) {
+      return Err({
+        ...closed.error,
+        details: { ...closed.error.details, committed: true },
+      });
+    }
+    return outcome;
+  }
+
+  /** Records a refusal, and answers it — or the audit failure. */
+  private async deny<T>(
+    action: AuditAction,
+    artifactId: string | null,
+    refusal: PCLError,
+    details: Readonly<Record<string, AuditDetail>> = {}
+  ): Promise<Result<T>> {
+    const recorded = await this.record(action, 'denied', artifactId, {
+      ...details,
+      error: refusal.code,
+    });
+    return recorded.ok ? Err(refusal) : recorded;
+  }
+
+  /** The account operations of `accounts()`, each recorded. */
+  private auditedAccounts(): Pick<
+    AccountStore,
+    'createAccount' | 'updateAccount' | 'deleteAccount' | 'deleteSessions'
+  > {
+    const backend = this.backend;
+    return {
+      createAccount: (account) =>
+        this.audited('account.create', null, { account: account.id }, () =>
+          backend.createAccount(account)
+        ),
+      updateAccount: (id, update) =>
+        this.audited(
+          'account.update',
+          null,
+          {
+            account: id,
+            // Which fields, never their values: a hash is a secret.
+            fields: update.passwordHash !== undefined ? ['password'] : [],
+          },
+          () => backend.updateAccount(id, update)
+        ),
+      deleteAccount: (id) =>
+        this.audited('account.delete', null, { account: id }, () =>
+          backend.deleteAccount(id)
+        ),
+      deleteSessions: (accountId) =>
+        this.audited('session.revoke', null, { account: accountId }, () =>
+          backend.deleteSessions(accountId)
+        ),
+    };
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
   //                              AUTHORIZATION
   // ═══════════════════════════════════════════════════════════════════════════
 
@@ -1126,19 +2062,23 @@ export class RegistryManager implements IRegistry {
    */
   private async authorized(
     id: string,
-    action: RegistryAction
+    action: RegistryAction,
+    audit?: AuditAction
   ): Promise<Result<Artifact>> {
     // From the backend, never the cache: a decision is taken on the access
     // list as stored now, not on a copy another process may have changed.
     const stored = await this.backend.read(id);
     if (!stored.ok) return stored;
     const artifact = stored.value;
-    if (artifact === null || !this.may('read', artifact)) {
-      return Err(notFound(id));
-    }
-    if (!this.may(action, artifact))
-      return Err(this.forbidden(action, artifact));
-    return Ok(artifact);
+    if (artifact === null) return Err(notFound(id));
+    const readable = this.may('read', artifact);
+    if (readable && this.may(action, artifact)) return Ok(artifact);
+    // Absent to a principal that may not read it; recorded either way, for
+    // the administrators who read the trail (ADR-075).
+    const refusal = readable ? this.forbidden(action, artifact) : notFound(id);
+    return audit === undefined
+      ? Err(refusal)
+      : this.deny(audit, id, refusal, { action });
   }
 
   /** The filter narrowed to what this principal may read. */
@@ -1178,8 +2118,7 @@ export class RegistryManager implements IRegistry {
    * hit it kept after a missed delete or an access change must not surface.
    */
   private async verifiedHits(
-    hits: readonly SearchResult[],
-    filter: QueryFilter | undefined
+    hits: readonly SearchResult[]
   ): Promise<Result<SearchResult[]>> {
     const verified: SearchResult[] = [];
     for (const hit of hits) {
@@ -1189,7 +2128,9 @@ export class RegistryManager implements IRegistry {
       if (!stored.ok) return stored;
       const artifact = stored.value;
       if (artifact === null || !this.may('read', artifact)) continue;
-      if (artifact.deleted && filter?.deleted !== true) continue;
+      // The corpus is published and live: an index copy saying otherwise
+      // is out of date, never an answer.
+      if (!isSearchable(artifact)) continue;
       verified.push({ ...hit, id, artifact });
     }
     return Ok(verified);
@@ -1200,40 +2141,117 @@ export class RegistryManager implements IRegistry {
   // ═══════════════════════════════════════════════════════════════════════════
 
   /**
-   * Records `version` with `source` and `files`, or confirms it is already
-   * recorded with exactly those. A recorded version is immutable, its files
-   * as much as its source (ADR-067 D12).
+   * Records `version` with `source`, `files` and `manifest`, or confirms it
+   * is already recorded with exactly those. A recorded version is immutable,
+   * its files (ADR-067 D12) and its manifest (ADR-077 C1) as much as its
+   * source. A new version is recorded only when everything its manifest
+   * names is published (ADR-077 D3, C3). The artefact's signature is frozen
+   * with the version (ADR-081): a consumer verifies the version it fetched,
+   * never only the head. A version already recorded keeps the signature it
+   * was recorded with.
    */
   private async recordSnapshot(
     artifactId: string,
     version: string,
     source: string,
-    files: Artifact['files']
+    files: Artifact['files'],
+    manifest: Artifact['manifest'],
+    signature: Artifact['signature']
   ): Promise<Result<void>> {
     const existing = await this.backend.getVersion(artifactId, version);
     if (!existing.ok) return existing;
     if (existing.value !== null) {
       if (
         existing.value.source === source &&
-        sameArtifactFiles(existing.value.files, files)
+        sameArtifactFiles(existing.value.files, files) &&
+        sameManifest(existing.value.manifest, manifest)
       ) {
         return Ok(undefined);
       }
       return Err(
         validationError(
-          `Version "${version}" of artifact "${artifactId}" is already published with other source or files; ` +
+          `Version "${version}" of artifact "${artifactId}" is already published with other source, files or manifest; ` +
             `a published version cannot change — give the new source a new version number.`
         )
       );
     }
+    const unpublished = await this.unpublishedRequirements(manifest);
+    if (!unpublished.ok) return unpublished;
     const created = await this.backend.createVersion({
       artifactId,
       version,
       source,
       ...(files !== undefined && { files }),
+      // Always present on a version recorded under ADR-077, `{}` when it
+      // declares nothing: absent then means only "recorded before", unknown.
+      manifest: recordedManifest(manifest),
+      ...(signature !== undefined && { signature }),
       published: true,
     });
     return created.ok ? Ok(undefined) : created;
+  }
+
+  /**
+   * Refuses a manifest naming a requirement no published, non-yanked version
+   * of a live artefact satisfies (ADR-077 D3): a published version never
+   * depends on a draft, directly or — since each published version passed
+   * this check and never changes — transitively (C3). The versions that do
+   * exist are named only for an artefact this principal may read.
+   */
+  private async unpublishedRequirements(
+    manifest: Artifact['manifest']
+  ): Promise<Result<void>> {
+    const required = [
+      ...Object.entries(manifest?.dependencies ?? {}).map(
+        ([name, range]) => ({ kind: 'dependency', name, range }) as const
+      ),
+      ...Object.entries(manifest?.peerDependencies ?? {}).map(
+        ([name, range]) => ({ kind: 'peer dependency', name, range }) as const
+      ),
+    ];
+    if (required.length === 0) return Ok(undefined);
+
+    const live = await this.backend.find({ filter: { deleted: false } });
+    if (!live.ok) return live;
+    const problems: string[] = [];
+    for (const { kind, name, range } of required) {
+      const target = name.toLowerCase();
+      const named = live.value.filter(
+        (artifact) =>
+          artifact.metadata.name.toLowerCase() === target ||
+          artifact.metadata.slug?.toLowerCase() === target
+      );
+      const published: string[] = [];
+      let readable = false;
+      for (const artifact of named) {
+        readable ||= this.may('read', artifact);
+        const versions = await this.backend.listVersions(artifact.id);
+        if (!versions.ok) return versions;
+        for (const recorded of versions.value) {
+          if (recorded.published && !recorded.yanked) {
+            published.push(recorded.version);
+          }
+        }
+      }
+      if (published.some((version) => satisfies(version, range))) continue;
+      const known = [...new Set(published)].sort();
+      problems.push(
+        `the ${kind} "${name}" ${range} is satisfied by no published version` +
+          (!readable
+            ? ' (no published artifact of that name)'
+            : known.length > 0
+              ? ` (published: ${known.join(', ')})`
+              : ' (none is published, or every one is yanked)')
+      );
+    }
+    return problems.length === 0
+      ? Ok(undefined)
+      : Err({
+          ...validationError(
+            `Cannot publish: ${problems.join('; ')}. Publish each requirement first: a published version never depends on a draft (ADR-077).`
+          ),
+          details: { field: 'manifest' },
+        });
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1347,35 +2365,144 @@ export class RegistryManager implements IRegistry {
 
   /**
    * Keeps the search index in step with a committed write. A failure is
-   * returned rather than ignored: an index that missed a delete keeps
-   * answering with the deleted artefact.
+   * returned, `details.committed: true`, and recorded where every process
+   * reads it (security review of ADR-074):
+   *
+   * - an index write that failed is followed by a removal: if that succeeds
+   *   the artefact is only missing from the index — recorded as
+   *   `search_index_missing`, search stays up, the next reindex repairs it —
+   *   so a crafted artefact the engine rejects cannot take search down;
+   * - a removal that failed may leave text that must not be searchable:
+   *   recorded as `search_index_stale`, and every search refuses until
+   *   `pcl registry reindex`.
    */
   private async indexed(
     write: 'create' | 'update' | 'delete',
     artifactId: string,
     call: (engine: ISearchEngine) => Promise<Result<void>>
   ): Promise<Result<void>> {
-    if (!this.searchEngine) return Ok(undefined);
-    let result: Result<void>;
-    try {
-      result = await call(this.searchEngine);
-    } catch (error) {
-      result = Err({
-        code: ErrorCode.REGISTRY_ERROR,
-        message: error instanceof Error ? error.message : String(error),
-        cause: error instanceof Error ? error : undefined,
-      });
-    }
+    const engine = this.searchEngine;
+    if (!engine) return Ok(undefined);
+    const attempt = async (
+      run: (engine: ISearchEngine) => Promise<Result<void>>
+    ): Promise<Result<void>> => {
+      try {
+        return await run(engine);
+      } catch (error) {
+        return Err({
+          code: ErrorCode.REGISTRY_ERROR,
+          message: error instanceof Error ? error.message : String(error),
+          cause: error instanceof Error ? error : undefined,
+        });
+      }
+    };
+
+    const result = await attempt(call);
     if (result.ok) return result;
+
+    let state: 'search_index_missing' | 'search_index_stale';
+    let reason: StaleReason | undefined;
+    if (write === 'delete') {
+      state = 'search_index_stale';
+      reason = 'remove_failed';
+    } else {
+      const removed = await attempt((e) => e.remove(artifactId));
+      state = removed.ok ? 'search_index_missing' : 'search_index_stale';
+      reason = removed.ok ? undefined : 'index_and_remove_failed';
+    }
+    const recorded = await this.recordIndexState(state, artifactId, reason);
+
     return Err({
       code: ErrorCode.REGISTRY_ERROR,
       message:
         `The ${write} of artifact "${artifactId}" was committed, but the ` +
-        `search index could not follow it: search may answer with the ` +
-        `previous state until the host re-indexes the artefact.`,
+        `search index could not follow it. ` +
+        (state === 'search_index_missing'
+          ? 'It is missing from search until pcl registry reindex.'
+          : 'Search is refused until pcl registry reindex.') +
+        (recorded.ok
+          ? ''
+          : ' The registry could not record this either: only this process ' +
+            'refuses to search; other processes are not protected.'),
       cause: result.error,
-      details: { committed: true, artifactId },
+      details: { committed: true, artifactId, searchIndex: state },
     });
+  }
+
+  /**
+   * Adds `artifactId` to a search-index state in the backend, by
+   * compare-and-set (bounded retries), mirrors a stale state on the engine,
+   * and leaves an audit entry `search.index.desync` — a signal an
+   * administrator reads, not an alert: nothing consumes it to page anyone.
+   * When the backend cannot record it, this process stops trusting the
+   * index.
+   */
+  private async recordIndexState(
+    key: 'search_index_missing' | 'search_index_stale',
+    artifactId: string,
+    reason: StaleReason | undefined
+  ): Promise<Result<void>> {
+    let recorded: Result<void> = Err({
+      code: ErrorCode.STATE_CONFLICT,
+      message: `The registry state "${key}" kept changing while being written`,
+    });
+    for (let attempt = 0; attempt < 5; attempt++) {
+      let current: Awaited<ReturnType<IBackend['readRegistryState']>>;
+      try {
+        current = await this.backend.readRegistryState(key);
+      } catch (error) {
+        current = Err({
+          code: ErrorCode.REGISTRY_ERROR,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+      if (!current.ok) {
+        recorded = current;
+        break;
+      }
+      const parsed = current.value
+        ? parseIndexState(key, current.value.value)
+        : null;
+      const next = withArtifact(
+        parsed?.ok ? parsed.value : null,
+        artifactId,
+        new Date(),
+        reason
+      );
+      let written: Awaited<ReturnType<IBackend['writeRegistryState']>>;
+      try {
+        written = await this.backend.writeRegistryState(
+          key,
+          serializeIndexState(next),
+          current.value?.version ?? null
+        );
+      } catch (error) {
+        written = Err({
+          code: ErrorCode.REGISTRY_ERROR,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+      if (written.ok) {
+        recorded = Ok(undefined);
+        break;
+      }
+      recorded = written;
+      if (written.error.code !== ErrorCode.STATE_CONFLICT) break;
+    }
+
+    if (key === 'search_index_stale') {
+      if (!recorded.ok) this.shared.searchIndexTrusted = false;
+      try {
+        await this.searchEngine?.markStale();
+      } catch {
+        // A mirror only: the backend state, or this process's flag, decides.
+      }
+    }
+    await this.record('search.index.desync', 'failed', artifactId, {
+      state: key,
+      recorded: recorded.ok,
+    });
+    return recorded;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1439,7 +2566,8 @@ export class RegistryManager implements IRegistry {
       }
     }
 
-    if (metadata.slug !== undefined) {
+    // A slug starting with `@` is a scoped name, checked by `scopeOf`.
+    if (metadata.slug !== undefined && !isScoped(metadata.slug)) {
       const slugRegex = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
       if (!slugRegex.test(metadata.slug)) {
         return Err(
@@ -1451,8 +2579,7 @@ export class RegistryManager implements IRegistry {
     }
 
     if (metadata.authorEmail !== undefined) {
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-      if (!emailRegex.test(metadata.authorEmail)) {
+      if (!AUTHOR_EMAIL_PATTERN.test(metadata.authorEmail)) {
         return Err(
           validationError(`Invalid email format: "${metadata.authorEmail}"`)
         );

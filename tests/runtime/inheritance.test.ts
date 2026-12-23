@@ -16,13 +16,14 @@
  */
 
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   VerifierRegistry,
   type Verifier,
 } from '../../src/runtime';
 import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
+import { analyze } from '../../src/semantic';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 function verifier(id: string): Verifier {
   return {
@@ -36,8 +37,8 @@ interface Options {
 }
 
 function build(source: string, options: Options = {}) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
   const runtime = createRuntime({
@@ -47,7 +48,7 @@ function build(source: string, options: Options = {}) {
     script: { Child: [{ content: 'ok' }] },
   });
   runtime.setDefaultProvider(provider);
-  runtime.load(parsed.value.program);
+  runtime.load(parsed.value.program, hostVouched());
   return Object.assign(runtime, { provider });
 }
 
@@ -63,7 +64,7 @@ persona Base {
   tone: formal
   depth: detailed
   max_tokens: 2048
-  skills: ["review"]
+  skills { "review" }
   tags: ["core"]
   constraints { "be brief" }
 }
@@ -92,7 +93,7 @@ describe('what a child inherits (ADR-010 D3)', () => {
 
   it('unions skills, tags and constraints', () => {
     const config = configOf(
-      `${BASE}\npersona Child extends Base {\n  skills: ["design"]\n  tags: ["review"]\n  constraints { "cite sources" }\n}`
+      `${BASE}\npersona Child extends Base {\n  skills { "design" }\n  tags: ["review"]\n  constraints { "cite sources" }\n}`
     );
 
     expect(config.skills).toEqual(['review', 'design']);
@@ -172,7 +173,7 @@ persona Base {
     ).toThrow(WorkflowConfigurationError);
   });
 
-  it('names the parent, the contract and the line to add', () => {
+  itByHost('names the parent, the contract and the line to add', () => {
     let message = '';
     try {
       build(`${GOVERNED}\npersona Child extends Base { intent: "child" }`, {
@@ -264,18 +265,29 @@ persona Child extends Base { intent: "child" }`,
     expect(config.skills).toContain('review');
   });
 
-  it('composes the parent fragment once when the child names it too', () => {
-    const config = configOf(
-      `${CAREFUL}
+  // ADR-081 D9: a child recomposing what its parent composes was deduped in
+  // silence; it is refused at the child's own mention, naming the parent.
+  it('refuses a child that recomposes its parent fragment (E_SEMANTIC_227)', () => {
+    const source = `${CAREFUL}
 persona Base requires(Careful) { intent: "base" }
-persona Child extends Base requires(Careful) { intent: "child" }`,
-      { verifiers: ['output.no-secrets'] }
-    );
-
-    expect(config.composedFrom).toEqual(['Careful']);
+persona Child extends Base requires(Careful) { intent: "child" }`;
+    const parsed = parseAnalysed(source);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
+    const analysis = analyze(parsed.value.program);
+    if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
+    const own =
+      source.indexOf('Child extends Base requires(Careful)') +
+      'Child extends Base requires('.length;
     expect(
-      config.constraints.filter((c) => c.text === 'Never guess at a number')
-    ).toHaveLength(1);
+      analysis.value.errors.map((error) => [
+        error.code,
+        error.span?.start.offset,
+        error.span?.end.offset,
+      ])
+    ).toEqual([['E_SEMANTIC_227', own, own + 'Careful'.length]]);
+    expect(analysis.value.errors[0]!.message).toContain(
+      "inherited from 'Base'"
+    );
   });
 
   it('adds the child own fragment beside the inherited one', () => {
@@ -327,7 +339,7 @@ persona Child extends Base {
     ).toEqual(['net', 'shell']);
   });
 
-  it('refuses to load a child that widens the allowlist', () => {
+  itByHost('refuses to load a child that widens the allowlist', () => {
     expect(() =>
       build(
         `persona Base {
@@ -354,7 +366,7 @@ persona Child extends Base { intent: "child" }`
     expect(config.manifestPolicy?.forbidCredentialExposure).toBe(true);
   });
 
-  it('refuses to load a child that relaxes it', () => {
+  itByHost('refuses to load a child that relaxes it', () => {
     expect(() =>
       build(
         `persona Base {
@@ -371,13 +383,13 @@ persona Child extends Base {
 });
 
 describe('an inheritance the analyzer would have refused fails closed', () => {
-  it('refuses a parent that is not in the program', () => {
+  itByHost('refuses a parent that is not in the program', () => {
     expect(() =>
       build('persona Child extends Ghost { intent: "child" }')
     ).toThrow(/E_SEMANTIC_031/);
   });
 
-  it('refuses a cycle', () => {
+  itByHost('refuses a cycle', () => {
     expect(() =>
       build(
         'persona Child extends Other { intent: "c" }\npersona Other extends Child { intent: "o" }'
@@ -388,11 +400,11 @@ describe('an inheritance the analyzer would have refused fails closed', () => {
 
 describe('a swap rebuilds a child by the same path (ADR-008, ADR-010)', () => {
   it('re-declaring a child keeps inheritance and its own contract', () => {
-    const parsed = parse(
+    const parsed = parseAnalysed(
       `persona Base { intent: "base" tone: formal verify { secrets: "output.no-secrets" } }
 persona Child extends Base { intent: "child" verify { secrets: "output.no-secrets" } }`
     );
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     const runtime = createRuntime({
       verifiers: new VerifierRegistry([verifier('output.no-secrets')]),
     });
@@ -401,11 +413,11 @@ persona Child extends Base { intent: "child" verify { secrets: "output.no-secret
     );
     runtime.load(parsed.value.program);
 
-    const second = parse(
+    const second = parseAnalysed(
       `persona Base { intent: "base" tone: formal verify { secrets: "output.no-secrets" } }
 persona Child extends Base { intent: "revised" verify { secrets: "output.no-secrets" } }`
     );
-    if (!second.ok) throw new Error('parse() is expected to return Ok');
+    if (!second.ok) throw new Error('parseAnalysed() is expected to return Ok');
     runtime.load(second.value.program);
 
     const config = runtime.getPersona('Child')?.getState().config;

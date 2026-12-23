@@ -111,6 +111,29 @@ export function recordRuntimeMetrics(
         if (event.origin === 'retrieval' && event.outcome !== 'served') {
           c().recordRetrievalFailure(event.persona, event.outcome);
         }
+        // A path the skill does not list (ADR-053 A3 R1 D9): the alert.
+        if (
+          event.capability === 'load_skill_file' &&
+          event.outcome === 'not-listed'
+        ) {
+          c().recordSkillFileNotListed(event.persona);
+        }
+        return;
+
+      case 'persona:memory-managed':
+        // The alerts ADR-020 A1.8 names; never a topic or a keyword.
+        if (event.reason === 'floor') {
+          c().recordMemoryManageFloorFull(event.persona);
+        } else if (event.outcome === 'cap-reached') {
+          c().recordMemoryManageCapReached(event.persona);
+        }
+        if (event.outcome === 'applied' && event.touchesFloor) {
+          c().recordMemoryManageFloorTouched(event.persona);
+        }
+        // Counted once per send: on the third refusal.
+        if (event.refusalsThisSend === 3) {
+          c().recordMemoryManageRefusalBurst(event.persona);
+        }
         return;
 
       case 'team:formed': {

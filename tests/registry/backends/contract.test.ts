@@ -895,6 +895,118 @@ describe.each(candidates)(
 
     // ── Object access (ADR-059) ──────────────────────────────────────────────
 
+    // ── Full-text search and registry state (ADR-074) ────────────────────────
+
+    it('searches with every word, ranks, applies the filter before the page, and counts the same', async () => {
+      const make = async (
+        name: string,
+        description: string,
+        published: boolean
+      ) => {
+        const created = await backend.create(
+          artifact({
+            metadata: {
+              ...artifact().metadata,
+              name,
+              slug: name.toLowerCase().replace(/ /g, '-'),
+              description,
+              tags: [],
+              skills: [],
+              keywords: [],
+            },
+            published,
+          })
+        );
+        if (!created.ok) throw new Error(created.error.message);
+        return created.value;
+      };
+      const best = await make('Zebra Keeper', 'keeps zebra herds', true);
+      const second = await make('Keeper', 'mentions a zebra once', true);
+      await make('Zebra Draft', 'zebra zebra zebra', false);
+      await make('Unrelated', 'horses', true);
+
+      const criteria = {
+        query: 'zebra kee',
+        filter: { published: true, deleted: false },
+      };
+      const found = await backend.search(criteria);
+      if (!found.ok) throw new Error(found.error.message);
+      expect(found.value.map((r) => r.id)).toEqual([best.id, second.id]);
+      expect(found.value[0]!.score).toBeGreaterThan(found.value[1]!.score);
+      expect(found.value[0]!.scoreKind).toBeDefined();
+      expect(found.value[0]!.artifact?.metadata.name).toBe('Zebra Keeper');
+
+      const page = await backend.search({
+        ...criteria,
+        pagination: { offset: 1, limit: 1 },
+      });
+      expect(page.ok && page.value.map((r) => r.id)).toEqual([second.id]);
+      expect(await backend.searchCount(criteria)).toEqual({
+        ok: true,
+        value: 2,
+      });
+    });
+
+    it('reads query syntax as words and refuses a query with none', async () => {
+      for (const query of [
+        'NEAR(a b)',
+        'name:x',
+        '"q" -n *s',
+        'a OR b',
+        '$where',
+      ]) {
+        const result = await backend.search({
+          query,
+          filter: { published: true, deleted: false },
+        });
+        expect(result.ok, query).toBe(true);
+      }
+      const empty = await backend.search({ query: '!!!' });
+      expect(!empty.ok && empty.error.code).toBe('VALIDATION_ERROR');
+    });
+
+    it('stores registry state by compare-and-set', async () => {
+      const key = 'search_index_stale' as const;
+      expect(await backend.readRegistryState(key)).toEqual({
+        ok: true,
+        value: null,
+      });
+
+      const first = await backend.writeRegistryState(key, '{"a":1}', null);
+      if (!first.ok || first.value === null) throw new Error('write failed');
+      expect(first.value.version).toBeGreaterThan(0);
+
+      const lost = await backend.writeRegistryState(key, '{"a":2}', null);
+      expect(!lost.ok && lost.error.code).toBe('STATE_CONFLICT');
+      const stale = await backend.writeRegistryState(
+        key,
+        '{"a":2}',
+        first.value.version + 7
+      );
+      expect(!stale.ok && stale.error.code).toBe('STATE_CONFLICT');
+
+      const second = await backend.writeRegistryState(
+        key,
+        '{"a":2}',
+        first.value.version
+      );
+      if (!second.ok || second.value === null) throw new Error('write failed');
+      expect(second.value.version).toBeGreaterThan(first.value.version);
+      const read = await backend.readRegistryState(key);
+      expect(read.ok && read.value?.value).toBe('{"a":2}');
+
+      const cleared = await backend.writeRegistryState(
+        key,
+        null,
+        second.value.version
+      );
+      expect(cleared).toEqual({ ok: true, value: null });
+      expect(await backend.readRegistryState(key)).toEqual({
+        ok: true,
+        value: null,
+      });
+    });
+
     it('keeps an id an import names, and refuses one already stored', async () => {
       const kept = await backend.create({ ...artifact(), id: 'imported-1' });
       if (!kept.ok) throw new Error(kept.error.message);
@@ -1379,6 +1491,41 @@ describe.each(candidates)(
       expect((await backend.readAccount('absent')).ok).toBe(true);
     });
 
+    it('removes the stars of a deleted account, keeping every count equal to the starrers left', async () => {
+      await backend.createAccount(account());
+      const one = await create();
+      const two = await create({
+        metadata: { ...artifact().metadata, slug: 'second' },
+      });
+      for (const [id, principal] of [
+        [one.id, 'user_1_aaaa'],
+        [one.id, 'user_other'],
+        [two.id, 'user_1_aaaa'],
+      ] as const) {
+        const starred = await backend.setStar(id, principal, true);
+        if (!starred.ok) throw new Error(starred.error.message);
+      }
+
+      const erased = await backend.deleteAccount('user_1_aaaa');
+      expect(erased.ok && erased.value).toBe(true);
+      const first = await backend.read(one.id);
+      expect(first.ok && first.value?.stats.stars).toBe(1);
+      const second = await backend.read(two.id);
+      expect(second.ok && second.value?.stats.stars).toBe(0);
+      // The reference is gone, not only the count: starring again counts one.
+      const again = await backend.setStar(two.id, 'user_1_aaaa', true);
+      expect(again.ok && again.value.total).toBe(1);
+      const unstar = await backend.setStar(two.id, 'user_1_aaaa', false);
+      expect(unstar.ok && unstar.value.total).toBe(0);
+
+      // And for an id that has no account any more.
+      await backend.setStar(one.id, 'user_gone', true);
+      const orphan = await backend.deleteAccount('user_gone');
+      expect(orphan.ok && orphan.value).toBe(false);
+      const after = await backend.read(one.id);
+      expect(after.ok && after.value?.stats.stars).toBe(1);
+    });
+
     it('lists every account, oldest first, ties by id', async () => {
       expect(await backend.listAccounts()).toEqual({ ok: true, value: [] });
       for (const [id, name] of [
@@ -1578,6 +1725,62 @@ describe.each(candidates)(
       // The name is free again.
       const reused = await backend.createAccount(account({ id: 'user_9' }));
       expect(reused.ok).toBe(true);
+    });
+
+    // ── Organisations (ADR-079) ──────────────────────────────────────────────
+
+    it('claims an organisation once: a second claim answers it unchanged', async () => {
+      const first = await backend.claimOrg('acme', 'user_ada');
+      if (!first.ok) throw new Error(first.error.message);
+      expect(first.value.claimed).toBe(true);
+      expect(first.value.org).toMatchObject({
+        name: 'acme',
+        members: ['user_ada'],
+      });
+      expect(first.value.org.createdAt).toBeInstanceOf(Date);
+
+      const second = await backend.claimOrg('acme', 'user_eve');
+      if (!second.ok) throw new Error(second.error.message);
+      expect(second.value.claimed).toBe(false);
+      expect(second.value.org.members).toEqual(['user_ada']);
+
+      const read = await backend.readOrg('acme');
+      expect(read.ok && read.value?.members).toEqual(['user_ada']);
+      const none = await backend.readOrg('nobody');
+      expect(none.ok && none.value).toBeNull();
+    });
+
+    it('lets exactly one of two concurrent claims of a name win', async () => {
+      const results = await Promise.all([
+        backend.claimOrg('race', 'user_a'),
+        backend.claimOrg('race', 'user_b'),
+      ]);
+      const claimed = results.filter((r) => r.ok && r.value.claimed);
+      expect(claimed).toHaveLength(1);
+      const read = await backend.readOrg('race');
+      expect(read.ok && read.value?.members).toHaveLength(1);
+    });
+
+    it('replaces the members, and refuses an empty list, a repeat and an unknown organisation', async () => {
+      await backend.claimOrg('acme', 'user_ada');
+      const set = await backend.setOrgMembers('acme', ['user_ada', 'user_bob']);
+      if (!set.ok) throw new Error(set.error.message);
+      const read = await backend.readOrg('acme');
+      expect(read.ok && read.value?.members).toEqual(['user_ada', 'user_bob']);
+
+      for (const members of [[], ['user_ada', 'user_ada'], ['']]) {
+        const refused = await backend.setOrgMembers('acme', members);
+        expect(!refused.ok && refused.error.code).toBe('VALIDATION_ERROR');
+      }
+      const missing = await backend.setOrgMembers('nobody', ['user_ada']);
+      expect(!missing.ok && missing.error.code).toBe('NOT_FOUND');
+    });
+
+    it('refuses an organisation name that is not lowercase letters, digits and hyphens', async () => {
+      for (const name of ['Acme', '-acme', 'ac/me', '', 'a'.repeat(65)]) {
+        const refused = await backend.claimOrg(name, 'user_ada');
+        expect(!refused.ok && refused.error.code).toBe('VALIDATION_ERROR');
+      }
     });
 
     // ── Provenance (ADR-012) ─────────────────────────────────────────────────

@@ -24,6 +24,7 @@ import { desugarCapabilities, lookupsFromProgram } from './capability-desugar';
 import { resolveNamedValues } from './named-values';
 import { assertNoRefusedForms } from './refused-forms';
 import { declaredName, hasPub } from './scope';
+import { derivedProgram } from './analysed';
 
 /**
  * Every `export <declaration>` replaced by the declaration, modules included.
@@ -42,9 +43,10 @@ import { declaredName, hasPub } from './scope';
  */
 export function unwrapExports(program: AST.Program): AST.Program {
   const statements = unwrap(program.statements, false);
+  // Wrappers removed, nothing added: the analysis saw every declaration.
   return statements === program.statements
     ? program
-    : { ...program, statements };
+    : derivedProgram(program, statements);
 }
 
 function unwrap(

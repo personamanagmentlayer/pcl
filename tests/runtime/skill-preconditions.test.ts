@@ -23,8 +23,6 @@ import type * as AST from '../../src/ast';
 import { generate } from '../../src/codegen';
 import { parseCommand } from '../../src/commands';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parseSource } from '../../src/loader';
-import { parse } from '../../src/parser';
 import {
   createPersona,
   createRuntime,
@@ -34,10 +32,16 @@ import {
 import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
 import { createAuditLog } from '../../src/audit/log';
 import { MemorySink } from '../audit/helpers';
+import {
+  parseAnalysed,
+  parseSourceAnalysed,
+  itByHost,
+  hostVouched,
+} from '../helpers/analysed';
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -81,13 +85,14 @@ const BOUNDED = `skill Bounded {
 `;
 
 describe('Runtime.load of an AST nobody analysed', () => {
-  it('refuses the persona at 9000 and loads the one at 5000 (D3)', () => {
+  itByHost('refuses the persona at 9000 and loads the one at 5000 (D3)', () => {
     const { runtime } = runtimeWith();
     expect(
       refusalOf(() =>
         runtime.load(
           program(`${BOUNDED}
-persona Wide requires(Bounded) { max_tokens: 9000 }`)
+persona Wide requires(Bounded) { max_tokens: 9000 }`),
+          hostVouched()
         )
       )
     ).toBe(
@@ -98,7 +103,8 @@ persona Wide requires(Bounded) { max_tokens: 9000 }`)
     const ok = runtimeWith().runtime;
     ok.load(
       program(`${BOUNDED}
-persona Narrow requires(Bounded) { max_tokens: 5000 }`)
+persona Narrow requires(Bounded) { max_tokens: 5000 }`),
+      hostVouched()
     );
     expect(ok.getPersona('Narrow')!.getState().config.comparisons).toEqual([
       {
@@ -111,13 +117,14 @@ persona Narrow requires(Bounded) { max_tokens: 5000 }`)
     ]);
   });
 
-  it('names an inherited attachment path (D4)', () => {
+  itByHost('names an inherited attachment path (D4)', () => {
     expect(
       refusalOf(() =>
         runtimeWith().runtime.load(
           program(`${BOUNDED}
 persona Base requires(Bounded) { max_tokens: 4000 }
-persona Child extends Base { max_tokens: 9000 }`)
+persona Child extends Base { max_tokens: 9000 }`),
+          hostVouched()
         )
       )
     ).toContain(
@@ -125,12 +132,13 @@ persona Child extends Base { max_tokens: 9000 }`)
     );
   });
 
-  it('fails closed on a value the persona does not declare (D5)', () => {
+  itByHost('fails closed on a value the persona does not declare (D5)', () => {
     expect(
       refusalOf(() =>
         runtimeWith().runtime.load(
           program(`${BOUNDED}
-persona Silent requires(Bounded) { intent: "x" }`)
+persona Silent requires(Bounded) { intent: "x" }`),
+          hostVouched()
         )
       )
     ).toContain(
@@ -138,28 +146,33 @@ persona Silent requires(Bounded) { intent: "x" }`)
     );
   });
 
-  it('refuses a skill whose comparison no persona can be held to (D2)', () => {
-    expect(
-      refusalOf(() =>
-        runtimeWith().runtime.load(
-          program(
-            `skill Odd { instructions: "x" constraints { colour == "red" } }`
+  itByHost(
+    'refuses a skill whose comparison no persona can be held to (D2)',
+    () => {
+      expect(
+        refusalOf(() =>
+          runtimeWith().runtime.load(
+            program(
+              `skill Odd { instructions: "x" constraints { colour == "red" } }`
+            ),
+            hostVouched()
           )
         )
-      )
-    ).toContain('(field, E_TYPE_004)');
-    expect(
-      refusalOf(() =>
-        runtimeWith().runtime.load(
-          program(
-            `skill Odd { instructions: "x" constraints { intent matches "a" } }`
+      ).toContain('(field, E_TYPE_004)');
+      expect(
+        refusalOf(() =>
+          runtimeWith().runtime.load(
+            program(
+              `skill Odd { instructions: "x" constraints { intent matches "a" } }`
+            ),
+            hostVouched()
           )
         )
-      )
-    ).toContain('(operator, E_SEMANTIC_160)');
-  });
+      ).toContain('(operator, E_SEMANTIC_160)');
+    }
+  );
 
-  it('judges each variant on its own (ADR-043)', () => {
+  itByHost('judges each variant on its own (ADR-043)', () => {
     expect(
       refusalOf(() =>
         runtimeWith().runtime.load(
@@ -170,7 +183,8 @@ persona Writer requires(Strict) {
   param style: Style = Style.Formal
   tone: style
   intent: "Write"
-}`)
+}`),
+          hostVouched()
         )
       )
     ).toContain(
@@ -178,34 +192,42 @@ persona Writer requires(Strict) {
     );
   });
 
-  it('sibling: a persona’s own violated comparison is refused, no longer dropped', () => {
-    expect(
-      refusalOf(() =>
-        runtimeWith().runtime.load(
-          program(`persona P {
+  itByHost(
+    'sibling: a persona’s own violated comparison is refused, no longer dropped',
+    () => {
+      expect(
+        refusalOf(() =>
+          runtimeWith().runtime.load(
+            program(`persona P {
   max_tokens: 9000
   constraints { max_tokens <= 8000 }
-}`)
+}`),
+            hostVouched()
+          )
         )
-      )
-    ).toBe(
-      'Persona "P": constraint max_tokens <= 8000 (its own constraints) is violated — max_tokens is 9000. Change max_tokens or relax the constraint (E_SEMANTIC_013).'
-    );
-  });
+      ).toBe(
+        'Persona "P": constraint max_tokens <= 8000 (its own constraints) is violated — max_tokens is 9000. Change max_tokens or relax the constraint (E_SEMANTIC_013).'
+      );
+    }
+  );
 
-  it('sibling: an inherited bound is held against the child’s value', () => {
-    expect(
-      refusalOf(() =>
-        runtimeWith().runtime.load(
-          program(`
+  itByHost(
+    'sibling: an inherited bound is held against the child’s value',
+    () => {
+      expect(
+        refusalOf(() =>
+          runtimeWith().runtime.load(
+            program(`
 persona Base { max_tokens: 4000 constraints { max_tokens <= 8000 } }
-persona Child extends Base { max_tokens: 9000 }`)
+persona Child extends Base { max_tokens: 9000 }`),
+            hostVouched()
+          )
         )
-      )
-    ).toContain(
-      'Persona "Child": constraint max_tokens <= 8000 (constraints inherited from Base) is violated'
-    );
-  });
+      ).toContain(
+        'Persona "Child": constraint max_tokens <= 8000 (constraints inherited from Base) is violated'
+      );
+    }
+  );
 });
 
 describe('hot swap (ADR-008) re-judges the new declaration', () => {
@@ -215,8 +237,15 @@ describe('hot swap (ADR-008) re-judges the new declaration', () => {
       program(`${BOUNDED}
 persona P requires(Bounded) { max_tokens: 4000 }`)
     );
+    // A declaration the analysis accepted — against the looser `Bounded` of
+    // its own file — swapped into a runtime that holds the stricter one: the
+    // swap, not the analysis, refuses it. ADR-080 D2 requires an analysed
+    // declaration, and the swap's own re-judgement stays reachable with one.
     const result = runtime.replacePersona(
-      personaOf('persona P requires(Bounded) { max_tokens: 9000 }')
+      personaOf(
+        'skill Bounded { instructions: "x" constraints { max_tokens <= 10000 } }\n' +
+          'persona P requires(Bounded) { max_tokens: 9000 }'
+      )
     );
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -224,24 +253,29 @@ persona P requires(Bounded) { max_tokens: 4000 }`)
     expect(runtime.getPersona('P')!.getState().config.maxTokens).toBe(4000);
   });
 
-  it('refuses a reload that breaks a persona’s own comparison (sibling)', () => {
-    const { runtime } = runtimeWith();
-    runtime.load(
-      program(
-        `persona P { max_tokens: 4000 constraints { max_tokens <= 8000 } }`
-      )
-    );
-    expect(
-      refusalOf(() =>
-        runtime.load(
-          program(
-            `persona P { max_tokens: 9000 constraints { max_tokens <= 8000 } }`
+  itByHost(
+    'refuses a reload that breaks a persona’s own comparison (sibling)',
+    () => {
+      const { runtime } = runtimeWith();
+      runtime.load(
+        program(
+          `persona P { max_tokens: 4000 constraints { max_tokens <= 8000 } }`
+        ),
+        hostVouched()
+      );
+      expect(
+        refusalOf(() =>
+          runtime.load(
+            program(
+              `persona P { max_tokens: 9000 constraints { max_tokens <= 8000 } }`
+            ),
+            hostVouched()
           )
         )
-      )
-    ).toContain('(E_SEMANTIC_013)');
-    expect(runtime.getPersona('P')!.getState().config.maxTokens).toBe(4000);
-  });
+      ).toContain('(E_SEMANTIC_013)');
+      expect(runtime.getPersona('P')!.getState().config.maxTokens).toBe(4000);
+    }
+  );
 
   it('a skill re-declared by a later load is judged against every persona composing it', () => {
     const { runtime } = runtimeWith();
@@ -533,59 +567,75 @@ persona P requires(Bounded) { intent: "x" max_tokens: 9000 }`;
     }
   });
 
-  it.each(['json', 'yaml'] as const)(
+  itByHost.each(['json', 'yaml'] as const)(
     '%s: read → write → read is a fixed point, and the precondition still refuses',
     (format) => {
       const once = generate(program(SOURCE), { target: format });
-      const reread = parseSource(once, { format });
+      const reread = parseSourceAnalysed(once, { format });
       if (!reread.ok) throw new Error('read');
       expect(reread.value.errors.map((e) => e.message)).toEqual([]);
       const twice = generate(reread.value.program, { target: format });
       expect(twice).toBe(once);
 
       const { runtime } = runtimeWith();
-      runtime.load(reread.value.program);
+      runtime.load(reread.value.program, hostVouched());
       expect(
         runtime.getPersona('P')!.getState().config.comparisons
       ).toHaveLength(2);
 
-      const violating = parseSource(once.replace('4000', '9000'), { format });
+      const violating = parseSourceAnalysed(once.replace('4000', '9000'), {
+        format,
+      });
       if (!violating.ok) throw new Error('read');
       expect(
-        refusalOf(() => runtimeWith().runtime.load(violating.value.program))
+        refusalOf(() =>
+          runtimeWith().runtime.load(violating.value.program, hostVouched())
+        )
       ).toContain('(E_SEMANTIC_159)');
     }
   );
 });
 
 describe('the judged value is the applied value, and a refused load changes nothing', () => {
-  it('a child’s second spelling overrides the parent’s first, and is what is judged', () => {
-    const source = `${BOUNDED}
+  itByHost(
+    'a child’s second spelling overrides the parent’s first, and is what is judged',
+    () => {
+      const source = `${BOUNDED}
 persona Base { max_tokens: 4000 }
 persona Child extends Base requires(Bounded) { maxTokens: 9000 }`;
-    expect(
-      refusalOf(() => runtimeWith().runtime.load(program(source)))
-    ).toContain(
-      'its precondition max_tokens <= 8000 is not met — max_tokens is 9000'
-    );
-    const { runtime } = runtimeWith();
-    runtime.load(
-      program(`persona Base { max_tokens: 4000 }
-persona Child extends Base { maxTokens: 9000 }`)
-    );
-    expect(runtime.getPersona('Child')!.getState().config.maxTokens).toBe(9000);
-  });
-
-  it('a value the runtime does not apply is not judged as if it were', () => {
-    expect(
-      refusalOf(() =>
-        runtimeWith().runtime.load(
-          program(`${BOUNDED}
-persona P requires(Bounded) { max_tokens: (4000) }`)
+      expect(
+        refusalOf(() =>
+          runtimeWith().runtime.load(program(source), hostVouched())
         )
-      )
-    ).toContain('(E_SEMANTIC_160)');
-  });
+      ).toContain(
+        'its precondition max_tokens <= 8000 is not met — max_tokens is 9000'
+      );
+      const { runtime } = runtimeWith();
+      runtime.load(
+        program(`persona Base { max_tokens: 4000 }
+persona Child extends Base { maxTokens: 9000 }`),
+        hostVouched()
+      );
+      expect(runtime.getPersona('Child')!.getState().config.maxTokens).toBe(
+        9000
+      );
+    }
+  );
+
+  itByHost(
+    'a value the runtime does not apply is not judged as if it were',
+    () => {
+      expect(
+        refusalOf(() =>
+          runtimeWith().runtime.load(
+            program(`${BOUNDED}
+persona P requires(Bounded) { max_tokens: (4000) }`),
+            hostVouched()
+          )
+        )
+      ).toContain('(E_SEMANTIC_160)');
+    }
+  );
 
   it('a refused load leaves the skill registry exactly as it was', () => {
     const { runtime } = runtimeWith();
@@ -594,7 +644,8 @@ persona P requires(Bounded) { max_tokens: (4000) }`)
       runtime.load(
         program(`skill S { instructions: "s2" }
 skill T { instructions: "t" constraints { max_tokens <= 10 } }
-persona Q requires(T) { max_tokens: 99 }`)
+persona Q requires(T) { max_tokens: 99 }`),
+        hostVouched()
       )
     );
     expect(runtime.getSkillFragment('S')!.instructions).toBe('s1');
@@ -603,7 +654,8 @@ persona Q requires(T) { max_tokens: 99 }`)
     refusalOf(() =>
       runtime.load(
         program(`skill S { instructions: "s3" }
-skill Odd { instructions: "x" constraints { colour == "red" } }`)
+skill Odd { instructions: "x" constraints { colour == "red" } }`),
+        hostVouched()
       )
     );
     expect(runtime.getSkillFragment('S')!.instructions).toBe('s1');
@@ -707,7 +759,7 @@ persona P requires(Exact) { intent: "Review" }`)
 });
 
 describe('second review round', () => {
-  it.each([
+  itByHost.each([
     ['temperature: (0.1)', 'temperature <= 0.2'],
     ['temperature: +0.1', 'temperature <= 0.2'],
     ['temperature: -0.1', 'temperature <= 0.2'],
@@ -720,7 +772,8 @@ describe('second review round', () => {
         refusalOf(() =>
           runtimeWith().runtime.load(
             program(`skill Det { instructions: "x" constraints { ${rule} } }
-persona P requires(Det) { ${value} }`)
+persona P requires(Det) { ${value} }`),
+            hostVouched()
           )
         )
       ).toContain('(E_SEMANTIC_160)');
@@ -760,18 +813,19 @@ persona Hosted requires(Strict) { tone: formal }`)
     expect(runtime.getPersona('Free')!.getState().config.tone).toBe('formal');
   });
 
-  it('tier is no precondition field, and configure refuses it', () => {
+  itByHost('tier is no precondition field, and configure refuses it', () => {
     expect(
       refusalOf(() =>
         runtimeWith().runtime.load(
           program(
             `skill Odd { instructions: "x" constraints { tier == deep } }`
-          )
+          ),
+          hostVouched()
         )
       )
     ).toContain('(field, E_TYPE_004)');
     const { runtime } = runtimeWith();
-    runtime.load(program('persona P { tier: fast }'));
+    runtime.load(program('persona P { tier: fast }'), hostVouched());
     expect(
       refusalOf(() => runtime.getPersona('P')!.configure({ tier: 'deep' }))
     ).toContain('tier is declared in the file and resolved to a model at load');
@@ -792,7 +846,8 @@ persona Base requires(S) { max_tokens: 50 }`)
         program(`skill S { instructions: "loose" }
 skill N { instructions: "n" constraints { max_tokens <= 10 } }
 persona Base requires(S, N) { max_tokens: 5 }
-persona Q requires(N) { max_tokens: 5000 }`)
+persona Q requires(N) { max_tokens: 5000 }`),
+        hostVouched()
       )
     );
     const base = runtime.getPersona('Base')!.getState().config;
@@ -859,9 +914,9 @@ persona Hosted requires(Strict) { max_tokens: 8000 }`)
   });
 });
 
-describe('residual, pinned: Runtime.load is not transactional past its personas', () => {
-  it('a team refused after the personas installed leaves them, running the skills the registry holds', () => {
-    const { runtime } = runtimeWith();
+describe('Runtime.load is transactional past its personas (ROADMAP P1, decided 2026-12-18)', () => {
+  it('a team refused after the personas installed leaves neither them nor the skill they composed', () => {
+    const { runtime, events } = runtimeWith();
     expect(
       refusalOf(() =>
         runtime.load(
@@ -871,12 +926,10 @@ team T { members: [New] merge: custom(Nope) }`)
         )
       )
     ).toContain('Team "T"');
-    // Today's behaviour, pinned so a transactional load is a visible change:
-    // the persona stays, and the skill it composed stays registered with it.
-    expect(runtime.getPersona('New')!.getState().config.composedFrom).toEqual([
-      'S',
-    ]);
-    expect(runtime.getSkillFragment('S')!.instructions).toBe('s');
+    // Once pinned as the residual: the persona stayed, with its skill.
+    expect(runtime.getPersona('New')).toBeUndefined();
+    expect(runtime.getSkillFragment('S')).toBeNull();
+    expect(events).toEqual([]);
   });
 });
 
@@ -913,7 +966,8 @@ persona A { intent: "a" capabilities: [lookup] }`)
       runtime.load(
         program(`fn lookup(n: Number, extra: String) -> { ok: Bool }
 fn fresh(q: String) -> { ok: Bool }
-${FAIL}`)
+${FAIL}`),
+        hostVouched()
       )
     );
     expect(runtime.getCapabilityDeclaration('lookup')).toBe(before);
@@ -929,7 +983,8 @@ persona L implements Searchable { intent: "l" }`)
     refusalOf(() =>
       runtime.load(
         program(`interface Searchable { fn find(q: Number) -> { ok: Bool } }
-${FAIL}`)
+${FAIL}`),
+        hostVouched()
       )
     );
     expect(
@@ -938,30 +993,46 @@ ${FAIL}`)
     expect(runtime.getCapabilityDeclaration('Searchable::find')).toBeNull();
   });
 
-  it('a parent: a later child inherits the installed one, not the refused one', () => {
-    const { runtime } = runtimeWith();
-    runtime.load(
-      program(`skill S { instructions: "s" constraints { max_tokens <= 100 } }
-persona Base requires(S) { max_tokens: 50 }`)
-    );
-    refusalOf(() =>
-      runtime.load(program(`persona Base { max_tokens: 9000 }\n${FAIL}`))
-    );
-    runtime.load(program('persona Child extends Base { intent: "c" }'));
-    const child = runtime.getPersona('Child')!.getState().config;
-    expect(child.maxTokens).toBe(50);
-    expect(child.composedFrom).toEqual(['S']);
-    expect(child.comparisons.map((c) => c.value)).toEqual([100]);
-    // A persona only the refused file declared is no parent either.
-    refusalOf(() =>
-      runtime.load(program(`persona Ghost { intent: "g" }\n${FAIL}`))
-    );
-    expect(
+  itByHost(
+    'a parent: a later child inherits the installed one, not the refused one',
+    () => {
+      const { runtime } = runtimeWith();
+      runtime.load(
+        program(`skill S { instructions: "s" constraints { max_tokens <= 100 } }
+persona Base requires(S) { max_tokens: 50 }`),
+        hostVouched()
+      );
       refusalOf(() =>
-        runtime.load(program('persona Kid extends Ghost { intent: "k" }'))
-      )
-    ).toContain('"Ghost", which is not declared');
-  });
+        runtime.load(
+          program(`persona Base { max_tokens: 9000 }\n${FAIL}`),
+          hostVouched()
+        )
+      );
+      runtime.load(
+        program('persona Child extends Base { intent: "c" }'),
+        hostVouched()
+      );
+      const child = runtime.getPersona('Child')!.getState().config;
+      expect(child.maxTokens).toBe(50);
+      expect(child.composedFrom).toEqual(['S']);
+      expect(child.comparisons.map((c) => c.value)).toEqual([100]);
+      // A persona only the refused file declared is no parent either.
+      refusalOf(() =>
+        runtime.load(
+          program(`persona Ghost { intent: "g" }\n${FAIL}`),
+          hostVouched()
+        )
+      );
+      expect(
+        refusalOf(() =>
+          runtime.load(
+            program('persona Kid extends Ghost { intent: "k" }'),
+            hostVouched()
+          )
+        )
+      ).toContain('"Ghost", which is not declared');
+    }
+  );
 
   it('hooks: a dry build binds none', async () => {
     const calls: string[] = [];
@@ -976,7 +1047,8 @@ persona W { intent: "w" capabilities: [seen, said] @onActivate(seen) }`)
       runtime.load(
         program(`${CAPS}
 persona W { intent: "w" capabilities: [seen, said] @onActivate(said) }
-persona R requires(Missing) { intent: "r" }`)
+persona R requires(Missing) { intent: "r" }`),
+        hostVouched()
       )
     );
     runtime.activate('W');
@@ -984,19 +1056,17 @@ persona R requires(Missing) { intent: "r" }`)
     expect(calls).toEqual(['seen']);
   });
 
-  it('a refusal after installing says the load was partly applied', () => {
+  it('a refusal after installing reports the refusal alone: nothing was applied', () => {
     const { runtime } = runtimeWith();
-    expect(
-      refusalOf(() =>
-        runtime.load(
-          program(`skill S { instructions: "s" }
+    const message = refusalOf(() =>
+      runtime.load(
+        program(`skill S { instructions: "s" }
 persona New requires(S) { intent: "n" }
 team T { members: [New] merge: custom(Nope) }`)
-        )
       )
-    ).toContain(
-      'the load was partly applied, installed before the refusal: New.'
     );
+    expect(message).not.toContain('partly applied');
+    expect(runtime.hasPersona('New')).toBe(false);
   });
 });
 
@@ -1028,7 +1098,8 @@ describe('a build tried and discarded writes nothing the running persona reads',
       runtime.load(
         program(`persona W { intent: "w" }
 persona N { intent: "n" audit: { auditability: { audit_level: "full" } } }
-persona R requires(Missing) { intent: "r" }`)
+persona R requires(Missing) { intent: "r" }`),
+        hostVouched()
       )
     );
     expect(policies(runtime)).toEqual([['W', 'full']]);
@@ -1042,23 +1113,33 @@ persona R requires(Missing) { intent: "r" }`)
     expect(policies(runtime)).toEqual([['W', 'full']]);
   });
 
-  it('a refusal after installing names the personas the load rebuilt', () => {
-    const { runtime } = runtimeWith();
-    runtime.load(
-      program(`skill S { instructions: "s" constraints { max_tokens <= 100 } }
-persona P requires(S) { max_tokens: 50 }`)
-    );
-    expect(
-      refusalOf(() =>
+  itByHost(
+    'a refusal after installing leaves the persona it would have rebuilt as it was',
+    () => {
+      const { runtime } = runtimeWith();
+      runtime.load(
+        program(`skill S { instructions: "s" constraints { max_tokens <= 100 } }
+persona P requires(S) { max_tokens: 50 }`),
+        hostVouched()
+      );
+      const p = runtime.getPersona('P')!;
+      const fragment = runtime.getSkillFragment('S');
+      const message = refusalOf(() =>
         runtime.load(
           program(`skill S { instructions: "s" constraints { max_tokens <= 60 } }
-team T { members: [P] merge: custom(Nope) }`)
+team T { members: [P] merge: custom(Nope) }`),
+          hostVouched()
         )
-      )
-    ).toContain(
-      'the load was partly applied, rebuilt against what it re-declares: P.'
-    );
-  });
+      );
+      expect(message).not.toContain('partly applied');
+      // Not rebuilt against the refused skill: the same instance, its bound.
+      expect(runtime.getPersona('P')).toBe(p);
+      expect(p.getState().config.comparisons.map((c) => c.value)).toEqual([
+        100,
+      ]);
+      expect(runtime.getSkillFragment('S')).toBe(fragment);
+    }
+  );
 });
 
 describe('L1 (decided 2026-12-10): an undecidable own value is carried, and every value set later is judged', () => {
@@ -1071,9 +1152,9 @@ describe('L1 (decided 2026-12-10): an undecidable own value is carried, and ever
   }
 }`;
 
-  it('loads — no refusal — and carries both comparisons', () => {
+  itByHost('loads — no refusal — and carries both comparisons', () => {
     const { runtime } = runtimeWith();
-    runtime.load(program(SOURCE));
+    runtime.load(program(SOURCE), hostVouched());
     expect(
       runtime
         .getPersona('P')!
@@ -1082,20 +1163,25 @@ describe('L1 (decided 2026-12-10): an undecidable own value is carried, and ever
     ).toEqual(['max_tokens <= 8000', 'tone == formal']);
   });
 
-  it('configure judges the value it sets against the literal bound', () => {
-    const { runtime } = runtimeWith();
-    runtime.load(program(SOURCE));
-    const persona = runtime.getPersona('P')!;
-    expect(refusalOf(() => persona.configure({ maxTokens: 50000 }))).toContain(
-      'max_tokens 50000 breaks the constraint max_tokens <= 8000 (its own constraints), so it is not applied (E_SEMANTIC_013)'
-    );
-    persona.configure({ maxTokens: 7000 });
-    expect(persona.getState().config.maxTokens).toBe(7000);
-  });
+  itByHost(
+    'configure judges the value it sets against the literal bound',
+    () => {
+      const { runtime } = runtimeWith();
+      runtime.load(program(SOURCE), hostVouched());
+      const persona = runtime.getPersona('P')!;
+      expect(
+        refusalOf(() => persona.configure({ maxTokens: 50000 }))
+      ).toContain(
+        'max_tokens 50000 breaks the constraint max_tokens <= 8000 (its own constraints), so it is not applied (E_SEMANTIC_013)'
+      );
+      persona.configure({ maxTokens: 7000 });
+      expect(persona.getState().config.maxTokens).toBe(7000);
+    }
+  );
 
-  it('a snapshot restore of a session value it breaks is refused', () => {
+  itByHost('a snapshot restore of a session value it breaks is refused', () => {
     const { runtime } = runtimeWith();
-    runtime.load(program(SOURCE));
+    runtime.load(program(SOURCE), hostVouched());
     const persona = runtime.getPersona('P')!;
     const before = persona.getState();
     const outcome = persona.restore({
@@ -1108,37 +1194,44 @@ describe('L1 (decided 2026-12-10): an undecidable own value is carried, and ever
     expect(persona.getState()).toBe(before);
   });
 
-  it('a session value carried across a swap that breaks it is dropped', () => {
-    const { runtime, events } = runtimeWith();
-    runtime.load(program('persona P { intent: "p" }'));
-    runtime.getPersona('P')!.configure({ tone: 'casual' });
-    runtime.load(program(SOURCE));
-    const swap = events.find(
-      (event): event is RuntimeEvent & PersonaSwap =>
-        event.type === 'persona:swapped'
-    )!;
-    expect(swap.overridden).toContain('tone');
-    expect(runtime.getPersona('P')!.getState().config.tone).toBe('formal');
-  });
+  itByHost(
+    'a session value carried across a swap that breaks it is dropped',
+    () => {
+      const { runtime, events } = runtimeWith();
+      runtime.load(program('persona P { intent: "p" }'), hostVouched());
+      runtime.getPersona('P')!.configure({ tone: 'casual' });
+      runtime.load(program(SOURCE), hostVouched());
+      const swap = events.find(
+        (event): event is RuntimeEvent & PersonaSwap =>
+          event.type === 'persona:swapped'
+      )!;
+      expect(swap.overridden).toContain('tone');
+      expect(runtime.getPersona('P')!.getState().config.tone).toBe('formal');
+    }
+  );
 
-  it('explain says the declared value was not verified, and that later values are', async () => {
-    const { runtime } = runtimeWith();
-    runtime.load(
-      program(`persona P {
+  itByHost(
+    'explain says the declared value was not verified, and that later values are',
+    async () => {
+      const { runtime } = runtimeWith();
+      runtime.load(
+        program(`persona P {
   max_tokens: 9000 + 1
   constraints { max_tokens <= 2000 }
-}`)
-    );
-    const command = parseCommand('/persona explain P');
-    if (!command.ok) throw new Error('command');
-    const result = await runtime.execute(command.value);
-    // Nothing applies `9000 + 1`: the persona runs at the default, which the
-    // bound would refuse — and `explain` says so rather than "applied".
-    expect(result.summary).toContain(
-      '    ⚠ max_tokens <= 2000 — its own constraints — the declared value is not a constant and was not verified (E_SEMANTIC_014); enforced on every value set at run time; now 4096'
-    );
-    expect(result.data).toMatchObject({
-      comparisons: [{ rule: 'max_tokens <= 2000', holdsNow: false }],
-    });
-  });
+}`),
+        hostVouched()
+      );
+      const command = parseCommand('/persona explain P');
+      if (!command.ok) throw new Error('command');
+      const result = await runtime.execute(command.value);
+      // Nothing applies `9000 + 1`: the persona runs at the default, which the
+      // bound would refuse — and `explain` says so rather than "applied".
+      expect(result.summary).toContain(
+        '    ⚠ max_tokens <= 2000 — its own constraints — the declared value is not a constant and was not verified (E_SEMANTIC_014); enforced on every value set at run time; now 4096'
+      );
+      expect(result.data).toMatchObject({
+        comparisons: [{ rule: 'max_tokens <= 2000', holdsNow: false }],
+      });
+    }
+  );
 });

@@ -465,6 +465,9 @@ function personaWith(property: string): string {
         return 'prompt_cache: true';
       case 'version':
         return 'version: "1.0.0"';
+      case 'authorEmail':
+        // Held to the registry's address rule at compile time (ADR-085).
+        return 'authorEmail: "ada@example.org"';
       case 'intent':
         // The fixture declares it already: a second would be E_SEMANTIC_104.
         return '';

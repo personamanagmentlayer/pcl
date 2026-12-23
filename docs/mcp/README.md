@@ -3,9 +3,8 @@
 `pcl serve mcp <file.pcl>` compiles a PCL file and serves its personas, teams
 and workflows to an MCP client over **stdio**. This page is the reference for
 what that server speaks. For setup, see the
-[MCP Integration Guide](../MCP_INTEGRATION_GUIDE.md); for client configuration
-(Claude Code, Claude Desktop, Cursor, VS Code), see
-[claude-code-integration.md](./claude-code-integration.md).
+[MCP Integration Guide](../MCP_INTEGRATION_GUIDE.md), which also covers client
+configuration (Claude Code, Claude Desktop, Cursor, VS Code).
 
 Facts below were checked against the code and by running the launcher on
 2026-10-17, and re-checked against the current build on 2026-12-18.
@@ -40,7 +39,8 @@ pcl serve mcp <file.pcl> [--provider <type>] [--model <model>] \
 `groq`, `cohere`, `azure`, `bedrock` or `ollama` (verified 2026-12-18,
 `PROVIDER_TYPES` in `src/cli/commands/run.ts`). `--provider-name` attaches an
 additional, named provider of a given type for a persona's `providers { }`
-block to select — see [provider examples](../providers/examples.md).
+block to select — see [the command line](../providers/README.md#from-the-command-line)
+in the Providers guide.
 
 The file is compiled exactly as `pcl run` compiles it: parse, semantic
 analysis, and the project's capability implementations. The result is loaded
@@ -175,7 +175,11 @@ aborted.
 ## Resources
 
 One resource per loaded persona and team, `application/json` (the
-configuration and statistics):
+configuration and statistics). A persona's configuration includes its
+[`meta { }`](../reference/LANGUAGE.md#metadata-meta) — author, `authorEmail`,
+organization, license and dates as the file states them — so a client that
+reads the resource sees them; leave a key out of the file to keep it from
+clients:
 
 - `pcl://persona/<name>`
 - `pcl://team/<name>`
@@ -284,6 +288,6 @@ the server, not through the transport.
 
 ## See also
 
-- [Claude Code integration](./claude-code-integration.md) — configuring `pcl serve mcp` as a Claude Code server.
-- [Provider examples](../providers/examples.md) and [provider troubleshooting](../providers/troubleshooting.md) — the provider `pcl serve mcp` uses for `persona_execute`, `team_execute` and `workflow_run` is attached from the environment, auto-detected from `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` or named with `--provider`; these guides cover keys, models and provider errors across all ten provider types.
+- [MCP Integration Guide](../MCP_INTEGRATION_GUIDE.md) — configuring `pcl serve mcp` in a client, and checking it by hand.
+- [The Providers guide](../providers/README.md) and [provider troubleshooting](../providers/troubleshooting.md) — the provider `pcl serve mcp` uses for `persona_execute`, `team_execute` and `workflow_run` is attached from the environment, auto-detected from `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` or named with `--provider`; these guides cover keys, models and provider errors across all ten provider types.
 - [MCP specification](https://modelcontextprotocol.io/)

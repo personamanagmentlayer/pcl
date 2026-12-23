@@ -1,8 +1,6 @@
 # PCL Observability Guide
 
-**Version:** 1.0.0
-**Last Updated:** 2026-01-23
-**Status:** Production Ready
+**Last structural review:** 2026-12-20
 
 ---
 
@@ -27,17 +25,29 @@
 
 ## Overview
 
-PCL's observability suite provides comprehensive monitoring, tracing, and debugging capabilities for production deployments. Built on OpenTelemetry standards, it integrates seamlessly with industry-standard tools like Prometheus, Jaeger, and Grafana.
+This guide shows how to use the signals `@pcl/sdk/observability` and
+`pcl serve http` produce: OpenTelemetry metrics and traces, structured logs,
+health probes, the profiler, cost tracking and SLOs. Metrics are exposed in
+the Prometheus format and spans are exported over OTLP/HTTP, so a Prometheus
+server, Jaeger, Tempo or an OpenTelemetry Collector can ingest them; the
+Grafana panels below are PromQL examples, not a shipped dashboard. Nothing on
+this page was run against a live Prometheus, Jaeger or Grafana from this
+repository.
+
+Which standard each mechanism follows, the file that implements it and the
+test that exercises it are in [PCL and the standards it follows](STANDARDS-COMPLIANCE.md).
+What a run emits as events — the content-free stream every governed decision
+is reported on — is in the [Event System guide](guides/EVENT-SYSTEM.md).
 
 ### Features
 
-- **OpenTelemetry Integration** - Standards-based telemetry collection
-- **Prometheus Metrics** - 20+ pre-configured metrics for runtime monitoring
-- **Distributed Tracing** - End-to-end request tracing across workflows, personas, and providers
-- **Structured Logging** - Context-aware logging with trace correlation
-- **Health Checks** - Component-level health monitoring
-- **Performance Profiling** - CPU, memory, and event loop profiling
-- **Cost Tracking** - Real-time cost monitoring for AI provider usage
+- **OpenTelemetry** - metrics and traces, each signal off unless configured
+- **Prometheus metrics** - the `pcl_*` families listed under [Available Metrics](#available-metrics)
+- **Workflow tracing** - one span per run and per step (`traceWorkflows`)
+- **Structured logging** - context-aware logging with trace correlation
+- **Health checks** - liveness, readiness and component health
+- **Performance profiling** - CPU, memory and runtime statistics over HTTP
+- **Cost tracking** - spend per provider and model, for priced calls
 
 ---
 
@@ -77,8 +87,8 @@ initTelemetry({
 # Check Prometheus metrics
 curl http://localhost:9464/metrics
 
-# Check health status
-curl http://localhost:3000/api/v1/health/status
+# Check that the HTTP server is alive (anonymous)
+curl http://localhost:3000/api/v1/health/liveness
 ```
 
 ---
@@ -169,6 +179,28 @@ LOG_LEVEL=info                     # debug | info | warn | error
 start and names `TRACING_ENDPOINT` as the fix, rather than sending the spans
 somewhere other than where the operator believes.
 
+### Tracing and metering a command (`pcl run`)
+
+The CLI reads `TELEMETRY_ENABLED`, `TRACING_ENABLED`, `TRACING_ENDPOINT`,
+`TRACING_SAMPLING_RATIO` and `LOG_LEVEL` the same way. Its metrics are
+**pushed** over OTLP/HTTP — never a Prometheus listener, which nothing would
+scrape during a command that lasts seconds and whose port would collide with a
+running `pcl serve http`. Both are opt-in, and both are flushed before the
+process exits:
+
+```bash
+TELEMETRY_ENABLED=true \
+  TRACING_ENABLED=true TRACING_ENDPOINT=http://localhost:4318/v1/traces \
+  METRICS_ENABLED=true METRICS_ENDPOINT=http://localhost:4318/v1/metrics \
+  pcl run flow.pcl --input "hi"
+```
+
+`METRICS_ENDPOINT` unset: `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, then
+`OTEL_EXPORTER_OTLP_ENDPOINT` + `/v1/metrics`, then
+`http://localhost:4318/v1/metrics`. In code, the same push is
+`metrics: { enabled: true, exporter: 'otlp', endpoint, exportIntervalMs }`;
+`metricsExporterStatus()` then reports `{ state: 'pushing', endpoint }`.
+
 ---
 
 ## Metrics Collection
@@ -246,7 +278,8 @@ the runtime:
 | a `CostTrackerRegistry`            | `recordCostMetrics(registry)`       | `pcl_provider_cost_usd`                                                                                                                                     |
 | a `TaskScheduler`                  | `recordSchedulerMetrics(scheduler)` | `pcl_scheduler_*`                                                                                                                                           |
 
-`pcl serve http` wires the first two itself: each request of the execution
+`pcl run` subscribes `recordRuntimeMetrics` and `traceWorkflows` to the
+runtime of each run, and releases them when the run ends. `pcl serve http --program` also builds one `TaskScheduler` (`--max-concurrent-provider-calls`, 16 by default) that every request's provider calls wait on, and bridges it with `recordSchedulerMetrics`, so `pcl_scheduler_*` describes that queue. `pcl serve http` wires the first two itself: each request of the execution
 route subscribes its runtime before the program is loaded and unsubscribes it
 when the request ends, taking off the active gauges whatever that runtime left
 on them. It also traces the runtime (`traceWorkflows`). A host embedding the
@@ -296,6 +329,12 @@ scrape_configs:
 ### Automatic Instrumentation
 
 HTTP requests are automatically instrumented when telemetry is enabled.
+Runtime spans — workflow runs, steps, every persona answer and team merge —
+come from `traceWorkflows` (see
+[Governed Execution → Tracing](guides/GOVERNED-EXECUTION.md#tracing)), which
+`pcl run` and `pcl serve http` subscribe themselves. A provider request has no
+span of its own: its provider, model and token usage are attributes of the
+persona's `invoke_agent` span.
 
 ### Manual Instrumentation
 
@@ -728,7 +767,11 @@ http://localhost:3000/api/v1
 
 ### Authentication
 
-Cost tracking and profiler endpoints may require authentication in production. Configure via HTTP server settings.
+The health probes (`/health/liveness`, `/health/readiness`) and `/metrics`
+answer anyone. Detailed health (`/health/status`, `/health/components*`), the
+profiler, costs and SLOs require a token **and** the `operator` role, granted
+only to the account `PCL_HTTP_OPERATOR_USERNAME`, `PCL_HTTP_OPERATOR_EMAIL` and
+`PCL_HTTP_OPERATOR_PASSWORD` designate (all three or none; `src/http/utils/operator.ts`).
 
 ### Common Response Format
 
@@ -739,16 +782,11 @@ Cost tracking and profiler endpoints may require authentication in production. C
   "data": { ... }
 }
 
-// Error response
-{
-  "success": false,
-  "error": {
-    "code": "ERROR_CODE",
-    "message": "Error description",
-    "timestamp": "2026-01-23T10:30:45.123Z"
-  }
-}
 ```
+
+An error is one RFC 9457 problem document (`application/problem+json`), its
+members described in
+[STANDARDS-COMPLIANCE.md](STANDARDS-COMPLIANCE.md#rfc-7807---problem-details-for-http-apis).
 
 ### Rate Limiting
 
@@ -911,45 +949,11 @@ GET /api/v1/slo/presets/common
 
 ## Standards
 
-PCL implements practices from several industry standards for error handling and observability. It holds no certification and runs no conformance suite from any standards body:
-
-### RFC 7807 - Problem Details for HTTP APIs
-
-Every HTTP error is one problem document (RFC 9457, which obsoletes 7807),
-sent as `application/problem+json`: `type` (`/errors/<code>`, lower-cased,
-`_` → `-`), `title` (the HTTP reason phrase), `status`, `detail`,
-`instance` (the path, never the query) and, when a span is active,
-`traceId`/`spanId`. `success` and `error` are extension members kept for
-clients reading `error.code`:
-
-```json
-{
-  "type": "/errors/not-found",
-  "title": "Not Found",
-  "status": 404,
-  "detail": "Route GET /api/v1/nope not found",
-  "instance": "/api/v1/nope",
-  "success": false,
-  "error": {
-    "type": "/errors/not-found",
-    "title": "Not Found",
-    "status": 404,
-    "detail": "Route GET /api/v1/nope not found",
-    "instance": "/api/v1/nope",
-    "code": "NOT_FOUND",
-    "message": "Route GET /api/v1/nope not found",
-    "timestamp": "2026-12-18T02:55:30.907Z"
-  }
-}
-```
-
-### OpenTelemetry Semantic Conventions
-
-Workflow spans (`traceWorkflows`) use the GenAI attribute names
-(`gen_ai.operation.name`, `gen_ai.agent.name`, `gen_ai.provider.name`,
-`gen_ai.response.model`, `gen_ai.usage.*`). The `pcl_*` metric names are
-PCL's own, not GenAI metric conventions. See
-[STANDARDS-COMPLIANCE.md](STANDARDS-COMPLIANCE.md#opentelemetry-semantic-conventions).
+Which standards these signals follow (RFC 9457 problem documents, the
+OpenTelemetry GenAI span attributes, Prometheus naming, Kubernetes probes, W3C
+Trace Context), where each is implemented and what it does not cover, is in
+[PCL and the standards it follows](STANDARDS-COMPLIANCE.md). None of it is
+certified.
 
 ---
 
@@ -1087,4 +1091,4 @@ app.use('/api/v1/costs', authMiddleware);
 ---
 
 **Questions or Issues?**
-Report issues at: https://github.com/personalayer/pcl/issues
+Report issues at: https://github.com/personamanagmentlayer/pcl/issues

@@ -28,13 +28,13 @@ import { fitRoute } from '../../src/eval/fit';
 import { readObservations } from '../../src/eval/observations-reader';
 import { loadProgramFile } from '../../src/loader/program-loader';
 import { ObservationRecorder } from '../../src/observability/observation-recorder';
-import { parse } from '../../src/parser';
 import { createRuntime, type RuntimeEvent } from '../../src/runtime';
 import type {
   AIProvider,
   GenerationRequest,
 } from '../../src/runtime/providers';
 import { MockProvider } from '../../src/runtime/providers/mock';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 let project: string;
 let outside: string;
@@ -473,27 +473,31 @@ describe('what a pinned table refuses, with its code', () => {
     ).toEqual(['E_SEMANTIC_195']);
   });
 
-  it('refuses at load too, for an AST that never went through pcl check', () => {
-    const text = pinnedTableText(routeTable());
-    const parsed = parse(
-      persona(
-        `table("./policies/s.json", sha256: "${pinnedTableDigest(text)}")`
-      )
-    );
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
-    // No loader read the file: the program carries no text.
-    const runtime = createRuntime({
-      providers: new Map([
-        ['anthropic', source('anthropic')],
-        ['openai', source('openai')],
-      ]),
-    });
-    expect(() => runtime.load(parsed.value.program)).toThrow(
-      /carries no text for it/
-    );
-  });
+  itByHost(
+    'refuses at load too, for an AST that never went through pcl check',
+    () => {
+      const text = pinnedTableText(routeTable());
+      const parsed = parseAnalysed(
+        persona(
+          `table("./policies/s.json", sha256: "${pinnedTableDigest(text)}")`
+        )
+      );
+      if (!parsed.ok)
+        throw new Error('parseAnalysed() is expected to return Ok');
+      // No loader read the file: the program carries no text.
+      const runtime = createRuntime({
+        providers: new Map([
+          ['anthropic', source('anthropic')],
+          ['openai', source('openai')],
+        ]),
+      });
+      expect(() => runtime.load(parsed.value.program, hostVouched())).toThrow(
+        /carries no text for it/
+      );
+    }
+  );
 
-  it('refuses at load a carried text that is not the pinned one', () => {
+  itByHost('refuses at load a carried text that is not the pinned one', () => {
     const { program } = load(
       persona(pin('policies/s.json', pinnedTableText(routeTable())))
     );
@@ -506,7 +510,9 @@ describe('what a pinned table refuses, with its code', () => {
         ['openai', source('openai')],
       ]),
     });
-    expect(() => runtime.load(tampered)).toThrow(/E_SEMANTIC_193/);
+    expect(() => runtime.load(tampered, hostVouched())).toThrow(
+      /E_SEMANTIC_193/
+    );
   });
 });
 

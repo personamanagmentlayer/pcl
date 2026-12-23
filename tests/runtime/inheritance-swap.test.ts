@@ -26,7 +26,6 @@
 
 import type * as AST from '../../src/ast';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   VerifierRegistry,
@@ -34,6 +33,7 @@ import {
   type Verifier,
 } from '../../src/runtime';
 import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
+import { BY_HOST, parseAnalysed } from '../helpers/analysed';
 
 function verifier(id: string): Verifier {
   return {
@@ -43,8 +43,8 @@ function verifier(id: string): Verifier {
 }
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -168,8 +168,13 @@ describe('a parent swap reaches its descendants', () => {
     const runtime = runtimeOf(PAIR);
     runtime.replacePersona(declarationOf(CASUAL_BASE, 'Base'));
 
+    // Taken from a file the analysis accepted: its own `Base` beside it
+    // (ADR-080 D2). The swap resolves `extends` against the runtime's.
     const again = runtime.replacePersona(
-      declarationOf('persona Child extends Base { intent: "revised" }', 'Child')
+      declarationOf(
+        `${CASUAL_BASE}\npersona Child extends Base { intent: "revised" }`,
+        'Child'
+      )
     );
 
     expect(again.ok).toBe(true);
@@ -278,9 +283,14 @@ describe('reset() drops the source index', () => {
     runtime.reset();
 
     // `Base` is gone, so this is E_SEMANTIC_031 — not a silent inheritance from
-    // a program the runtime no longer holds.
+    // a program the runtime no longer holds. The child is a file the analysis
+    // refuses on its own; loaded as the host's word (ADR-080 D3), the runtime
+    // refuses it by its own resolution.
     expect(() =>
-      runtime.load(program('persona Child extends Base { intent: "child" }'))
+      runtime.load(
+        program('persona Child extends Base { intent: "child" }'),
+        BY_HOST
+      )
     ).toThrow(/E_SEMANTIC_031/);
   });
 });

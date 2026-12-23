@@ -15,7 +15,10 @@ import {
   type CLIConfig,
   type BackendConfig,
 } from '../../config/registry';
-import { createBackendFromConfig } from '../../config/registry';
+import {
+  createBackendFromConfig,
+  redactedDriverMessage,
+} from '../../config/registry';
 import {
   formatSuccess,
   formatError,
@@ -96,7 +99,7 @@ export async function initCommand(options: InitOptions): Promise<void> {
 
     if (!connectResult.ok) {
       console.error(formatError('Failed to connect to backend'));
-      console.error(connectResult.error.message);
+      console.error(redactedDriverMessage(connectResult.error.message));
       process.exit(1);
     }
 

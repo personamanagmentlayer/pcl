@@ -1,374 +1,177 @@
 # PCL Features
 
-**Complete feature overview for PCL (Persona Control Language)**
+What PCL does today, grouped by area. Each line points to the page that
+specifies it; that page, not this one, is the reference. Nothing here is a
+plan: a capability that is proposed but not built is named as such, with its
+status.
 
 ---
 
-## Core Language (Phase 1) ✅
-
-### Parsing & Analysis
-
-- ✅ Parse PCL files to AST
-- ✅ Type checking and semantic analysis
-- ✅ Expression evaluator
-- ✅ Error recovery and helpful diagnostics
-
-### Runtime System
-
-- ✅ Persona activation and management
-- ✅ Team composition
-- ✅ Workflow orchestration
-- ✅ State management
-- ✅ Snapshot and restore
-
-### Capabilities
-
-A persona may ask for a computation the `.pcl` file never contains. The file
-declares the **shape**; PCL validates the arguments before the call and the
-result after it, applies the persona's tool policy, and bounds the rounds.
-
-- `capability` — the embedding host registers the handler; a missing handler is
-  refused at load
-- `fn` — the same declaration written as a signature; the code is a file in the
-  project's `capabilities/` folder (a TypeScript or JavaScript module, or a
-  process in any language speaking JSON on stdin and stdout); a missing file is
-  refused at compile time
-
-Both are specified in [Declared capabilities](reference/LANGUAGE.md#declared-capabilities)
-(ADR-013, ADR-026).
-
-### AI Provider Support
-
-- ✅ **10 AI providers** supported, each a `pcl run --provider <type>` value
-  (ADR-051, `src/runtime/providers/`):
-  - Anthropic
-  - OpenAI
-  - Google Gemini
-  - Mistral AI
-  - DeepSeek
-  - Groq
-  - Cohere
-  - Azure OpenAI
-  - AWS Bedrock
-  - Ollama (local models)
-  - Plus Mock — a library test double, not one of the 10 the command line
-    constructs
-
-### Enterprise Provider Features
-
-- ✅ Automatic health monitoring with circuit breakers
-- ✅ Fallback chains with 3 strategies (sequential, health-based, fastest)
-- ✅ Rate limiting with token bucket algorithm
-- ✅ Cost tracking with pre-configured pricing
-- ✅ Support for local LLMs (Ollama) with zero cost
-
-### Registry System
-
-- ✅ 4 backend options:
-  - Memory (fast, in-memory)
-  - JSON File (portable, git-friendly)
-  - SQLite (production-ready)
-  - PostgreSQL (enterprise-scale)
-- ✅ Full-text search with filters
-- ✅ Version management with SemVer
-- ✅ Cache systems (Redis, Memory, Multi-layer)
-- ✅ CLI with 7 registry commands
-
----
-
-## IDE Support (Phase 2.1) ✅
-
-### Language Server Protocol (LSP)
-
-- ✅ Full LSP implementation
-- ✅ Real-time diagnostics and error detection
-- ✅ IntelliSense auto-completion (26 keywords, 13 snippets)
-- ✅ Hover documentation (30+ properties)
-- ✅ Go to definition (Ctrl+Click)
-- ✅ Find all references
-- ✅ Document outline/symbols
-- ✅ Auto-formatting
-- ✅ Quick fixes for an unknown persona (`E_TYPE_002`) and for an unbounded feedback loop, loop or escalation (`E_SEMANTIC_011`); no refactorings
-- ✅ Symbol renaming
-
-### VSCode Extension
-
-- ✅ Syntax highlighting
-- ✅ Code snippets
-- ✅ Error squiggles
-- ✅ IntelliSense integration
-
----
-
-## Skills Ecosystem (Phase 2.2) ✅
-
-### Compatibility
-
-- ✅ **100% compatible** with [Agent Skills](https://agentskills.io) specification
-- ✅ **95% compatible** with [Claude Code](https://code.claude.com/docs/en/skills) SKILL.md format
-
-### Features
-
-- ✅ Import skills from agentskills.io and Claude Code
-- ✅ Bidirectional skill conversion (PCL ↔ SKILL.md)
-- ✅ Skill loader for YAML frontmatter + Markdown
-- ✅ Progressive disclosure pattern
-- ✅ Multi-file skills support
-- ✅ Skill dependency resolution
-- ✅ Skill composition patterns
-
----
-
-## Model Context Protocol (Phase 3.3) ✅
-
-### MCP Integration
-
-- ✅ **`pcl serve mcp <file.pcl>`** - compiles a file and serves it to an MCP client over stdio
-- ✅ **Tools** - `persona_list`, `persona_get`, `team_list`, `team_get`, `workflow_list` always;
-  `persona_execute`, `team_execute`, `workflow_run` only when a provider API key
-  (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) is in the environment
-- ✅ **Arguments validated** before anything runs (required, no coercion, bounded sizes, undeclared arguments refused)
-
-### Transport
-
-- ✅ **stdio** is the only server transport. Remote MCP over HTTP is not provided.
-- A client-side `StreamableHttpTransport` exists in `@pcl/sdk/mcp` to connect `PclMcpClient` to a remote MCP server.
-
-### Resources
-
-- ✅ `pcl://persona/<name>` and `pcl://team/<name>` - one per loaded persona and team
-- No prompts, no logging capability, no subscriptions.
-
-See the [MCP Integration Guide](MCP_INTEGRATION_GUIDE.md).
-
----
-
-## Observability (Phase 3.4) ✅
-
-### Metrics
-
-- ✅ Counter, gauge, histogram metrics
-- ✅ OpenTelemetry integration
-- ✅ Prometheus exporter
-- ✅ Custom metric collection
-
-### SLO Tracking
-
-- ✅ Error budget calculation
-- ✅ Burn rate monitoring
-- ✅ SLO violation alerts
-- ✅ Historical tracking
-
-### Tracing
-
-- ✅ Distributed tracing
-- ✅ Span management
-- ✅ Context propagation
-- ✅ Performance profiling
-
-### Health Checks
-
-- ✅ Liveness probes
-- ✅ Readiness probes
-- ✅ Dependency health
-- ✅ Circuit breaker status
-
-### Logging
-
-- ✅ Structured logging
-- ✅ Log levels (debug, info, warn, error)
-- ✅ Semantic conventions (OpenTelemetry)
-- ✅ Context enrichment
-
----
-
-## CLI Tools ✅
-
-### Core Commands
-
-```bash
-pcl parse <file>     # Parse PCL → AST
-pcl check <file>     # Type check PCL file
-pcl repl             # Interactive REPL
-pcl gen <file>       # Code generation
-```
-
-### Registry Commands
-
-```bash
-pcl registry init --backend json-file  # Initialize registry
-pcl registry create <file>       # Add persona
-pcl registry search <query>      # Search personas
-pcl registry list                # List all personas
-pcl registry info <id|slug>      # View details
-pcl registry publish <id|slug>   # Publish persona
-pcl registry delete <id|slug>    # Delete persona
-```
-
-### Skills Commands
-
-```bash
-pcl skill create <name>   # Write a new SKILL.md from a template
-pcl skill wizard          # Same, interactively
-pcl skill lint <file>     # Lint a skill for best practices and quality
-pcl skill validate <file> # Validate against agentskills or claude-code
-pcl skill compile <file>  # Compile, print hash and token/example counts
-pcl skill optimize <file> # Rewrite to spend fewer tokens
-pcl skill test <file>     # Check examples and declared dependencies
-pcl skill install <ref>   # Install from the standard library or registry
-pcl skill publish <file>  # Publish to the registry
-pcl skill search [query]  # Search the registry
-```
-
-The subcommand is `skill`, singular. `pcl skill test` checks a skill's example
-blocks and dependencies; it does not execute them.
-
-### Build Commands
-
-```bash
-pcl gen <file> --target prompt        # The system prompt the runtime sends
-pcl gen <file> --target typescript    # Transpile to TypeScript
-pcl gen <file> --target json          # Generate JSON document
-pcl build --target prompt             # Build the pcl.json project (no file argument)
-```
-
-### Shell Completions
-
-- ✅ Bash
-- ✅ Zsh
-- ✅ Fish
-- ✅ PowerShell
-
----
-
-## Code Generation ✅
-
-### Supported targets — six, and the list is closed (ADR-022)
-
-| `-t`         | Produces                                           |
-| ------------ | -------------------------------------------------- |
-| `prompt`     | the system prompt the runtime sends, byte for byte |
-| `typescript` | typed code against `@pcl/sdk/runtime`              |
-| `javascript` | the same, untyped                                  |
-| `json`       | the PCL-native document schema — also an **input** |
-| `yaml`       | the same, in YAML — also an **input**              |
-| `markdown`   | documentation                                      |
-
-> **"11 languages total" was withdrawn on 2026-10-16.** `python`, `go`,
-> `rust`, `java`, `csharp`, `ruby`, `php` and `shell` answered
-> `Unknown target`, and were never built for a reason worth stating: a
-> generation target exists to produce an artefact that a **runtime
-> consumes**, and there is no PCL runtime in those languages — nor will there
-> be, since a second implementation would be a second source of truth about
-> what a persona is.
->
-> Without a runtime, a `python` target could only emit an inert structure,
-> which `json` and `yaml` already do better — they are inputs too, so the
-> round trip is tested.
->
-> **What is true**: PCL is language-agnostic through those universal formats,
-> and the generated prompt can be sent from anywhere. What does **not** cross
-> the boundary is the governed runtime — contracts, gates, failure policies,
-> bounds. See [MULTI-LANGUAGE.md](guides/MULTI-LANGUAGE.md).
-
-### Multi-Target Generation
-
-- ✅ Generate multiple targets simultaneously
-- ✅ Target-specific optimizations
-- ✅ Consistent behavior across targets
-
----
-
-## Type System
-
-### Built-in types
-
-- `String`, `Int`, `Float`, `Bool`, `Void`, `Never`, `Any`, `Unknown`
-
-### Composite types
-
-- `Array<T>` and `T[]`
-- Union types: `T1 | T2`
-- Intersection types: `T1 & T2`
-- Object shapes: `{ name: String, age: Int? }`
-- Named types: `type Id = String`; a declared persona can be named as a type
-
-### Capability shapes
-
-- A `capability` or `fn` carries `String`, `Int`, `Float`, `Bool` and `Array<T>`
-  of those, each optional with `?` — the vocabulary a tool schema can express
-
-### Not types
-
-`Map`, `Set`, `Tuple`, `Option` and `Result` are reserved words, not types.
-Literal types do not parse, function types are refused (`E_PARSE_003`), and a `type` with type parameters
-does not resolve them. See the [Language Reference](reference/LANGUAGE.md#type-system).
-
----
-
-## Merge Strategies
-
-### Primary
-
-- Lead persona decides, others advise
-
-### Consensus
-
-- Synthesize all perspectives
-
-### Majority
-
-- Weighted voting
-
-### Debate
-
-- Visible deliberation
-
-### Compare
-
-- Side-by-side comparison
-
-### Chain
-
-- Sequential transformation
-
----
-
-## Testing Infrastructure ✅
-
-### Test Suite
-
-Counts and coverage are not quoted here: a number without its date and the
-command that produced it cannot be checked, and these drifted (this page said
-5,720 tests while the suite had grown past 8,000). Measure them on your
-checkout:
-
-```bash
-npx vitest run                  # the whole suite
-npx vitest run --coverage       # coverage, with the enforced thresholds
-```
-
-### Module Coverage
-
-Each module has its own test directory; run one with `npx vitest run tests/<dir>`:
-
-- LSP (`tests/lsp`)
-- Observability (`tests/observability`)
-- Registry (`tests/registry`)
-- AI providers (`tests/providers`, `tests/runtime/providers`)
-- CLI (`tests/cli`)
-- HTTP registry server (`tests/http`)
-- MCP (`tests/mcp`)
-- Code generation (`tests/codegen`)
-- Parser and compiler (`tests/parser`, `tests/semantic`)
-
-### Testing Tools
-
-- ✅ Vitest with V8 coverage
-- ✅ Parallel test execution
-- ✅ Coverage reporting (HTML, LCOV, JSON)
-- ✅ Codecov integration
-- ✅ CI/CD automation
+## The language
+
+PCL is a declarative language: a `.pcl` file declares personas and how work
+flows between them, and contains no code. It accepts a construct only when its
+worst-case cost and its observable effect can be decided at compile time
+([The language boundary](reference/LANGUAGE.md#the-language-boundary),
+ADR-025). Bounded control flow exists — `loop … times N`, `A <->(N) B`,
+`when:`, `gate()`, `on_failure` — unbounded or opaque control flow does not.
+
+- **Personas** — intent, tone, depth, tier, model, constraints, contracts,
+  inheritance with `extends` (a contract is never inherited) and composition
+  with `requires(...)`. [Persona Declaration](reference/LANGUAGE.md#persona-declaration),
+  [Composition and inheritance](guides/COMPOSITION.md)
+- **Teams** — twelve merge modes that pick or combine answers, plus
+  `merge: custom(Name)` implemented in your project.
+  [Merge modes](reference/LANGUAGE.md#merge-modes)
+- **Workflows** — sequence, parallel, choice, background, bounded feedback
+  loops, accumulation, composition, gates and declarative failure policies
+  (`retry`, `timeout`, `fallback`, `when`, `on_failure`).
+  [Workflow Declaration](reference/LANGUAGE.md#workflow-declaration)
+- **Routers, experiments, state machines** — declarative selection; arms with
+  fixed shares, each caller assigned by hash and never by a draw; finite states
+  with bounded transitions.
+  [Routers](reference/LANGUAGE.md#routers),
+  [Experiments](reference/LANGUAGE.md#experiments),
+  [State machines](reference/LANGUAGE.md#state-machines)
+- **Declared capabilities** — a computation a persona may call is a signature:
+  `fn` (implemented by a file in the project's `capabilities/` folder) or
+  `capability` (implemented by the host). Arguments and results are validated
+  on every call, rounds are bounded.
+  [Declared capabilities](reference/LANGUAGE.md#declared-capabilities)
+- **Skills** — reusable instruction blocks: declared in PCL or read from a
+  `SKILL.md`, described with `skills { }`, referenced with `skills: [ … ]`.
+  [Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md)
+- **Types** — primitives, arrays, unions, intersections, object shapes,
+  literal types, `enum`, `Map`, `Set`, `Tuple`, `Option`, `Result`.
+  [Type System](reference/LANGUAGE.md#type-system)
+- **Names and modules** — `const` folded at compile time, `param` (a persona
+  variant chosen from an `enum`), `slot` (an agent template filled by the
+  host), `module`, `export`, `import` of project files.
+  [Named values](reference/LANGUAGE.md#named-values-const),
+  [Imports](reference/LANGUAGE.md#imports)
+- **Four input formats** — a persona can be written in `.pcl`, YAML, JSON or
+  Markdown. [Persona definition formats](reference/PERSONA-FORMATS.md)
+- **Diagnostics** — every error and warning has a code, a span and a
+  suggested fix. [Error codes](reference/ERROR-CODES.md)
+
+## Governance
+
+The controls a persona declares and the runtime enforces. What each one
+does — and does not — is stated in [Standards and compliance](#standards-and-compliance)
+below and in the [Governance Model](GOVERNANCE_MODEL.md).
+
+- **Tool policy and capability bounds** — a tool outside the policy is never
+  offered. [Declared capabilities](reference/LANGUAGE.md#declared-capabilities)
+- **Resource access rules** — `access { }` decides each resource argument
+  before the host's handler runs. [Access control](guides/ACCESS-CONTROL.md)
+- **The lock** — a sealed persona refuses reconfiguration.
+  [The lock](reference/LANGUAGE.md#the-lock)
+- **Human approval** — `approval { }` names who decides and within what
+  time. [Approval](reference/LANGUAGE.md#approval)
+- **Risk classification** — `risk:` with the proofs each level requires.
+  [Risk](reference/LANGUAGE.md#risk)
+- **Deterministic gates** — a workflow step passes only on a verifier's
+  evidence (a process or a container), never on a model's opinion.
+  [Governed execution](guides/GOVERNED-EXECUTION.md)
+- **Signed personas** — `pcl keygen`, `pcl sign`, `pcl verify`: detached
+  hybrid signatures (Ed25519 and ML-DSA-65) covering the persona and the
+  skills it composes. [Signature migration](guides/SIGNATURE-MIGRATION.md)
+- **Sealed audit log** — one entry per governed effect, content-free,
+  verified and sealed with `pcl audit`. [The sealed audit log](guides/AUDIT-LOG.md)
+
+## Running personas
+
+- **Runtime** — `Runtime.load` installs only a program `analyze()` accepted
+  (ADR-080). [Loading a program into a runtime](reference/LANGUAGE.md#loading-a-program-into-a-runtime)
+- **Ten provider types** — Anthropic, OpenAI, Google Gemini, Mistral,
+  DeepSeek, Groq, Cohere, Azure OpenAI, AWS Bedrock, Ollama; fallback,
+  routing and ensembles across them; model tiers and prompt caching.
+  [Providers Guide](providers/README.md)
+- **One system prompt** — the prompt `pcl gen -t prompt` prints is the prompt
+  the runtime sends, byte for byte (ADR-045).
+- **Budgets and context** — token budgets reserved before a call, context
+  trimming, conversation memory on both sides.
+  [Memory & Context](MEMORY_CONTEXT.md)
+- **Offline evaluation** — `pcl eval` replays a workflow against scripted
+  responses: no key, no network, deterministic.
+  [Quick Start](QUICK_START.md#3-run-it-without-a-provider)
+- **Hot reload and persona swap** — edit, save, keep the conversation.
+  [Hot reload](guides/HOT-RELOAD.md)
+- **Prompts in files and grounded answers** — text read from project files,
+  retrieval of passages before each message.
+  [Prompts in files](guides/PROJECT-TEXT-AND-RETRIEVAL.md)
+- **Command language** — operate a live runtime from `pcl repl`, `pcl cmd` or
+  `Runtime.execute`, including the PQL query language.
+  [Command reference](reference/COMMANDS.md)
+
+## Serving
+
+- **MCP** — `pcl serve mcp <file>` serves a file's personas, teams and
+  workflows to an MCP client over stdio. stdio is the only server transport.
+  [MCP Integration Guide](MCP_INTEGRATION_GUIDE.md)
+- **HTTP** — `pcl serve http` starts the registry API on 127.0.0.1,
+  authorized per object and per function; with `--program`, also
+  `POST /api/v1/execute`. [Running personas over HTTP](guides/EXECUTE-ROUTE.md)
+- **Other languages** — no runtime outside TypeScript: another language reads
+  the JSON or YAML documents, or calls the HTTP execution route.
+  [Multi-Language Integration](guides/MULTI-LANGUAGE.md)
+
+## Registry, packages and skills
+
+- **Registry** — five backends (memory, JSON file, SQLite, PostgreSQL,
+  MongoDB), full-text search (optionally Elasticsearch), versions that can be
+  yanked, organisation-owned scoped names, accounts for the HTTP server,
+  export and import. [Registry Usage Guide](guides/REGISTRY-USAGE.md)
+- **Projects** — `pcl init`, `pcl build`, `pcl install`, with `pcl.json` and
+  a committed `pcl-lock.json`. [Build System](BUILD-SYSTEM.md)
+- **Standard library** — 203 skills under `stdlib/`, composed by name.
+  [Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md)
+- **SKILL.md interoperability** — import, export and lossless conversion
+  between PCL and the Agent Skills and Claude Code formats; fields PCL does
+  not act on are carried, never dropped.
+  [Agent Skills](skills/AGENT-SKILLS-COMPATIBILITY.md),
+  [Claude Code](skills/CLAUDE-CODE-COMPATIBILITY.md)
+
+## Tooling
+
+- **CLI** — `pcl check`, `fmt`, `gen`, `run`, `eval`, `repl`, `serve`,
+  `registry`, `skill`, `sign`, `audit` and more; an option a command does not
+  take is refused, never ignored. [Command reference](reference/COMMANDS.md)
+- **Code generation** — seven targets, and the list is closed (ADR-022,
+  amended by ADR-073 for `python`):
+
+  | `-t`         | Produces                                            |
+  | ------------ | --------------------------------------------------- |
+  | `prompt`     | the system prompt the runtime sends, byte for byte  |
+  | `typescript` | typed code against `@pcl/sdk/runtime`               |
+  | `javascript` | the same, untyped                                   |
+  | `json`       | the PCL-native document schema — also an **input**  |
+  | `yaml`       | the same, in YAML — also an **input**               |
+  | `markdown`   | documentation                                       |
+  | `python`     | the program's **types** for a Python host: no logic |
+
+  `python` emits types only, for the Python SDK. The SDK is a native host
+  around the one TypeScript engine, which runs as its subprocess; it is
+  **not** a second implementation of PCL. The SDK is in the repository and
+  builds from source. It is not published on PyPI, and its design record
+  (ADR-073) is still **Proposed** (2026-12-20). There is no Go, Rust or other
+  language target. [Python SDK](guides/PYTHON-SDK.md) ·
+  [Code Generator API](api/CODEGEN.md)
+
+- **Language server** — `pcl-lsp`: diagnostics, completion, hover, go to
+  definition, references, symbols, formatting, rename, semantic tokens,
+  folding and quick fixes. Configurations for VS Code, Neovim, Emacs,
+  JetBrains and a tree-sitter grammar. [Editor Support](guides/EDITORS.md)
+- **Shell completions** — Bash, Zsh, Fish, PowerShell (`pcl completion`).
+  [Installation](INSTALLATION.md#1-shell-completions)
+
+## Observability
+
+- **Events** — one typed `RuntimeEvent` union for every decision; summaries
+  carry identifiers and digests, not content. [Events](api/EVENTS.md)
+- **Tracing, metrics, SLOs, health probes** — OpenTelemetry workflow spans,
+  Prometheus-named metrics, error budgets, liveness and readiness routes.
+  [Observability Guide](OBSERVABILITY.md)
 
 ---
 
@@ -399,68 +202,13 @@ conformance suite from any standard body has been run against it.
 
 ---
 
-## Roadmap
+## Measuring it yourself
 
-### ✅ v1.0 — Core (Q2 2025) - COMPLETE
+Test counts and coverage are not quoted on this page: a number without the
+date and the command that produced it cannot be checked. Run them on your
+checkout:
 
-- EBNF Grammar specification
-- Lexer implementation
-- Parser implementation
-- Type checker
-- Runtime engine
-- CLI tool
-
-### ✅ v2.0 — Ecosystem (Q4 2025) - IN PROGRESS
-
-- Package manager (pclpkg)
-- Language Server Protocol
-- VS Code extension
-- Build system
-
-### 🔄 v3.0 — Scale (Q2 2026) - IN PROGRESS
-
-- Multi-provider support ✅
-- MCP integration ✅
-- Distributed execution
-- Enterprise security
-
-### 📅 v4.0 — Maturity (Q4 2026)
-
-- AI-native features
-- Visual programming
-- Marketplace
-
----
-
-## Production Readiness
-
-**Current Status:** 🟡 APPROACHING PRODUCTION READY
-
-- **Production Score:** 78/100 (+33 from Jan 2023)
-- **Timeline to Production:** 4-8 weeks
-- **Safe for:** Development, prototyping, internal tools, beta testing
-
-**Production-Ready Modules:**
-
-- ✅ LSP (Language Server)
-- ✅ Observability
-- ✅ AI Providers
-- ✅ Registry
-- ✅ CLI Tools
-
----
-
-## Learn More
-
-- **[Getting Started](guides/GETTING-STARTED-CURRENT.md)** - Start here
-- **[Core Concepts](CORE_CONCEPTS.md)** - Understand the fundamentals
-- **Type System _(not written)_** - Type safety in PCL
-- **Commands Reference _(not written)_** - CLI command guide
-- **[Provider Guide](PROVIDERS.md)** - AI provider integration
-- **[Skills Guide](skills/SKILLS_INTEGRATION_GUIDE.md)** - Build and use skills
-- **[MCP Integration](MCP_INTEGRATION_GUIDE.md)** - Expose personas as services
-
----
-
-**Last Updated:** 2026-02-02
-**Version:** 26.2.2
+```bash
+npx vitest run              # the whole suite
+npx vitest run --coverage   # coverage, with the enforced thresholds
+```

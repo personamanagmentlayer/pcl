@@ -25,7 +25,6 @@
  */
 
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import { createRuntime, type Message, type Runtime } from '../../src/runtime';
 import type {
   GenerationRequest,
@@ -36,6 +35,7 @@ import {
   TokenBudgetError,
   type TokenBudgetConfig,
 } from '../../src/runtime/token-budget';
+import { parseAnalysed } from '../helpers/analysed';
 
 const USAGE = { promptTokens: 100, completionTokens: 50, totalTokens: 150 };
 
@@ -117,8 +117,8 @@ function build(
   tokenBudget: TokenBudgetConfig,
   observer = new TokenBudget()
 ): { runtime: Runtime; observer: TokenBudget } {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   const runtime = createRuntime({
     providers: new Map(Object.entries(members)),

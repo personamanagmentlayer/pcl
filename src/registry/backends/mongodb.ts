@@ -19,12 +19,50 @@
  * A document written before the field existed has none and reads without it:
  * no index changes, so the schema version stays 2.
  *
+ * **Manifest (ADR-077).** An artefact's and a version's dependency `manifest`
+ * are a field of their document, validated on every write and every read,
+ * never indexed — so, as for `files`, no index changes and the schema version
+ * does not move. A version recorded under ADR-077 always carries one (`{}`
+ * when it declares nothing); a version document without the field was
+ * recorded before, and its manifest is unknown.
+ *
  * **Its indexes.** `connect()` creates the indexes the shipped specification
- * (`scripts/migrations/mongodb/002_accounts_and_yank.json`, read from the
- * package at connect time) names — idempotently — and records schema version 2
- * in the `<prefix>schema` collection; a database at version 1 is upgraded the
- * same way, no document rewritten. A database recording any other version is
- * refused: it was written by something this backend does not know.
+ * (`scripts/migrations/mongodb/006_artifact_reports.json`, read from the
+ * package at connect time) names — idempotently — and records schema version 6
+ * in the `<prefix>schema` collection; a database at version 1 to 5 is upgraded
+ * the same way, every artefact's `search` field recomputed once when it was
+ * below 5. A database recording any other version is refused: it was written
+ * by something this backend does not know.
+ *
+ * **Abuse reports.** `<prefix>reports` holds one document per report, no link
+ * to the artefact's document, so a purge leaves it. The partial unique index
+ * `open_unique` refuses a second open report by one reporter on one artefact
+ * and version. The 24-hour quota is a document per reporter in
+ * `<prefix>report_quota` — the filing instants inside the window — written by
+ * compare-and-set on that list, so two concurrent filings cannot both take
+ * the last slot, with or without a replica set; a TTL index on `lastAt`
+ * removes a reporter's document a day after its last filing (TTL deletion is
+ * the server's: not modelled by the test driver, stated).
+ *
+ * **Full-text search (ADR-074).** An artefact document carries a `search`
+ * sub-document — name, description, tags, skills, keywords, source — only
+ * while it is published and not deleted. Every write recomputes it in the same
+ * update (an aggregation pipeline, every caller value wrapped in `$literal`),
+ * so a draft or a deleted artefact is never in the `search_text` index nor in
+ * its statistics. A query is read by `searchTerms`; each word is required as a
+ * whole word on the requested fields (an anchored `$regex`, which is also what
+ * restricts `fields` — the text index covers them all), and `$text` ranks:
+ * `textScore`. Two divergences from the other engines, stated: the last word
+ * is not a prefix (a `$text` index matches whole words only, and a prefix
+ * filter without `$text` would leave nothing to rank — refused rather than
+ * faked), and `fuzzy` is refused (`$text` has no typo tolerance).
+ * Unverified assumption, not measured on a server: `textScore` weighs term
+ * frequency and field weights, with no corpus-wide statistic; the index holds
+ * only searchable artefacts either way.
+ *
+ * **Registry state (ADR-074).** `<prefix>state` holds the state documents the
+ * manager writes (`search_index_stale`, `search_index_missing`), `_id` the
+ * key, written by compare-and-set on `version`.
  *
  * **Accounts and yanks (ADR-065).** `<prefix>accounts` holds the HTTP
  * accounts, unique on `_id` and on the lowercased `usernameKey` and `emailKey`
@@ -35,6 +73,12 @@
  * or exclude the artefacts whose head is one of them, before `skip`/`limit` —
  * one `(id, version)` clause per yanked version, so the query grows with the
  * number of yanked versions.
+ *
+ * **Audit trail (ADR-075).** `<prefix>audit` holds one document per entry,
+ * `at` a BSON date. Retention is the manager's window, swept on every write
+ * and by `purgeAudit` — not a TTL index, which fixes one window at creation.
+ * An entry is written outside any open `ClientSession`: a rollback does not
+ * undo an attempt.
  *
  * **Credentials.** The connection string and `auth` are passed to the driver
  * and never written into an error. A password belongs in the host's
@@ -56,7 +100,13 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PCLError, Result } from '../../types';
-import { Err, Ok } from '../../types';
+import { Err, ErrorCode, Ok } from '../../types';
+import {
+  auditEntryFrom,
+  type AuditEntry,
+  type AuditQuery,
+  type AuditRetentionSweep,
+} from '../audit';
 import type {
   AccessKind,
   Account,
@@ -72,13 +122,36 @@ import type {
   Query,
   QueryFilter,
   QuerySort,
+  RegistryStateKey,
+  SearchCriteria,
+  SearchResult,
   Session,
+  StoredRegistryState,
   SessionBounds,
   StarState,
   Transaction,
   Version,
   VersionYank,
+  Organization,
+  OrgClaim,
+  ArtifactReport,
+  NewReport,
+  ReportQuery,
+  ReportQuota,
+  ReportResolution,
 } from '../interfaces';
+import {
+  alreadyResolved,
+  duplicateReport,
+  newReportProblem,
+  openReport,
+  reportFrom,
+  reportNotFound,
+  reportQueryProblem,
+  reportQuotaExceeded,
+  reportResolutionRecordProblem,
+} from '../reports';
+import { orgMembersProblem, orgNameProblem } from '../scope';
 import {
   accountKey,
   accountProblem,
@@ -92,12 +165,38 @@ import {
   loadOptionalDependency,
   OptionalDependencyError,
 } from '../optional-dependency';
+import { REGISTRY_STATE_KEYS } from '../registry-state';
+import {
+  DEFAULT_SEARCH_FIELDS,
+  FIELD_WEIGHTS,
+  searchTerms,
+  type SearchField,
+} from '../search/lexical';
 import { compareVersionsDesc } from '../version/order';
 import {
   artifactFilesUpdateProblem,
   copyArtifactFiles,
   storedArtifactFiles,
 } from '../files';
+import {
+  manifestStoreProblem,
+  normalizeManifest,
+  recordedManifest,
+  storedManifest,
+  storedRecordedManifest,
+} from '../manifest';
+
+/** Refuses a manifest no store keeps (ADR-077 D1), before anything is written. */
+function manifestRefusal(manifest: unknown): PCLError | null {
+  const problem = manifestStoreProblem(manifest);
+  return problem === null
+    ? null
+    : {
+        code: 'VALIDATION_ERROR',
+        message: `Invalid manifest: ${problem}`,
+        details: { field: 'manifest' },
+      };
+}
 
 /** Refuses files no store keeps (ADR-067 D12), before anything is written. */
 function filesRefusal(
@@ -148,6 +247,9 @@ interface MongoCursor {
   toArray(): Promise<MongoDocument[]>;
 }
 
+/** A sort key: an order, or the text score of a `$text` query. */
+type SortKey = 1 | -1 | { $meta: 'textScore' };
+
 interface MongoCollection {
   insertOne(doc: MongoDocument, options?: SessionOption): Promise<unknown>;
   findOne(
@@ -157,9 +259,10 @@ interface MongoCollection {
   find(
     filter: MongoDocument,
     options?: SessionOption & {
-      sort?: Record<string, 1 | -1>;
+      sort?: Record<string, SortKey>;
       skip?: number;
       limit?: number;
+      projection?: Record<string, { $meta: 'textScore' }>;
     }
   ): MongoCursor;
   countDocuments(
@@ -180,17 +283,27 @@ interface MongoCollection {
     filter: MongoDocument,
     options?: SessionOption
   ): Promise<{ deletedCount: number }>;
+  /** Used once, to recompute every artefact's `search` on a schema upgrade. */
+  updateMany(
+    filter: MongoDocument,
+    update: readonly MongoDocument[],
+    options?: SessionOption
+  ): Promise<{ matchedCount: number }>;
   /** Driver 6: the removed document, or null (`includeResultMetadata: false`). */
   findOneAndDelete(
     filter: MongoDocument,
     options: SessionOption & { includeResultMetadata: false }
   ): Promise<MongoDocument | null>;
   createIndex(
-    key: Record<string, 1 | -1>,
+    key: Record<string, 1 | -1 | 'text'>,
     options: {
       name: string;
       unique?: boolean;
       partialFilterExpression?: MongoDocument;
+      weights?: Record<string, number>;
+      default_language?: string;
+      language_override?: string;
+      expireAfterSeconds?: number;
     }
   ): Promise<string>;
 }
@@ -232,30 +345,64 @@ const DUPLICATE_KEY = 11000;
 
 /**
  * Version 2 (ADR-065) adds the `accounts` and `sessions` collections and the
- * yank fields of a version. A database at version 1 is brought to 2 by
- * `connect()`: the new indexes are created and the record moved; no document
- * is rewritten — a version without `yanked` reads as not yanked.
+ * yank fields of a version; version 3 (ADR-075) the `audit` collection;
+ * version 4 (ADR-079) the `orgs` collection; version 5 (ADR-074) the
+ * `search_text` index and the `state` collection; version 6 the `reports` and
+ * `report_quota` collections. A database at version 1 to 5 is brought to 6 by
+ * `connect()`: the new indexes are created, every artefact's `search` is
+ * recomputed once when it was below 5, and the record moved — a version
+ * without `yanked` reads as not yanked.
  */
-const SCHEMA_VERSION = 2;
-/** The versions `connect()` accepts: the current one, and the one it upgrades. */
-const KNOWN_SCHEMA_VERSIONS: readonly number[] = [1, SCHEMA_VERSION];
+const SCHEMA_VERSION = 6;
+/** The versions `connect()` accepts: the current one, and the ones it upgrades. */
+const KNOWN_SCHEMA_VERSIONS: readonly number[] = [
+  1,
+  2,
+  3,
+  4,
+  5,
+  SCHEMA_VERSION,
+];
 const SCHEMA_DOCUMENT_ID = 'registry';
 const PACKAGE_NAME = '@pcl/sdk';
 const INDEX_FILE = join(
   'scripts',
   'migrations',
   'mongodb',
-  '002_accounts_and_yank.json'
+  '006_artifact_reports.json'
 );
 
-const COLLECTIONS = ['artifacts', 'versions', 'accounts', 'sessions'] as const;
+/**
+ * Compare-and-set attempts on a reporter's quota document beyond the quota
+ * itself. Every lost attempt means another filing won its slot, so after
+ * `limit` of them the quota reads full and the answer is decided: `limit +
+ * QUOTA_MARGIN` attempts always decide, however many filings race.
+ */
+const QUOTA_MARGIN = 8;
+
+const COLLECTIONS = [
+  'artifacts',
+  'versions',
+  'accounts',
+  'sessions',
+  'audit',
+  'orgs',
+  'state',
+  'reports',
+  'report_quota',
+] as const;
 type CollectionName = (typeof COLLECTIONS)[number];
 
 interface IndexSpec {
   name: string;
-  key: Record<string, 1 | -1>;
+  key: Record<string, 1 | -1 | 'text'>;
   unique?: boolean;
   partialFilterExpression?: MongoDocument;
+  weights?: Record<string, number>;
+  default_language?: string;
+  language_override?: string;
+  /** A TTL index: the server removes a document this long after the date. */
+  expireAfterSeconds?: number;
 }
 
 interface IndexFile {
@@ -296,7 +443,9 @@ function isIndexSpec(value: unknown): value is IndexSpec {
     typeof spec.name === 'string' &&
     typeof spec.key === 'object' &&
     spec.key !== null &&
-    Object.values(spec.key).every((order) => order === 1 || order === -1)
+    Object.values(spec.key).every(
+      (order) => order === 1 || order === -1 || order === 'text'
+    )
   );
 }
 
@@ -375,6 +524,62 @@ function isIdDuplicate(error: unknown): boolean {
     ?.keyPattern;
   if (pattern && '_id' in pattern) return true;
   return error instanceof Error && /index: _id_(\s|$)/.test(error.message);
+}
+
+/** An organisation document read back, refused when it is not one. */
+function orgFrom(document: MongoDocument): Organization {
+  const members = document.members;
+  if (
+    typeof document._id !== 'string' ||
+    !Array.isArray(members) ||
+    !members.every((member) => typeof member === 'string')
+  ) {
+    throw new Error('a stored organisation is malformed');
+  }
+  return {
+    name: document._id,
+    members: [...(members as string[])],
+    createdAt: new Date(document.createdAt as Date | string),
+    updatedAt: new Date(document.updatedAt as Date | string),
+  };
+}
+
+/** A report document read back, refused when it is not one. */
+function reportOf(doc: MongoDocument): ArtifactReport {
+  return reportFrom({
+    id: doc._id,
+    artifactId: doc.artifactId,
+    version: doc.version,
+    reporterPrincipalId: doc.reporterPrincipalId,
+    reason: doc.reason,
+    filedAt: doc.filedAt,
+    status: doc.status,
+    resolvedBy: doc.resolvedBy,
+    resolvedAt: doc.resolvedAt,
+    resolution: doc.resolution,
+  });
+}
+
+/** The filter of a report query; every value an equality, never an operator. */
+function reportFilter(
+  query: Omit<ReportQuery, 'offset' | 'limit'>
+): MongoDocument {
+  const filter: MongoDocument = {};
+  if (query.artifactId !== undefined) filter.artifactId = query.artifactId;
+  if (query.reporterPrincipalId !== undefined) {
+    filter.reporterPrincipalId = query.reporterPrincipalId;
+  }
+  if (query.status !== undefined) filter.status = query.status;
+  return filter;
+}
+
+/** The filing instants of a quota document, refused when it holds others. */
+function quotaSlots(doc: MongoDocument): Date[] {
+  const slots = doc.slots;
+  if (!Array.isArray(slots) || !slots.every((slot) => slot instanceof Date)) {
+    throw new Error('a report quota document holds no list of dates');
+  }
+  return slots as Date[];
 }
 
 function isDuplicateKey(error: unknown): boolean {
@@ -544,6 +749,115 @@ function filterDocument(filter: QueryFilter | undefined): MongoDocument {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+//                              FULL-TEXT SEARCH
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/** The document path of a search field inside `search`. */
+function searchPath(field: SearchField): string {
+  return `search.${field}`;
+}
+
+/**
+ * The pipeline stage that recomputes `search` from the document as it now
+ * stands: present for a published, live artefact, removed otherwise. Appended
+ * to every artefact update, so the index follows the write in the same
+ * operation.
+ */
+const SEARCH_STAGE: MongoDocument = {
+  $set: {
+    search: {
+      $cond: [
+        {
+          $and: [{ $eq: ['$published', true] }, { $ne: ['$deleted', true] }],
+        },
+        {
+          name: '$metadata.name',
+          description: { $ifNull: ['$metadata.description', ''] },
+          tags: { $ifNull: ['$metadata.tags', []] },
+          skills: { $ifNull: ['$metadata.skills', []] },
+          keywords: { $ifNull: ['$metadata.keywords', []] },
+          source: '$source',
+        },
+        '$$REMOVE',
+      ],
+    },
+  },
+};
+
+/** What `SEARCH_STAGE` computes, for a document this backend inserts. */
+function searchDocument(artifact: Artifact): MongoDocument | undefined {
+  if (!(artifact.published && !artifact.deleted)) return undefined;
+  return {
+    name: artifact.metadata.name,
+    description: artifact.metadata.description ?? '',
+    tags: [...artifact.metadata.tags],
+    skills: [...(artifact.metadata.skills ?? [])],
+    keywords: [...(artifact.metadata.keywords ?? [])],
+    source: artifact.source,
+  };
+}
+
+/**
+ * One word required whole on one of `fields`: case-insensitive, bounded by a
+ * non-letter-or-digit or the ends. The word is `[\p{L}\p{N}]+` by
+ * construction (`searchTerms`), escaped anyway.
+ */
+function wordClause(
+  term: string,
+  fields: readonly SearchField[]
+): MongoDocument {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = `(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`;
+  return {
+    $or: fields.map((field) => ({
+      [searchPath(field)]: { $regex: pattern, $options: 'i' },
+    })),
+  };
+}
+
+/** The query of a search: the words, ranked by `$text`, and the filter. */
+function searchQuery(
+  terms: readonly string[],
+  fields: readonly SearchField[],
+  base: MongoDocument
+): MongoDocument {
+  const clauses: MongoDocument[] = [
+    { $text: { $search: terms.map((term) => `"${term}"`).join(' ') } },
+    ...terms.map((term) => wordClause(term, fields)),
+  ];
+  if (Object.keys(base).length > 0) clauses.push(base);
+  return { $and: clauses };
+}
+
+/** A search option this engine cannot honour, refused before any query. */
+function searchRefusal(criteria: SearchCriteria): PCLError | null {
+  if (criteria.fuzzy === true) {
+    return failure(
+      'VALIDATION_ERROR',
+      'MongoDB $text has no typo tolerance: a fuzzy search is refused on the MongoDB registry backend'
+    );
+  }
+  const fields = criteria.fields ?? DEFAULT_SEARCH_FIELDS;
+  for (const field of fields) {
+    if (!Object.prototype.hasOwnProperty.call(FIELD_WEIGHTS, field)) {
+      return failure(
+        'VALIDATION_ERROR',
+        `Cannot search field "${String(field)}"`
+      );
+    }
+  }
+  return queryRefusal({
+    filter: criteria.filter,
+    sort: criteria.sort,
+    pagination: criteria.pagination,
+  });
+}
+
+function isRegistryStateKey(key: unknown): key is RegistryStateKey {
+  return (REGISTRY_STATE_KEYS as readonly unknown[]).includes(key);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 //                              BACKEND
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -553,6 +867,15 @@ export class MongoDBBackend implements IBackend {
   private versions: MongoCollection | null = null;
   private accounts: MongoCollection | null = null;
   private sessions: MongoCollection | null = null;
+  private audit: MongoCollection | null = null;
+  /** Organisations, the name as `_id` (ADR-079). */
+  private orgs: MongoCollection | null = null;
+  /** The registry's own state documents, the key as `_id` (ADR-074). */
+  private state: MongoCollection | null = null;
+  /** Abuse reports, the report id as `_id`. */
+  private reports: MongoCollection | null = null;
+  /** Per reporter (`_id`), the filing instants inside the quota window. */
+  private reportQuota: MongoCollection | null = null;
   private transactionsSupported = false;
   /** The open transaction's session; every operation joins it. */
   private session: MongoSession | null = null;
@@ -625,6 +948,11 @@ export class MongoDBBackend implements IBackend {
       this.versions = db.collection(`${this.prefix}versions`);
       this.accounts = db.collection(`${this.prefix}accounts`);
       this.sessions = db.collection(`${this.prefix}sessions`);
+      this.audit = db.collection(`${this.prefix}audit`);
+      this.orgs = db.collection(`${this.prefix}orgs`);
+      this.state = db.collection(`${this.prefix}state`);
+      this.reports = db.collection(`${this.prefix}reports`);
+      this.reportQuota = db.collection(`${this.prefix}report_quota`);
       this.client = client;
       return Ok(undefined);
     } catch (error) {
@@ -651,6 +979,11 @@ export class MongoDBBackend implements IBackend {
     this.versions = null;
     this.accounts = null;
     this.sessions = null;
+    this.audit = null;
+    this.orgs = null;
+    this.state = null;
+    this.reports = null;
+    this.reportQuota = null;
     const session = this.session;
     this.session = null;
     try {
@@ -680,23 +1013,31 @@ export class MongoDBBackend implements IBackend {
   // ═══════════════════════════════════════════════════════════════════════════
 
   async create(artifact: NewArtifact): Promise<Result<Artifact>> {
-    const refused = filesRefusal(artifact.files);
+    const refused =
+      filesRefusal(artifact.files) ?? manifestRefusal(artifact.manifest);
     if (refused) return Err(refused);
     const store = this.store();
     if (!store.ok) return store;
 
     const now = new Date();
-    const { files, ...fields } = artifact;
+    const { files, manifest: declared, ...fields } = artifact;
+    const manifest =
+      declared === undefined ? undefined : normalizeManifest(declared);
     const created: Artifact = {
       ...fields,
       ...(files !== undefined && { files: copyArtifactFiles(files) }),
+      ...(manifest !== undefined && { manifest }),
       id: artifact.id ?? randomUUID(),
       createdAt: now,
       updatedAt: now,
     };
+    const search = searchDocument(created);
     try {
       await store.value.artifacts.insertOne(
-        this.toDocument(created),
+        {
+          ...this.toDocument(created),
+          ...(search !== undefined && { search }),
+        },
         this.options()
       );
       return Ok(this.toArtifact(this.toDocument(created)));
@@ -748,7 +1089,8 @@ export class MongoDBBackend implements IBackend {
    * member, a member given as `undefined` is removed.
    */
   async update(id: string, updates: ArtifactUpdate): Promise<Result<Artifact>> {
-    const refused = filesRefusal(updates.files);
+    const refused =
+      filesRefusal(updates.files) ?? manifestRefusal(updates.manifest);
     if (refused) return Err(refused);
     const store = this.store();
     if (!store.ok) return store;
@@ -786,14 +1128,40 @@ export class MongoDBBackend implements IBackend {
         updates.files === null ? undefined : copyArtifactFiles(updates.files)
       );
     }
+    // Absent leaves the manifest, null removes it, and one that declares
+    // nothing is stored as none (ADR-077 D1).
+    if (updates.manifest !== undefined) {
+      assign(
+        'manifest',
+        updates.manifest === null
+          ? undefined
+          : normalizeManifest(updates.manifest)
+      );
+    }
 
-    const update: MongoDocument = { $set: set };
-    if (Object.keys(unset).length > 0) update.$unset = unset;
+    // One pipeline: the caller's values as `$literal` (a value starting with
+    // `$` must never be read as a field path or an operator), the removals,
+    // then `search` recomputed from the result — the index follows the write
+    // in the same operation.
+    const pipeline: MongoDocument[] = [
+      {
+        $set: Object.fromEntries(
+          Object.entries(set).map(([path, value]) => [
+            path,
+            { $literal: value },
+          ])
+        ),
+      },
+    ];
+    if (Object.keys(unset).length > 0) {
+      pipeline.push({ $unset: Object.keys(unset) });
+    }
+    pipeline.push(SEARCH_STAGE);
 
     try {
       const result = await store.value.artifacts.updateOne(
         { _id: id },
-        update,
+        pipeline,
         this.options()
       );
       if (result.matchedCount === 0) {
@@ -833,7 +1201,15 @@ export class MongoDBBackend implements IBackend {
     try {
       const result = await store.value.artifacts.updateOne(
         { _id: id },
-        { $set: { deleted: true, updatedAt: new Date() } },
+        [
+          {
+            $set: {
+              deleted: { $literal: true },
+              updatedAt: { $literal: new Date() },
+            },
+          },
+          SEARCH_STAGE,
+        ],
         this.options()
       );
       return Ok(result.matchedCount > 0);
@@ -1029,6 +1405,202 @@ export class MongoDBBackend implements IBackend {
     return Ok(found.value[0] ?? null);
   }
 
+  /**
+   * `$text` over the `search_text` index, every word required whole on the
+   * requested fields, `criteria.filter` evaluated by the server before
+   * `skip`/`limit`; ranked by `textScore`, then `_id`.
+   */
+  async search(criteria: SearchCriteria): Promise<Result<SearchResult[]>> {
+    const store = this.store();
+    if (!store.ok) return store;
+    const terms = searchTerms(criteria.query);
+    if (!terms.ok) return terms;
+    const refusal = searchRefusal(criteria);
+    if (refusal) return Err(refusal);
+    if (criteria.pagination?.limit === 0) return Ok([]);
+
+    const fields = criteria.fields ?? DEFAULT_SEARCH_FIELDS;
+    const sort: Record<string, SortKey> = {
+      ...(criteria.sort
+        ? {
+            [SORT_PATHS[criteria.sort.field]]:
+              criteria.sort.order === 'asc' ? 1 : -1,
+          }
+        : {}),
+      score: { $meta: 'textScore' },
+      _id: 1,
+    };
+    try {
+      const filter = searchQuery(
+        terms.value,
+        fields,
+        await this.artifactFilter(criteria.filter)
+      );
+      const docs = await store.value.artifacts
+        .find(filter, {
+          ...this.options(),
+          projection: { score: { $meta: 'textScore' } },
+          sort,
+          ...(criteria.pagination
+            ? {
+                skip: criteria.pagination.offset,
+                limit: criteria.pagination.limit,
+              }
+            : {}),
+        })
+        .toArray();
+      return Ok(
+        docs.map((doc) => ({
+          id: String(doc._id),
+          artifact: this.toArtifact(doc),
+          score: typeof doc.score === 'number' ? doc.score : 0,
+          scoreKind: 'textScore' as const,
+        }))
+      );
+    } catch (error) {
+      return Err(
+        failure('REGISTRY_ERROR', `Failed to search: ${explain(error)}`, error)
+      );
+    }
+  }
+
+  async searchCount(criteria: SearchCriteria): Promise<Result<number>> {
+    const store = this.store();
+    if (!store.ok) return store;
+    const terms = searchTerms(criteria.query);
+    if (!terms.ok) return terms;
+    const refusal = searchRefusal({ ...criteria, pagination: undefined });
+    if (refusal) return Err(refusal);
+    try {
+      return Ok(
+        await store.value.artifacts.countDocuments(
+          searchQuery(
+            terms.value,
+            criteria.fields ?? DEFAULT_SEARCH_FIELDS,
+            await this.artifactFilter(criteria.filter)
+          ),
+          this.options()
+        )
+      );
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to count search results: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              REGISTRY STATE
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async readRegistryState(
+    key: RegistryStateKey
+  ): Promise<Result<StoredRegistryState | null>> {
+    if (!isRegistryStateKey(key)) {
+      return Err(failure('VALIDATION_ERROR', 'Unknown registry state key'));
+    }
+    if (this.state === null) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const doc = await this.state.findOne({ _id: key }, this.options());
+      return Ok(doc === null ? null : this.toState(doc));
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to read the registry state: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  /**
+   * Compare-and-set on `version`: an insert when `expectedVersion` is null
+   * (the `_id` refuses a second), an update or a deletion matched on the
+   * expected version otherwise. Nothing matched is `STATE_CONFLICT`.
+   */
+  async writeRegistryState(
+    key: RegistryStateKey,
+    value: string | null,
+    expectedVersion: number | null
+  ): Promise<Result<StoredRegistryState | null>> {
+    if (!isRegistryStateKey(key)) {
+      return Err(failure('VALIDATION_ERROR', 'Unknown registry state key'));
+    }
+    if (value !== null && typeof value !== 'string') {
+      return Err(failure('VALIDATION_ERROR', 'A registry state is JSON text'));
+    }
+    if (
+      expectedVersion !== null &&
+      (!Number.isInteger(expectedVersion) || expectedVersion < 1)
+    ) {
+      return Err(
+        failure(
+          'VALIDATION_ERROR',
+          'An expected state version is a positive integer'
+        )
+      );
+    }
+    const state = this.state;
+    if (state === null) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const conflict = (): Result<never> =>
+      Err(
+        failure(
+          ErrorCode.STATE_CONFLICT,
+          `The registry state "${key}" changed since it was read`
+        )
+      );
+    try {
+      if (value === null) {
+        if (expectedVersion === null) {
+          const existing = await state.findOne({ _id: key }, this.options());
+          return existing === null ? Ok(null) : conflict();
+        }
+        const removed = await state.deleteOne(
+          { _id: key, version: expectedVersion },
+          this.options()
+        );
+        return removed.deletedCount === 0 ? conflict() : Ok(null);
+      }
+      const now = new Date();
+      if (expectedVersion === null) {
+        try {
+          await state.insertOne(
+            { _id: key, value, version: 1, updatedAt: now },
+            this.options()
+          );
+        } catch (error) {
+          if (isDuplicateKey(error)) return conflict();
+          throw error;
+        }
+        return Ok({ key, value, version: 1, updatedAt: now });
+      }
+      const updated = await state.updateOne(
+        { _id: key, version: expectedVersion },
+        { $set: { value, version: expectedVersion + 1, updatedAt: now } },
+        this.options()
+      );
+      if (updated.matchedCount === 0) return conflict();
+      return Ok({ key, value, version: expectedVersion + 1, updatedAt: now });
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to write the registry state: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
   // ═══════════════════════════════════════════════════════════════════════════
   //                              VERSION OPERATIONS
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1036,7 +1608,8 @@ export class MongoDBBackend implements IBackend {
   async createVersion(version: NewVersion): Promise<Result<Version>> {
     const yankProblem = newVersionYankProblem(version);
     if (yankProblem) return Err(failure('VALIDATION_ERROR', yankProblem));
-    const filesRefused = filesRefusal(version.files);
+    const filesRefused =
+      filesRefusal(version.files) ?? manifestRefusal(version.manifest);
     if (filesRefused) return Err(filesRefused);
     const store = this.store();
     if (!store.ok) return store;
@@ -1053,8 +1626,11 @@ export class MongoDBBackend implements IBackend {
           )
         );
       }
+      const { manifest: declared, ...fields } = version;
       const created: Version = {
-        ...version,
+        ...fields,
+        // `{}` stays `{}` on a version: absent means recorded before ADR-077.
+        ...(declared !== undefined && { manifest: recordedManifest(declared) }),
         yanked: version.yanked === true,
         createdAt: new Date(),
       };
@@ -1356,6 +1932,42 @@ export class MongoDBBackend implements IBackend {
         this.options()
       );
       await store.value.sessions.deleteMany({ accountId: id }, this.options());
+      // Its stars go with it (ADR-065): each starred artefact through the
+      // same atomic pipeline `setStar` uses, so a count never leaves its set.
+      const artifacts = this.store();
+      if (!artifacts.ok) return artifacts;
+      const starred = await artifacts.value.artifacts
+        .find({ starredBy: id }, this.options())
+        .toArray();
+      for (const doc of starred) {
+        await artifacts.value.artifacts.updateOne(
+          { _id: doc._id },
+          [
+            {
+              $set: {
+                starredBy: {
+                  $setDifference: [
+                    { $ifNull: ['$starredBy', []] },
+                    [{ $literal: id }],
+                  ],
+                },
+              },
+            },
+            { $set: { 'stats.stars': { $size: '$starredBy' } } },
+          ],
+          this.options()
+        );
+      }
+      // The reports it filed stay, without who filed them; its quota
+      // document goes.
+      const reports = this.reportStore();
+      if (!reports.ok) return reports;
+      await reports.value.reports.updateMany(
+        { reporterPrincipalId: id },
+        [{ $set: { reporterPrincipalId: { $literal: null } } }],
+        this.options()
+      );
+      await reports.value.quota.deleteOne({ _id: id }, this.options());
       return Ok(removed.deletedCount > 0);
     } catch (error) {
       return Err(
@@ -1474,6 +2086,530 @@ export class MongoDBBackend implements IBackend {
         failure(
           'REGISTRY_ERROR',
           `Failed to delete sessions: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              ORGANISATIONS (ADR-079)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * One `insertOne` keyed by the name as `_id`: the unique `_id` decides
+   * which of two concurrent claims creates the organisation; the loser reads
+   * it back.
+   */
+  async claimOrg(name: string, principalId: string): Promise<Result<OrgClaim>> {
+    const problem = orgNameProblem(name) ?? orgMembersProblem([principalId]);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    const orgs = this.orgs;
+    if (orgs === null) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const now = new Date();
+    try {
+      await orgs.insertOne(
+        { _id: name, members: [principalId], createdAt: now, updatedAt: now },
+        this.options()
+      );
+      return Ok({
+        org: { name, members: [principalId], createdAt: now, updatedAt: now },
+        claimed: true,
+      });
+    } catch (error) {
+      if (!isDuplicateKey(error)) {
+        return Err(
+          failure(
+            'REGISTRY_ERROR',
+            `Failed to claim an organisation: ${explain(error)}`,
+            error
+          )
+        );
+      }
+    }
+    const existing = await this.readOrg(name);
+    if (!existing.ok) return existing;
+    if (existing.value === null) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Organisation "${name}" was neither created nor found`
+        )
+      );
+    }
+    return Ok({ org: existing.value, claimed: false });
+  }
+
+  async readOrg(name: string): Promise<Result<Organization | null>> {
+    const orgs = this.orgs;
+    if (orgs === null) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const document = await orgs.findOne({ _id: name }, this.options());
+      return Ok(document === null ? null : orgFrom(document));
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to read an organisation: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async setOrgMembers(
+    name: string,
+    members: readonly string[]
+  ): Promise<Result<Organization>> {
+    const problem = orgMembersProblem(members);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    const orgs = this.orgs;
+    if (orgs === null) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const updated = await orgs.updateOne(
+        { _id: name },
+        { $set: { members: [...members], updatedAt: new Date() } },
+        this.options()
+      );
+      if (updated.matchedCount === 0) {
+        return Err(failure('NOT_FOUND', `Organisation "${name}" not found`));
+      }
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to set the members of an organisation: ${explain(error)}`,
+          error
+        )
+      );
+    }
+    const read = await this.readOrg(name);
+    if (!read.ok) return read;
+    if (read.value === null) {
+      return Err(failure('NOT_FOUND', `Organisation "${name}" not found`));
+    }
+    return Ok(read.value);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              ABUSE REPORTS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * An open duplicate is looked for first, so a refused filing spends no
+   * quota; then a slot of the reporter's quota is taken by compare-and-set;
+   * then the report is inserted. A duplicate that slipped in between is
+   * refused by `open_unique`, and the slot is given back.
+   */
+  async fileReport(
+    report: NewReport,
+    quota: ReportQuota
+  ): Promise<Result<ArtifactReport>> {
+    const problem = newReportProblem(report);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    const store = this.reportStore();
+    if (!store.ok) return store;
+    const { reports, quota: quotas } = store.value;
+    try {
+      const open = await reports.findOne(
+        {
+          reporterPrincipalId: report.reporterPrincipalId,
+          artifactId: report.artifactId,
+          version: report.version,
+          status: 'open',
+        },
+        this.options()
+      );
+      if (open !== null) return Err(duplicateReport());
+
+      // Quota documents of reporters with no filing in the window hold
+      // nothing the quota reads: removed here as well as by their TTL index.
+      await quotas.deleteMany({ lastAt: { $lt: quota.since } }, this.options());
+      const slot = await this.takeQuotaSlot(quotas, report, quota);
+      if (!slot.ok) return slot;
+      if (!slot.value) return Err(reportQuotaExceeded(quota.limit));
+
+      try {
+        await reports.insertOne(
+          {
+            _id: report.id,
+            artifactId: report.artifactId,
+            version: report.version,
+            reporterPrincipalId: report.reporterPrincipalId,
+            reason: report.reason,
+            filedAt: new Date(report.filedAt),
+            status: 'open',
+            resolvedBy: null,
+            resolvedAt: null,
+            resolution: null,
+          },
+          this.options()
+        );
+      } catch (error) {
+        if (!isDuplicateKey(error)) throw error;
+        const released = await this.releaseQuotaSlot(quotas, report, quota);
+        if (isIdDuplicate(error)) {
+          return Err(
+            failure('DUPLICATE', `Report "${report.id}" already exists`, error)
+          );
+        }
+        return Err(
+          released
+            ? duplicateReport()
+            : {
+                ...duplicateReport(),
+                details: { quotaSlotReleased: false },
+              }
+        );
+      }
+      return Ok(openReport(report));
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to file a report: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  /**
+   * Takes one slot of the reporter's quota: true when taken, false when the
+   * quota is used. Each attempt reads the document and replaces its list only
+   * if it is still the list read — another filing in between makes the
+   * update match nothing, and the attempt is made again on what is stored.
+   */
+  private async takeQuotaSlot(
+    quotas: MongoCollection,
+    report: NewReport,
+    quota: ReportQuota
+  ): Promise<Result<boolean>> {
+    const at = new Date(report.filedAt);
+    const attempts = quota.limit + QUOTA_MARGIN;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const doc = await quotas.findOne(
+        { _id: report.reporterPrincipalId },
+        this.options()
+      );
+      if (doc === null) {
+        try {
+          await quotas.insertOne(
+            { _id: report.reporterPrincipalId, slots: [at], lastAt: at },
+            this.options()
+          );
+          return Ok(true);
+        } catch (error) {
+          if (!isDuplicateKey(error)) throw error;
+          continue;
+        }
+      }
+      const stored = quotaSlots(doc);
+      const live = stored.filter(
+        (slot) => slot.getTime() >= quota.since.getTime()
+      );
+      if (live.length >= quota.limit) return Ok(false);
+      const next = [...live, at];
+      const lastAt = new Date(Math.max(...next.map((slot) => slot.getTime())));
+      const swapped = await quotas.updateOne(
+        { _id: report.reporterPrincipalId, slots: stored },
+        { $set: { slots: next, lastAt } },
+        this.options()
+      );
+      if (swapped.matchedCount === 1) return Ok(true);
+    }
+    return Err(
+      failure(
+        'REGISTRY_ERROR',
+        `Failed to file a report: the reporter's quota changed on each of ${attempts} attempts`
+      )
+    );
+  }
+
+  /** Gives back the slot `takeQuotaSlot` took for `report`; false if it could not. */
+  private async releaseQuotaSlot(
+    quotas: MongoCollection,
+    report: NewReport,
+    quota: ReportQuota
+  ): Promise<boolean> {
+    const at = report.filedAt.getTime();
+    for (let attempt = 0; attempt < quota.limit + QUOTA_MARGIN; attempt++) {
+      const doc = await quotas.findOne(
+        { _id: report.reporterPrincipalId },
+        this.options()
+      );
+      if (doc === null) return true;
+      const stored = quotaSlots(doc);
+      const index = stored.findIndex((slot) => slot.getTime() === at);
+      if (index === -1) return true;
+      const next = stored.filter((_, i) => i !== index);
+      const swapped = await quotas.updateOne(
+        { _id: report.reporterPrincipalId, slots: stored },
+        { $set: { slots: next } },
+        this.options()
+      );
+      if (swapped.matchedCount === 1) return true;
+    }
+    return false;
+  }
+
+  async readReport(id: string): Promise<Result<ArtifactReport | null>> {
+    const store = this.reportStore();
+    if (!store.ok) return store;
+    try {
+      const doc = await store.value.reports.findOne(
+        { _id: id },
+        this.options()
+      );
+      return Ok(doc === null ? null : reportOf(doc));
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to read a report: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async listReports(query: ReportQuery): Promise<Result<ArtifactReport[]>> {
+    const problem = reportQueryProblem(query);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    const store = this.reportStore();
+    if (!store.ok) return store;
+    try {
+      const docs = await store.value.reports
+        .find(reportFilter(query), {
+          ...this.options(),
+          sort: { filedAt: -1, _id: -1 },
+          skip: query.offset,
+          limit: query.limit,
+        })
+        .toArray();
+      return Ok(docs.map(reportOf));
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to list reports: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async countReports(
+    query: Omit<ReportQuery, 'offset' | 'limit'>
+  ): Promise<Result<number>> {
+    const store = this.reportStore();
+    if (!store.ok) return store;
+    try {
+      return Ok(
+        await store.value.reports.countDocuments(
+          reportFilter(query),
+          this.options()
+        )
+      );
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to count reports: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  /** One conditional update: of two resolutions, one finds the report open. */
+  async resolveReport(
+    id: string,
+    resolution: ReportResolution
+  ): Promise<Result<ArtifactReport>> {
+    const problem = reportResolutionRecordProblem(resolution);
+    if (problem) return Err(failure('VALIDATION_ERROR', problem));
+    const store = this.reportStore();
+    if (!store.ok) return store;
+    try {
+      const updated = await store.value.reports.updateOne(
+        { _id: id, status: 'open' },
+        {
+          $set: {
+            status: 'resolved',
+            resolvedBy: resolution.resolvedBy,
+            resolvedAt: new Date(resolution.resolvedAt),
+            resolution: resolution.resolution,
+          },
+        },
+        this.options()
+      );
+      const doc = await store.value.reports.findOne(
+        { _id: id },
+        this.options()
+      );
+      if (doc === null) return Err(reportNotFound(id));
+      if (updated.matchedCount === 0) return Err(alreadyResolved(id));
+      return Ok(reportOf(doc));
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to resolve a report: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async forgetReporters(before: Date): Promise<Result<number>> {
+    const store = this.reportStore();
+    if (!store.ok) return store;
+    try {
+      const changed = await store.value.reports.updateMany(
+        {
+          reporterPrincipalId: { $type: 'string' },
+          resolvedAt: { $lt: before },
+        },
+        [{ $set: { reporterPrincipalId: { $literal: null } } }],
+        this.options()
+      );
+      return Ok(changed.matchedCount);
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to forget reporters: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  private reportStore(): Result<{
+    reports: MongoCollection;
+    quota: MongoCollection;
+  }> {
+    if (this.reports === null || this.reportQuota === null) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    return Ok({ reports: this.reports, quota: this.reportQuota });
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              AUDIT TRAIL (ADR-075)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async appendAudit(
+    entry: AuditEntry,
+    sweep: AuditRetentionSweep
+  ): Promise<Result<void>> {
+    const audit = this.audit;
+    if (audit === null) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      // No session option: an entry stays when a transaction is aborted.
+      await audit.insertOne({
+        _id: entry.id,
+        at: entry.at,
+        principal: entry.principal,
+        action: entry.action,
+        outcome: entry.outcome,
+        artifactId: entry.artifactId,
+        details: { ...entry.details },
+        ipAddress: entry.ipAddress,
+        userAgent: entry.userAgent,
+      });
+      const expired = await audit
+        .find(
+          { at: { $lt: sweep.before } },
+          { sort: { at: 1 }, limit: sweep.limit }
+        )
+        .toArray();
+      if (expired.length > 0) {
+        await audit.deleteMany({
+          _id: { $in: expired.map((doc) => doc._id) },
+        });
+      }
+      return Ok(undefined);
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to write the audit entry: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async queryAudit(query: AuditQuery): Promise<Result<AuditEntry[]>> {
+    const audit = this.audit;
+    if (audit === null) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    const filter: MongoDocument = {};
+    if (query.artifactId !== undefined) filter.artifactId = query.artifactId;
+    if (query.principal !== undefined) filter.principal = query.principal;
+    if (query.action !== undefined) filter.action = query.action;
+    const at: MongoDocument = {};
+    if (query.since !== undefined) at.$gte = query.since;
+    if (query.until !== undefined) at.$lt = query.until;
+    if (Object.keys(at).length > 0) filter.at = at;
+    try {
+      const docs = await audit
+        .find(filter, {
+          sort: { at: -1, _id: -1 },
+          skip: query.offset,
+          limit: query.limit,
+        })
+        .toArray();
+      return Ok(
+        docs.map((doc) =>
+          auditEntryFrom({
+            id: doc._id,
+            at: doc.at,
+            principal: doc.principal,
+            action: doc.action,
+            outcome: doc.outcome,
+            artifactId: doc.artifactId ?? null,
+            details: doc.details,
+            ipAddress: doc.ipAddress ?? null,
+            userAgent: doc.userAgent ?? null,
+          })
+        )
+      );
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to read the audit trail: ${explain(error)}`,
+          error
+        )
+      );
+    }
+  }
+
+  async purgeAudit(before: Date): Promise<Result<number>> {
+    const audit = this.audit;
+    if (audit === null) {
+      return Err(failure('CONNECTION_ERROR', 'Backend not connected'));
+    }
+    try {
+      const removed = await audit.deleteMany({ at: { $lt: before } });
+      return Ok(removed.deletedCount);
+    } catch (error) {
+      return Err(
+        failure(
+          'REGISTRY_ERROR',
+          `Failed to purge the audit trail: ${explain(error)}`,
           error
         )
       );
@@ -1669,6 +2805,16 @@ export class MongoDBBackend implements IBackend {
           ...(index.partialFilterExpression
             ? { partialFilterExpression: index.partialFilterExpression }
             : {}),
+          ...(index.weights ? { weights: index.weights } : {}),
+          ...(index.default_language
+            ? { default_language: index.default_language }
+            : {}),
+          ...(index.language_override
+            ? { language_override: index.language_override }
+            : {}),
+          ...(index.expireAfterSeconds !== undefined
+            ? { expireAfterSeconds: index.expireAfterSeconds }
+            : {}),
         });
       }
     }
@@ -1683,6 +2829,13 @@ export class MongoDBBackend implements IBackend {
         if (!isDuplicateKey(error)) throw error;
       }
     } else if (recorded.version !== SCHEMA_VERSION) {
+      if ((recorded.version as number) < 5) {
+        // Before 5 no document carried `search`: every artefact gets it, or
+        // loses it, once — the same stage every write applies.
+        await db
+          .collection(`${this.prefix}artifacts`)
+          .updateMany({}, [SEARCH_STAGE]);
+      }
       // Recorded only once every index of the new version exists. Matched on
       // the old version, so two processes upgrading at once both succeed.
       await schema.updateOne(
@@ -1700,15 +2853,27 @@ export class MongoDBBackend implements IBackend {
   private toArtifact(doc: MongoDocument): Artifact {
     // `starredBy` is the star relation (ADR-056): principal ids, never part
     // of an artefact a reader receives.
-    const { _id, starredBy: _starredBy, files: storedFiles, ...rest } = doc;
+    // `search` is the index's copy and `score` a search's rank (ADR-074):
+    // neither is part of the artefact.
+    const {
+      _id,
+      starredBy: _starredBy,
+      files: storedFiles,
+      manifest: storedHeadManifest,
+      search: _search,
+      score: _score,
+      ...rest
+    } = doc;
     const stored = rest as unknown as Artifact;
     const stats = stored.stats ?? { downloads: 0, stars: 0, views: 0 };
     // A list this backend would not write is refused, never served; a
     // document without one — written before ADR-067 D12 — has none.
     const files = storedArtifactFiles(storedFiles);
+    const manifest = storedManifest(storedHeadManifest);
     return {
       ...stored,
       ...(files !== undefined && { files }),
+      ...(manifest !== undefined && { manifest }),
       id: String(_id),
       createdAt: toDate(stored.createdAt, 'createdAt'),
       updatedAt: toDate(stored.updatedAt, 'updatedAt'),
@@ -1731,6 +2896,23 @@ export class MongoDBBackend implements IBackend {
     };
   }
 
+  /** A state document read back, refused when it is not one. */
+  private toState(doc: MongoDocument): StoredRegistryState {
+    if (
+      !isRegistryStateKey(doc._id) ||
+      typeof doc.value !== 'string' ||
+      !Number.isInteger(doc.version)
+    ) {
+      throw new Error('a stored registry state is malformed');
+    }
+    return {
+      key: doc._id,
+      value: doc.value,
+      version: doc.version as number,
+      updatedAt: toDate(doc.updatedAt, 'updatedAt'),
+    };
+  }
+
   /**
    * A version document as a `Version`. One written before ADR-065 has no
    * `yanked` and reads as not yanked; yank fields are read only on a yanked
@@ -1743,16 +2925,19 @@ export class MongoDBBackend implements IBackend {
       yankReason,
       yankedAt,
       files: storedFiles,
+      manifest: storedVersionManifest,
       ...rest
     } = doc;
     const stored = rest as unknown as Omit<
       Version,
-      'yanked' | 'yankReason' | 'yankedAt' | 'files'
+      'yanked' | 'yankReason' | 'yankedAt' | 'files' | 'manifest'
     >;
     const files = storedArtifactFiles(storedFiles);
+    const manifest = storedRecordedManifest(storedVersionManifest);
     const base = {
       ...stored,
       ...(files !== undefined && { files }),
+      ...(manifest !== undefined && { manifest }),
       createdAt: toDate(stored.createdAt, 'createdAt'),
       published: stored.published === true,
     };

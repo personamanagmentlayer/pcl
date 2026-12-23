@@ -39,6 +39,10 @@ import { createRuntime } from '../../runtime';
 import { VerifierRegistry } from '../../runtime/gates';
 import { WorkflowConfigurationError } from '../../runtime/workflow/errors';
 import { CostTrackerRegistry } from '../../runtime/providers/cost-tracker';
+import { TaskScheduler } from '../../runtime/scheduler';
+
+/** Provider calls in flight across all executions, without the flag. */
+const DEFAULT_PROVIDER_CALLS = 16;
 import { TokenBudget } from '../../runtime/token-budget';
 import { userInfo } from 'node:os';
 import { implementationsFrom } from '../../capabilities/analysis-resolver';
@@ -443,6 +447,11 @@ export interface ServeHttpCommandOptions {
   /** Executions in flight for one caller (B6). */
   readonly maxConcurrentPerCaller?: number;
   /**
+   * Provider calls in flight, every execution together: the bulkhead every
+   * request's runtime shares (`RuntimeConfig.scheduler`). 16 by default.
+   */
+  readonly maxConcurrentProviderCalls?: number;
+  /**
    * Opens images on the route (ADR-064): the decoded bytes every image of
    * one request may take together. Absent, a body carrying images is refused.
    */
@@ -495,6 +504,7 @@ const EXECUTE_OPTIONS: readonly (readonly [
   ['timeout', '--timeout'],
   ['maxConcurrent', '--max-concurrent'],
   ['maxConcurrentPerCaller', '--max-concurrent-per-caller'],
+  ['maxConcurrentProviderCalls', '--max-concurrent-provider-calls'],
   ['maxImageBytes', '--max-image-bytes'],
   ['maxImages', '--max-images'],
   ['audit', '--audit'],
@@ -589,12 +599,19 @@ export async function serveHttpCommand(
     | undefined;
   if (options.program !== undefined) {
     const costRegistry = new CostTrackerRegistry();
+    // One bulkhead for every request's provider calls: concurrent executions
+    // share the provider's capacity rather than each assuming all of it.
+    const scheduler = new TaskScheduler({
+      maxConcurrent:
+        options.maxConcurrentProviderCalls ?? DEFAULT_PROVIDER_CALLS,
+    });
     const execute = await executeConfiguration(options, {
       env,
       cwd,
       err,
       deps,
       costRegistry,
+      scheduler,
     });
     if (typeof execute === 'number') return execute;
     route = { execute, costRegistry };
@@ -691,9 +708,13 @@ async function openServedRegistry(
     // views for the authenticated caller (ADR-056 D4). This principal never
     // acts, holds no role and is not admin, so no handle in the server process
     // can bypass an access list.
-    const { registry } = await config.openRegistry(backend, {
-      id: `http-server:${randomUUID()}`,
-    });
+    const { registry } = await config.openRegistry(
+      backend,
+      { id: `http-server:${randomUUID()}` },
+      backendConfig.auditRetentionDays === undefined
+        ? {}
+        : { auditRetentionDays: backendConfig.auditRetentionDays }
+    );
     return {
       registry,
       close: async () => {
@@ -724,9 +745,11 @@ async function executeConfiguration(
     readonly deps: ServeHttpCommandDependencies;
     /** Where every request's runtime records its provider calls. */
     readonly costRegistry: CostTrackerRegistry;
+    /** The slots every request's provider calls wait for. */
+    readonly scheduler: TaskScheduler;
   }
 ): Promise<ExecuteRouteConfig | number> {
-  const { env, cwd, err, deps, costRegistry } = context;
+  const { env, cwd, err, deps, costRegistry, scheduler } = context;
   const refusals: string[] = [];
 
   // ── The flags ─────────────────────────────────────────────────────────────
@@ -773,6 +796,7 @@ async function executeConfiguration(
     [options.callerRate, '--caller-rate'],
     [options.maxConcurrent, '--max-concurrent'],
     [options.maxConcurrentPerCaller, '--max-concurrent-per-caller'],
+    [options.maxConcurrentProviderCalls, '--max-concurrent-provider-calls'],
     [options.maxImageBytes, '--max-image-bytes'],
     [options.maxImages, '--max-images'],
   ] as const) {
@@ -899,6 +923,7 @@ async function executeConfiguration(
         : {}),
       ...(namedProviders.size > 0 ? { providers: namedProviders } : {}),
       costRegistry,
+      scheduler,
     },
     allow,
     budget,

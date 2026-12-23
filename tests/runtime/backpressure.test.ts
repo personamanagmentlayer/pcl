@@ -1019,11 +1019,13 @@ describe('RateLimiter fails closed', () => {
 });
 
 describe('withBackpressure - Stream Utility', () => {
-  // TODO: Fix withBackpressure completion detection issue
-  // Tests timeout because async generator doesn't complete properly
-  // Issue appears to be in src/runtime/backpressure.ts lines 227-246
-  // where the while(true) loop may not detect stream completion correctly
-  it.skip('should apply backpressure to stream', async () => {
+  async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> {
+    const out: T[] = [];
+    for await (const value of stream) out.push(value);
+    return out;
+  }
+
+  it('should apply backpressure to stream', async () => {
     const source = createAsyncGenerator([1, 2, 3, 4, 5]);
 
     const results: number[] = [];
@@ -1037,7 +1039,7 @@ describe('withBackpressure - Stream Utility', () => {
     expect(results).toEqual([1, 2, 3, 4, 5]);
   });
 
-  it.skip('should handle empty stream', async () => {
+  it('should handle empty stream', async () => {
     const source = createAsyncGenerator<number>([]);
 
     const results: number[] = [];
@@ -1048,7 +1050,7 @@ describe('withBackpressure - Stream Utility', () => {
     expect(results).toEqual([]);
   });
 
-  it.skip('should handle large stream', async () => {
+  it('should handle large stream', async () => {
     const values = Array.from({ length: 100 }, (_, i) => i);
     const source = createAsyncGenerator(values);
 
@@ -1063,7 +1065,7 @@ describe('withBackpressure - Stream Utility', () => {
     expect(results).toHaveLength(100);
   });
 
-  it.skip('should handle slow consumer', async () => {
+  it('should handle slow consumer', async () => {
     const source = createAsyncGenerator([1, 2, 3]);
 
     const results: number[] = [];
@@ -1076,6 +1078,118 @@ describe('withBackpressure - Stream Utility', () => {
     }
 
     expect(results).toEqual([1, 2, 3]);
+  });
+
+  it('delivers each value once, in order, under every strategy that keeps them', async () => {
+    const values = Array.from({ length: 20 }, (_, i) => i);
+    for (const strategy of ['buffer', 'pause'] as const) {
+      expect(
+        await collect(
+          withBackpressure(createAsyncGenerator(values), {
+            highWaterMark: 3,
+            lowWaterMark: 1,
+            strategy,
+          })
+        ),
+        strategy
+      ).toEqual(values);
+    }
+  });
+
+  it('the buffer strategy holds the reader while paused: it never reads past the high water mark ahead', async () => {
+    let read = 0;
+    async function* counted(): AsyncGenerator<number> {
+      for (let i = 0; i < 10; i++) {
+        read++;
+        yield i;
+      }
+    }
+    const stream = withBackpressure(counted(), {
+      highWaterMark: 2,
+      lowWaterMark: 0,
+      strategy: 'buffer',
+    });
+    const first = await stream.next();
+    expect(first).toEqual({ value: 0, done: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(read).toBeLessThanOrEqual(4);
+    await stream.return?.(undefined);
+  });
+
+  it('the drop strategy never waits, and keeps the newest values', async () => {
+    async function* burst(): AsyncGenerator<number> {
+      for (let i = 0; i < 10; i++) yield i;
+    }
+    const stream = withBackpressure(burst(), {
+      highWaterMark: 2,
+      strategy: 'drop',
+    });
+    // Let the reader run ahead before consuming anything.
+    const first = stream.next();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const rest = await collect({ [Symbol.asyncIterator]: () => stream });
+    const all = [(await first).value as number, ...rest];
+    expect(all.at(-1)).toBe(9);
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it('raises the source error after the values read before it', async () => {
+    const boom = new Error('source failed');
+    async function* failing(): AsyncGenerator<number> {
+      yield 1;
+      yield 2;
+      throw boom;
+    }
+    const seen: number[] = [];
+    await expect(
+      (async () => {
+        for await (const value of withBackpressure(failing())) seen.push(value);
+      })()
+    ).rejects.toBe(boom);
+    expect(seen).toEqual([1, 2]);
+  });
+
+  it('a consumer that stops early stops reading the source', async () => {
+    let read = 0;
+    let closed = false;
+    async function* endless(): AsyncGenerator<number> {
+      try {
+        while (true) {
+          read++;
+          yield read;
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+      } finally {
+        closed = true;
+      }
+    }
+    for await (const value of withBackpressure(endless(), {
+      highWaterMark: 2,
+      strategy: 'buffer',
+    })) {
+      if (value === 3) break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(closed).toBe(true);
+    const after = read;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(read).toBe(after);
+  });
+
+  it('refuses the pause strategy with a high water mark below 1, which could accept nothing', async () => {
+    const stream = withBackpressure(createAsyncGenerator([1]), {
+      highWaterMark: 0,
+      strategy: 'pause',
+    });
+    await expect(stream.next()).rejects.toThrow(WorkflowConfigurationError);
+    await expect(
+      withBackpressure(createAsyncGenerator([1]), {
+        highWaterMark: 0,
+        strategy: 'pause',
+      }).next()
+    ).rejects.toThrow(
+      "withBackpressure: the 'pause' strategy needs a highWaterMark of at least 1 (got 0); no value could ever be accepted."
+    );
   });
 });
 

@@ -90,7 +90,7 @@ describe('E_SEMANTIC_082 — a memory declaration that cannot be applied', () =>
       },
     ]);
     expect(raw[0]!.message).toContain(
-      'memory reads see, exclude, dedupe, prioritize, compress, threads and store'
+      'memory reads see, exclude, dedupe, prioritize, compress, threads, store and manage'
     );
   });
 

@@ -41,6 +41,8 @@ import type { SkillCreateOptions } from './commands/skills/create.js';
 import type { BackendConfig } from './config/registry.js';
 import type { DeploymentEnvironment } from './install-policy.js';
 import type { CliOutputFormat } from './utils/output.js';
+import type { AuditAction } from '../registry/audit.js';
+import type { ReportStatus } from '../registry/interfaces.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  Closed value sets, each checked against the type its consumer reads
@@ -60,6 +62,7 @@ const GEN_TARGETS = every<GeneratorTarget>()([
   'json',
   'yaml',
   'markdown',
+  'python',
 ]);
 const BUILD_TARGETS = every<BuildTarget>()([
   'prompt',
@@ -67,6 +70,7 @@ const BUILD_TARGETS = every<BuildTarget>()([
   'yaml',
   'typescript',
   'markdown',
+  'python',
 ]);
 const PROVIDERS = every<ProviderName>()([
   'anthropic',
@@ -88,6 +92,31 @@ const RENDERINGS = every<CliOutputFormat>()([
   'pretty',
 ]);
 const AST_RENDERINGS = ['json', 'pretty'] as const;
+const AUDIT_ACTION_CHOICES = every<AuditAction>()([
+  'artifact.create',
+  'artifact.update',
+  'artifact.publish',
+  'artifact.delete',
+  'artifact.restore',
+  'artifact.purge',
+  'artifact.share',
+  'artifact.star',
+  'artifact.unstar',
+  'version.yank',
+  'version.unyank',
+  'report.file',
+  'report.resolve',
+  'report.forget',
+  'account.create',
+  'account.update',
+  'account.delete',
+  'session.revoke',
+  'org.claim',
+  'org.members',
+  'audit.purge',
+  'search.index.desync',
+]);
+const REPORT_STATUS_CHOICES = every<ReportStatus>()(['open', 'resolved']);
 const BACKEND_TYPES = every<BackendConfig['type']>()([
   'memory',
   'json-file',
@@ -142,6 +171,7 @@ const SKILL_CATEGORIES = every<`${SkillCategory}`>()([
   'design',
 ]);
 const SKILL_SPECS = ['agentskills', 'claude-code'] as const;
+const STATS_RENDERINGS = ['json', 'yaml'] as const;
 const FIT_KINDS = every<FitKind>()(['route', 'weights', 'calibration']);
 const SKILL_FORMATS = every<SkillFormat>()([
   'claude-code',
@@ -162,6 +192,7 @@ const SEARCH_FIELDS = every<NonNullable<SearchCriteria['fields']>[number]>()([
   'description',
   'tags',
   'skills',
+  'keywords',
   'source',
 ]);
 
@@ -174,6 +205,8 @@ export interface CommandOptions {
   format?: string;
   target?: string;
   persona?: string;
+  /** `pcl stamp --date <RFC 3339>`: the date written instead of today's (ADR-085). */
+  date?: string;
   quiet?: boolean;
   verbose?: boolean;
   strict?: boolean;
@@ -190,6 +223,10 @@ export interface CommandOptions {
   signatures?: string[];
   /** `--trusted-signer <label>=<public-key.pem>`, repeatable. */
   trustedSigners?: string[];
+  /** `--offline`: a command fetches no remote skill (ADR-081 D8). */
+  offline?: boolean;
+  /** `--locked`: a command refuses any new or changed skill pin, and a missing lock (ADR-081 D8, R4). */
+  locked?: boolean;
   /** `pcl serve mcp --approve-via-client`: approvals asked through the client. */
   approveViaClient?: boolean;
   migrate?: boolean;
@@ -236,6 +273,7 @@ export interface CommandOptions {
   timeout?: string;
   maxConcurrent?: number;
   maxConcurrentPerCaller?: number;
+  maxConcurrentProviderCalls?: number;
   maxImageBytes?: number;
   maxImages?: number;
   maxMessageBytes?: number;
@@ -251,6 +289,12 @@ export interface CommandOptions {
   force?: boolean;
   purge?: boolean;
   dryRun?: boolean;
+  /** `skill import`, `skill validate`: a directory at every depth. */
+  recursive?: boolean;
+  /** `skill export`: the document is validated and read back before it is written. */
+  validate?: boolean;
+  /** `skill sync`: report drift, write nothing. */
+  check?: boolean;
   type?: string;
   published?: boolean;
   showSource?: boolean;
@@ -260,6 +304,18 @@ export interface CommandOptions {
   reason?: string;
   unyank?: boolean;
   reassignTo?: string;
+  /** skill publish: the `@org/package` the skill is published under (ADR-079). */
+  package?: string;
+  /** `registry report resolve`: the administrator's resolution note. */
+  note?: string;
+  /** `registry report list`: open or resolved. */
+  status?: string;
+  /** `registry audit list` and `registry report list` filters. */
+  artifact?: string;
+  principal?: string;
+  auditAction?: string;
+  since?: string;
+  until?: string;
   compress?: boolean;
   pretty?: boolean;
   merge?: boolean;
@@ -359,6 +415,7 @@ export const OPTIONS: Readonly<Record<string, OptionSpec>> = Object.fromEntries(
     option('--format', 'format', 'choice', { short: '-f' }),
     option('--target', 'target', 'choice', { short: '-t' }),
     option('--persona', 'persona', 'text'),
+    option('--date', 'date', 'text'),
     option('--quiet', 'quiet', 'none', { short: '-q' }),
     option('--verbose', 'verbose', 'none', { short: '-v' }),
     option('--strict', 'strict', 'none'),
@@ -374,6 +431,8 @@ export const OPTIONS: Readonly<Record<string, OptionSpec>> = Object.fromEntries(
     option('--signatures', 'signatures', 'path', { repeatable: true }),
     option('--approve-via-client', 'approveViaClient', 'none'),
     option('--trusted-signer', 'trustedSigners', 'text', { repeatable: true }),
+    option('--offline', 'offline', 'none'),
+    option('--locked', 'locked', 'none'),
     option('--workflow', 'workflow', 'text'),
     option('--input', 'input', 'text'),
     option('--input-file', 'inputFile', 'path'),
@@ -405,6 +464,11 @@ export const OPTIONS: Readonly<Record<string, OptionSpec>> = Object.fromEntries(
     option('--timeout', 'timeout', 'text'),
     option('--max-concurrent', 'maxConcurrent', 'size'),
     option('--max-concurrent-per-caller', 'maxConcurrentPerCaller', 'size'),
+    option(
+      '--max-concurrent-provider-calls',
+      'maxConcurrentProviderCalls',
+      'size'
+    ),
     option('--max-image-bytes', 'maxImageBytes', 'size'),
     option('--max-images', 'maxImages', 'size'),
     option('--max-message-bytes', 'maxMessageBytes', 'size'),
@@ -424,6 +488,9 @@ export const OPTIONS: Readonly<Record<string, OptionSpec>> = Object.fromEntries(
     option('--force', 'force', 'none'),
     option('--purge', 'purge', 'none'),
     option('--dry-run', 'dryRun', 'none'),
+    option('--recursive', 'recursive', 'none'),
+    option('--validate', 'validate', 'none'),
+    option('--check', 'check', 'none'),
     option('--type', 'type', 'choice'),
     option('--published', 'published', 'none'),
     option('--show-source', 'showSource', 'none'),
@@ -431,8 +498,16 @@ export const OPTIONS: Readonly<Record<string, OptionSpec>> = Object.fromEntries(
     option('--include-deleted', 'includeDeleted', 'none'),
     option('--include-yanked', 'includeYanked', 'none'),
     option('--reason', 'reason', 'text'),
+    option('--note', 'note', 'text'),
+    option('--status', 'status', 'choice'),
     option('--unyank', 'unyank', 'none'),
     option('--reassign-to', 'reassignTo', 'text'),
+    option('--package', 'package', 'text'),
+    option('--artifact', 'artifact', 'text'),
+    option('--principal', 'principal', 'text'),
+    option('--action', 'auditAction', 'choice'),
+    option('--since', 'since', 'text'),
+    option('--until', 'until', 'text'),
     option('--compress', 'compress', 'none'),
     option('--pretty', 'pretty', 'none'),
     option('--merge', 'merge', 'none'),
@@ -543,8 +618,15 @@ const RUN_SIGNATURES: readonly OptionUse[] = [
   '--require-hybrid',
 ];
 
+/**
+ * The remote-skill step of a typed command (ADR-081 D8): `--offline` fetches
+ * nothing, `--locked` refuses any new or changed pin (CI).
+ */
+const REMOTE_SKILLS: readonly OptionUse[] = ['--offline', '--locked'];
+
 const SESSION_OPTIONS: readonly OptionUse[] = [
   ...RUN_SIGNATURES,
+  ...REMOTE_SKILLS,
   '--file',
   '--verifiers',
   '--tier',
@@ -608,6 +690,36 @@ function oneRegistryFile(parsed: ParsedCommand): ArgvError | undefined {
     : undefined;
 }
 
+/** `registry org show|set`: which action, and what goes with it (ADR-079). */
+function orgArguments(parsed: ParsedCommand): ArgvError | undefined {
+  const [action, , ...members] = parsed.positionals;
+  if (action === 'show') {
+    return members.length > 0
+      ? refusal('extra-argument', 'org show takes an organisation only')
+      : undefined;
+  }
+  if (action === 'set') {
+    if (members.length === 0) {
+      return refusal(
+        'missing-argument',
+        'No member specified: an organisation keeps at least one',
+        'Usage: pcl registry org set <org> <member>...'
+      );
+    }
+    return parsed.options.format !== undefined
+      ? refusal(
+          'conflicting-options',
+          '--format goes with org show, not org set'
+        )
+      : undefined;
+  }
+  return refusal(
+    'invalid-value',
+    `Unknown organisation action "${action}"`,
+    'It is show or set.'
+  );
+}
+
 /** `registry account list|delete`: which action, and what goes with it. */
 function accountArguments(parsed: ParsedCommand): ArgvError | undefined {
   const [action, id] = parsed.positionals;
@@ -644,6 +756,108 @@ function accountArguments(parsed: ParsedCommand): ArgvError | undefined {
     'invalid-value',
     `Unknown account action "${action}"`,
     'It is list or delete.'
+  );
+}
+
+/** `registry report list|resolve|forget`: which action, and what goes with it. */
+function reportArguments(parsed: ParsedCommand): ArgvError | undefined {
+  const [action, id] = parsed.positionals;
+  const { options } = parsed;
+  const given = (
+    flags: readonly (readonly [string, unknown])[]
+  ): readonly string[] =>
+    flags.filter(([, value]) => value !== undefined).map(([flag]) => flag);
+  const listOnly = given([
+    ['--artifact', options.artifact],
+    ['--status', options.status],
+    ['--limit', options.limit],
+    ['--offset', options.offset],
+    ['--format', options.format],
+  ]);
+  const conflict = (flags: readonly string[], action: string) =>
+    refusal(
+      'conflicting-options',
+      `${flags.join(', ')} ${flags.length === 1 ? 'goes' : 'go'} with report ${action}, not report ${parsed.positionals[0]}`
+    );
+  if (action === 'list') {
+    if (id !== undefined) {
+      return refusal('extra-argument', `report list takes no id ("${id}")`);
+    }
+    if (options.note !== undefined) return conflict(['--note'], 'resolve');
+    return undefined;
+  }
+  if (action === 'resolve') {
+    if (id === undefined) {
+      return refusal(
+        'missing-argument',
+        'No report id specified',
+        'Usage: pcl registry report resolve <id> --note "…"'
+      );
+    }
+    if (listOnly.length > 0) return conflict(listOnly, 'list');
+    if (options.note === undefined) {
+      return refusal(
+        'missing-option',
+        'No --note specified',
+        'Usage: pcl registry report resolve <id> --note "…": what was found, and what was done'
+      );
+    }
+    return undefined;
+  }
+  if (action === 'forget') {
+    if (id !== undefined) {
+      return refusal('extra-argument', `report forget takes no id ("${id}")`);
+    }
+    if (listOnly.length > 0) return conflict(listOnly, 'list');
+    if (options.note !== undefined) return conflict(['--note'], 'resolve');
+    return undefined;
+  }
+  return refusal(
+    'invalid-value',
+    `Unknown report action "${action}"`,
+    'It is list, resolve or forget.'
+  );
+}
+
+function auditArguments(parsed: ParsedCommand): ArgvError | undefined {
+  const [action] = parsed.positionals;
+  const { options } = parsed;
+  if (action === 'list') {
+    if (options.force !== undefined) {
+      return refusal(
+        'conflicting-options',
+        '--force goes with audit purge, not audit list'
+      );
+    }
+    return undefined;
+  }
+  if (action === 'purge') {
+    const filters = (
+      [
+        ['--artifact', options.artifact],
+        ['--principal', options.principal],
+        ['--action', options.auditAction],
+        ['--since', options.since],
+        ['--until', options.until],
+        ['--limit', options.limit],
+        ['--offset', options.offset],
+        ['--format', options.format],
+      ] as const
+    )
+      .filter(([, value]) => value !== undefined)
+      .map(([flag]) => flag);
+    if (filters.length > 0) {
+      return refusal(
+        'conflicting-options',
+        `${filters.join(', ')} ${filters.length === 1 ? 'goes' : 'go'} with audit list, not audit purge: purge removes every entry past the retention window`
+      );
+    }
+    return undefined;
+  }
+  return refusal(
+    'invalid-value',
+    `Unknown audit action "${action}"`,
+    'It is list or purge.'
   );
 }
 
@@ -692,12 +906,22 @@ export const COMMANDS = {
   },
   check: {
     positionals: [{ ...file(), variadic: true }],
-    options: ['--strict'],
+    options: ['--strict', ...REMOTE_SKILLS],
   },
   fmt: { positionals: [file()], options: ['--output', '--quiet'] },
+  // ADR-085: rewrites `meta { modified }` of one persona, on request only.
+  stamp: {
+    positionals: [file()],
+    options: ['--persona', '--date', '--quiet'],
+  },
   gen: {
     positionals: [file()],
-    options: [['--target', GEN_TARGETS], '--output', '--persona'],
+    options: [
+      ['--target', GEN_TARGETS],
+      '--output',
+      '--persona',
+      ...REMOTE_SKILLS,
+    ],
     validate: (parsed) => {
       const target = parsed.options.target ?? 'prompt';
       if (target === 'prompt' || parsed.options.persona === undefined) {
@@ -737,6 +961,7 @@ export const COMMANDS = {
       '--checkpoint-retention',
       '--resume',
       ...RUN_SIGNATURES,
+      ...REMOTE_SKILLS,
     ],
     validate: (parsed) => {
       if (parsed.options.resume === undefined) return undefined;
@@ -755,7 +980,13 @@ export const COMMANDS = {
   },
   eval: {
     positionals: [file('No evaluation suite specified')],
-    options: ['--json', ...RUN_SIGNATURES, '--audit', '--observations'],
+    options: [
+      '--json',
+      ...RUN_SIGNATURES,
+      '--audit',
+      '--observations',
+      ...REMOTE_SKILLS,
+    ],
   },
   // ADR-067 D3: a table learned offline from observations, written once.
   fit: {
@@ -856,7 +1087,13 @@ export const COMMANDS = {
   },
   sign: {
     positionals: [file()],
-    options: [...SIGNING_KEYS, '--out', '--migrate', '--signature'],
+    options: [
+      ...SIGNING_KEYS,
+      '--out',
+      '--migrate',
+      '--signature',
+      ...REMOTE_SKILLS,
+    ],
     required: ['--signer'],
     usage:
       '--signer is the label a verifier matches against a trusted key. With --migrate it must be the label the signature records, and the keys the ones that made it.',
@@ -896,11 +1133,17 @@ export const COMMANDS = {
   cmd: SESSION_LINE,
   init: {
     positionals: [{ name: 'name', required: false }],
-    options: ['--force', '--description', '--author', '--license'],
+    options: ['--force', '--description', '--author', '--license', '--verbose'],
   },
   build: {
     positionals: [],
-    options: ['--config', '--watch', '--verbose', ['--target', BUILD_TARGETS]],
+    options: [
+      '--config',
+      '--watch',
+      '--verbose',
+      ['--target', BUILD_TARGETS],
+      ...REMOTE_SKILLS,
+    ],
   },
   install: {
     positionals: [{ name: 'package', required: false, variadic: true }],
@@ -913,6 +1156,7 @@ export const COMMANDS = {
       '--allow-unpublished',
       ['--env', DEPLOY_ENVS],
       '--verbose',
+      ...REMOTE_SKILLS,
     ],
   },
   registry: {
@@ -941,14 +1185,20 @@ export const COMMANDS = {
         options: ['--backend', '--publish', '--dry-run', '--force'],
       },
       search: {
-        positionals: [{ name: 'query', required: false }],
+        positionals: [
+          {
+            name: 'query',
+            required: true,
+            missing:
+              'Give the words to search for; to see every artifact, use pcl registry list',
+          },
+        ],
         options: [
           '--backend',
           ['--type', ARTIFACT_TYPES],
           '--tags',
           '--author',
           ['--field', SEARCH_FIELDS],
-          '--published',
           '--include-yanked',
           '--limit',
           '--offset',
@@ -991,9 +1241,32 @@ export const COMMANDS = {
         positionals: [REGISTRY_ID],
         options: ['--backend'],
       },
+      reindex: {
+        positionals: [],
+        options: ['--backend'],
+      },
       yank: {
         positionals: [REGISTRY_VERSION_REF],
         options: ['--backend', '--reason', '--unyank'],
+      },
+      org: {
+        positionals: [
+          {
+            name: 'action',
+            required: true,
+            missing: 'No organisation action specified: show or set',
+          },
+          {
+            name: 'org',
+            required: true,
+            missing: 'No organisation specified',
+          },
+          { name: 'members', required: false, variadic: true },
+        ],
+        options: ['--backend', ['--format', RENDERINGS]],
+        usage:
+          'Usage: pcl registry org show <org> [-f <format>] | pcl registry org set <org> <member>...',
+        validate: orgArguments,
       },
       account: {
         positionals: [
@@ -1013,6 +1286,52 @@ export const COMMANDS = {
         usage:
           'Usage: pcl registry account list [-f <format>] | pcl registry account delete <id> [--reassign-to <id>] [--force]',
         validate: accountArguments,
+      },
+      report: {
+        positionals: [
+          {
+            name: 'action',
+            required: true,
+            missing: 'No report action specified: list, resolve or forget',
+          },
+          { name: 'id', required: false },
+        ],
+        options: [
+          '--backend',
+          '--artifact',
+          ['--status', REPORT_STATUS_CHOICES],
+          '--limit',
+          '--offset',
+          ['--format', RENDERINGS],
+          '--note',
+        ],
+        usage:
+          'Usage: pcl registry report list [--artifact <id>] [--status open|resolved] [--limit <n>] [--offset <n>] [-f <format>] | pcl registry report resolve <id> --note "…" | pcl registry report forget',
+        validate: reportArguments,
+      },
+      audit: {
+        positionals: [
+          {
+            name: 'action',
+            required: true,
+            missing: 'No audit action specified: list or purge',
+          },
+        ],
+        options: [
+          '--backend',
+          '--artifact',
+          '--principal',
+          ['--action', AUDIT_ACTION_CHOICES],
+          '--since',
+          '--until',
+          '--limit',
+          '--offset',
+          ['--format', RENDERINGS],
+          '--force',
+        ],
+        usage:
+          'Usage: pcl registry audit list [--artifact <id>] [--principal <id>] [--action <action>] [--since <iso>] [--until <iso>] [--limit <n>] [--offset <n>] [-f <format>] | pcl registry audit purge [--force]',
+        validate: auditArguments,
       },
       export: {
         positionals: [file('No output file specified')],
@@ -1062,25 +1381,71 @@ export const COMMANDS = {
         ...skillArgument(
           'source',
           'No source specified',
-          'Usage: pcl skill import <source> [-o <dir>]'
+          'Usage: pcl skill import <source> [-o <dir|file.pcl>] [--recursive] [--dry-run]'
         ),
-        options: ['--output', '--verbose'],
+        options: ['--output', '--verbose', '--recursive', '--dry-run'],
       },
       export: {
         ...skillArgument(
           'source',
           'No source specified',
-          'Usage: pcl skill export <source> [-o <path>]'
+          'Usage: pcl skill export <source> [-o <path>] [--format <fmt>] [--validate]'
+        ),
+        options: ['--output', ['--format', SKILL_FORMATS], '--validate'],
+      },
+      convert: {
+        ...skillArgument(
+          'source',
+          'No source specified',
+          'Usage: pcl skill convert <source> [-o <path>] [--format <fmt>]'
         ),
         options: ['--output', ['--format', SKILL_FORMATS]],
+      },
+      sync: {
+        positionals: [
+          {
+            name: 'first',
+            required: true,
+            missing: 'pcl skill sync needs two skill files',
+          },
+          {
+            name: 'second',
+            required: true,
+            missing: 'pcl skill sync needs a second skill file',
+          },
+        ],
+        usage: 'Usage: pcl skill sync <file> <file> [--check] [--format <fmt>]',
+        options: ['--check', ['--format', SKILL_FORMATS]],
+      },
+      report: {
+        ...skillArgument(
+          'name',
+          'No skill name specified',
+          'Usage: pcl skill report <@org/package/skill|name> --reason "…"'
+        ),
+        required: ['--reason'],
+        options: ['--backend', '--reason'],
+      },
+      stats: {
+        ...skillArgument(
+          'name',
+          'No skill name specified',
+          'Usage: pcl skill stats <name> [--backend <name>] [--format json|yaml]'
+        ),
+        options: ['--backend', ['--format', STATS_RENDERINGS]],
       },
       validate: {
         ...skillArgument(
           'source',
           'No source specified',
-          'Usage: pcl skill validate <source> [--spec <spec>]'
+          'Usage: pcl skill validate <source> [--spec <spec>] [--recursive] [--strict]'
         ),
-        options: [['--spec', SKILL_SPECS], '--verbose'],
+        options: [
+          ['--spec', SKILL_SPECS],
+          '--verbose',
+          '--recursive',
+          '--strict',
+        ],
       },
       lint: {
         ...skillArgument(
@@ -1141,9 +1506,19 @@ export const COMMANDS = {
         ...skillArgument(
           'file',
           'No skill file specified',
-          'Usage: pcl skill publish <file> [--public]'
+          'Usage: pcl skill publish <file> --package @org/package [--public] [--signer <label> --key-ed25519 <key> [--key-ml-dsa-65 <key>]]'
         ),
-        options: ['--backend', '--public', '--tags', '--author', '--license'],
+        options: [
+          '--backend',
+          '--package',
+          '--public',
+          '--tags',
+          '--author',
+          '--license',
+          '--signer',
+          '--key-ed25519',
+          '--key-ml-dsa-65',
+        ],
       },
       search: {
         positionals: [{ name: 'query', required: false }],
@@ -1174,6 +1549,7 @@ export const COMMANDS = {
           '--strict',
           '--max-message-bytes',
           ...RUN_SIGNATURES,
+          ...REMOTE_SKILLS,
           '--audit',
           '--approve-via-client',
           '--approver-role',
@@ -1196,6 +1572,7 @@ export const COMMANDS = {
           '--timeout',
           '--max-concurrent',
           '--max-concurrent-per-caller',
+          '--max-concurrent-provider-calls',
           '--max-image-bytes',
           '--max-images',
           '--audit',
@@ -1207,6 +1584,7 @@ export const COMMANDS = {
           '--workspace',
           '--strict',
           ...RUN_SIGNATURES,
+          ...REMOTE_SKILLS,
         ],
       },
     },
@@ -1509,8 +1887,6 @@ function resolveCommand(cursor: Cursor):
 const RETIRED: Readonly<Record<string, string>> = {
   '--prompt-style':
     'Removed by ADR-045: the prompt target writes the one prompt the runtime sends, so there is no style to choose. Drop --prompt-style.',
-  '--recursive':
-    'A directory is always searched for SKILL.md files at every depth: drop --recursive.',
 };
 
 interface Collected {

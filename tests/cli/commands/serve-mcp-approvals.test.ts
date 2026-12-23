@@ -74,7 +74,11 @@ function client() {
   const waitFor = async (
     predicate: (frame: Record<string, unknown>) => boolean
   ) => {
-    await vi.waitFor(() => expect(frames.find(predicate)).toBeDefined());
+    // The server loads (signature, audit log) before it answers: well past
+    // waitFor's one-second default on a loaded machine.
+    await vi.waitFor(() => expect(frames.find(predicate)).toBeDefined(), {
+      timeout: 30_000,
+    });
     return frames.find(predicate)!;
   };
   return { input, output, frames, send, waitFor };

@@ -54,9 +54,9 @@ describe('E_TYPE_002 — a name nothing declares', () => {
   it.each([
     [
       'an unknown type',
-      'type M = Map<String, Int>',
-      'Unknown type: Map',
-      'Map',
+      'type M = Mapping<String, Int>',
+      'Unknown type: Mapping',
+      'Mapping',
     ],
     [
       'an export of nothing',
@@ -114,12 +114,13 @@ describe('E_TYPE_001 — a value of the wrong type', () => {
     );
   });
 
-  it('refuses a step that names something other than a persona or team', () => {
+  it('refuses a team member that names something other than a persona', () => {
     const source =
       'type Shape = { a: String }\nteam T {\n  members: [Shape]\n}';
     const errors = errorsOf(source);
     expect(errors.map((e) => e.code)).toEqual(['E_TYPE_001']);
-    expect(errors[0]!.message).toContain('Shape is not a persona or team');
+    expect(errors[0]!.message).toContain('Shape is not a persona');
+    expect(errors[0]!.message).toContain('Only personas can be team members');
   });
 });
 

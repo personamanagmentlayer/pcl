@@ -10,7 +10,6 @@
  * remembered, never carried in an event.
  */
 
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   type Message,
@@ -27,6 +26,7 @@ import { imageTokens } from '../../src/runtime/providers/images';
 import { TokenBudgetError } from '../../src/runtime/token-budget';
 import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
 import { jpeg, png } from './providers/image-fixtures';
+import { parseAnalysed } from '../helpers/analysed';
 
 /** A host provider that declares vision and records every request. */
 function seeing(
@@ -72,7 +72,7 @@ function runtimeWith(
   source = 'persona Looker { intent: "Describe pictures" }',
   config: Parameters<typeof createRuntime>[0] = {}
 ) {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse failed');
   const runtime = createRuntime(config);
   runtime.setDefaultProvider(provider);

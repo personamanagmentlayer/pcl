@@ -33,8 +33,11 @@ persona SimpleAssistant {
   temperature: 0.7
   max_tokens: 2000
 
-  // Optional: Add skills (modular capabilities)
-  // skills: ["general_knowledge", "helpful_responses"]
+  // Optional: describe its expertise — words that reach the prompt as written
+  // skills { "general knowledge", "helpful responses" }
+  // Optional: compose skills by name, resolved from .claude/skills/, the
+  // standard library, or a registry pinned in pcl-lock.json (ADR-081)
+  // skills: [python-basics, rest-api-design]
 
   // Optional: Memory configuration
   // memory: {

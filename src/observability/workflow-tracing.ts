@@ -67,6 +67,8 @@ export function traceWorkflows(
   const runs = new Map<string, Span>();
   const steps = new Map<string, Span>();
   const stepRun = new Map<string, string>();
+  /** What each open step is: a persona step answers for itself. */
+  const stepKind = new Map<string, { type: string; name: string }>();
   const usage = new Map<string, StepUsage>();
 
   const content = (value: unknown): string => {
@@ -88,9 +90,38 @@ export function traceWorkflows(
       }
       steps.delete(stepId);
       stepRun.delete(stepId);
+      stepKind.delete(stepId);
       usage.delete(stepId);
     }
   };
+
+  /**
+   * A span for work that ended with its duration known: begun `durationMs`
+   * before `end`, under `parent` when it ran inside a step.
+   */
+  const completedSpan = (
+    name: string,
+    end: Date,
+    durationMs: number,
+    attributes: Record<string, string | number | boolean>,
+    parent: Span | undefined
+  ): Span =>
+    tracer.startSpan(
+      name,
+      {
+        kind: SpanKind.INTERNAL,
+        startTime: new Date(end.getTime() - Math.max(0, durationMs)),
+        attributes,
+      },
+      parent ? trace.setSpan(context.active(), parent) : context.active()
+    );
+
+  const usageAttributes = (totals: StepUsage): Record<string, number> => ({
+    'gen_ai.usage.input_tokens': totals.inputTokens,
+    'gen_ai.usage.output_tokens': totals.outputTokens,
+    'gen_ai.usage.cache_read.input_tokens': totals.cacheReadTokens,
+    'gen_ai.usage.cache_creation.input_tokens': totals.cacheWriteTokens,
+  });
 
   const handler = (event: RuntimeEvent): void => {
     switch (event.type) {
@@ -147,6 +178,7 @@ export function traceWorkflows(
           );
           steps.set(step.id, span);
           stepRun.set(step.id, workflow.id);
+          stepKind.set(step.id, { type: step.type, name: step.name });
           return;
         }
         if (
@@ -156,14 +188,7 @@ export function traceWorkflows(
           return;
         }
         const totals = usage.get(step.id);
-        if (totals) {
-          existing.setAttributes({
-            'gen_ai.usage.input_tokens': totals.inputTokens,
-            'gen_ai.usage.output_tokens': totals.outputTokens,
-            'gen_ai.usage.cache_read.input_tokens': totals.cacheReadTokens,
-            'gen_ai.usage.cache_creation.input_tokens': totals.cacheWriteTokens,
-          });
-        }
+        if (totals) existing.setAttributes(usageAttributes(totals));
         if (step.status === 'failed') {
           existing.setAttribute('error.type', step.error ?? 'UNCLASSIFIED');
           existing.setStatus({
@@ -176,21 +201,71 @@ export function traceWorkflows(
         existing.end(step.endTime ?? undefined);
         steps.delete(step.id);
         stepRun.delete(step.id);
+        stepKind.delete(step.id);
         usage.delete(step.id);
         return;
       }
 
       case 'persona:response': {
         const metadata = event.response.metadata;
-        const stepId = metadata.context?.stepId;
-        const span = typeof stepId === 'string' ? steps.get(stepId) : undefined;
-        if (!span || typeof stepId !== 'string') return;
+        const stepId =
+          typeof metadata.context?.stepId === 'string'
+            ? metadata.context.stepId
+            : undefined;
+        const stepSpan = stepId !== undefined ? steps.get(stepId) : undefined;
+        const kind = stepId !== undefined ? stepKind.get(stepId) : undefined;
 
-        if (metadata.model) {
+        // Anything but a persona step's own answer — a team member, a routed
+        // or forked call, a persona sent to outside any workflow — is an
+        // agent invocation of its own, under the step it ran in if any.
+        if (stepSpan === undefined || kind?.type !== 'persona') {
+          const provider = metadata.context?.provider;
+          const cached = metadata.context?.cached === true;
+          const agent = completedSpan(
+            `invoke_agent ${event.persona.name}`,
+            event.response.timestamp,
+            metadata.duration ?? 0,
+            {
+              'gen_ai.operation.name': 'invoke_agent',
+              'gen_ai.agent.name': event.persona.name,
+              ...(typeof provider === 'string' && {
+                'gen_ai.provider.name': provider,
+              }),
+              ...(metadata.model !== undefined && {
+                'gen_ai.response.model': metadata.model,
+              }),
+              ...(cached && { 'pcl.cached': true }),
+              ...(metadata.usage && {
+                ...usageAttributes({
+                  inputTokens: metadata.usage.promptTokens,
+                  outputTokens: metadata.usage.completionTokens,
+                  cacheReadTokens: metadata.usage.cacheReadTokens ?? 0,
+                  cacheWriteTokens: metadata.usage.cacheWriteTokens ?? 0,
+                }),
+              }),
+            },
+            stepSpan
+          );
+          if (captureContent) {
+            agent.addEvent('gen_ai.choice', {
+              content: content(event.response.content),
+            });
+          }
+          agent.setStatus({ code: SpanStatusCode.OK });
+          agent.end(event.response.timestamp);
+        }
+        if (stepSpan === undefined || stepId === undefined) return;
+        const span = stepSpan;
+        // A step's span totals the usage of every call made under it; who
+        // answered and what is said on the call's own span, except for a
+        // persona step, which is that call.
+        const own = kind?.type === 'persona';
+
+        if (own && metadata.model) {
           span.setAttribute('gen_ai.response.model', metadata.model);
         }
         const provider = metadata.context?.provider;
-        if (typeof provider === 'string') {
+        if (own && typeof provider === 'string') {
           span.setAttribute('gen_ai.provider.name', provider);
         }
         if (metadata.usage) {
@@ -206,11 +281,34 @@ export function traceWorkflows(
           totals.cacheWriteTokens += metadata.usage.cacheWriteTokens ?? 0;
           usage.set(stepId, totals);
         }
-        if (captureContent) {
+        if (own && captureContent) {
           span.addEvent('gen_ai.choice', {
             content: content(event.response.content),
           });
         }
+        return;
+      }
+
+      case 'team:merge': {
+        // A team step's span is the team's work already; a team called
+        // outside one gets a span of its own.
+        const inStep = [...stepKind.values()].some(
+          (step) => step.type === 'team' && step.name === event.team.name
+        );
+        if (inStep) return;
+        const merged = completedSpan(
+          `pcl.team ${event.team.name}`,
+          event.merged.timestamp,
+          event.durationMs,
+          {
+            'pcl.team.name': event.team.name,
+            'pcl.team.merge_mode': event.team.config.mergeMode,
+            'pcl.team.responses': event.responses.length,
+          },
+          undefined
+        );
+        merged.setStatus({ code: SpanStatusCode.OK });
+        merged.end(event.merged.timestamp);
         return;
       }
 

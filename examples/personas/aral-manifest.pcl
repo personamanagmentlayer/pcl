@@ -149,7 +149,7 @@ persona Architecte_PARACLE {
   output_format: markdown
   tier: deep
 
-  skills: ["systems architecture", "protocol design", "governance design"]
+  skills { "systems architecture", "protocol design", "governance design" }
 
   // `verify` names host-registered verifiers; the arrow in `constraints` turns
   // the sentence it precedes into that contract, instead of prompt text.

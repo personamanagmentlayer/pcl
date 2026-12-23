@@ -17,6 +17,8 @@ import { color } from '../utils/colors';
 import { openSignatureTrust } from '../utils/signature-trust';
 import { ObservationRecorder } from '../../observability/observation-recorder';
 import { openObservationsFile } from './observations-file';
+import { join } from 'node:path';
+import { prepareRemoteSkills, type RemoteSkillFlags } from './remote-skills';
 
 export interface EvalOptions {
   /** Print the full report as JSON on stdout. */
@@ -35,6 +37,8 @@ export interface EvalOptions {
    * verified outcome of every case, `source: "eval"` (ADR-067 D2).
    */
   readonly observations?: string;
+  /** `--offline`, `--locked`: the remote-skill step, once per case's program (ADR-081 D8). */
+  readonly remoteSkills?: RemoteSkillFlags;
 }
 
 export async function evalCommand(
@@ -80,6 +84,19 @@ export async function evalCommand(
     observations === null
       ? null
       : new ObservationRecorder(observations.sink, 'eval');
+
+  // Each case's program, in its project, before any case runs (ADR-081 D8).
+  // A remote skill's signers are its project's (pcl.json skillSources), never
+  // --trusted-signer, which stays the run's for persona signatures.
+  for (const evalCase of suite.cases) {
+    if (evalCase.projectDir === undefined) continue;
+    const ready = await prepareRemoteSkills(
+      join(evalCase.projectDir, '(eval case)'),
+      options.remoteSkills ?? {},
+      evalCase.source
+    );
+    if (!ready) return 2;
+  }
 
   const report = await runEvalSuite(suite, {
     runtime: {

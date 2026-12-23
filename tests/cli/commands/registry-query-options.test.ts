@@ -89,7 +89,8 @@ async function registry(): Promise<{
       metadata: { name, version: '1.0.0', tags: [], description },
       source: `persona ${name} { intent: "x" }`,
       stats: { downloads: 0, stars: 0, views: 0 },
-      published: false,
+      // Published: search covers published artifacts only (ADR-074).
+      published: true,
       deleted: false,
     });
     if (!created.ok) throw new Error(created.error.message);

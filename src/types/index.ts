@@ -268,6 +268,36 @@ export const REGISTRY_METADATA_KEYS = [
 ] as const;
 
 /**
+ * The provenance keys of a persona's `meta { }` (ADR-085 D2): registry
+ * metadata, published by `pcl registry create` exactly as their flat
+ * spelling is — one key, written in one place per persona.
+ */
+export const PERSONA_META_PUBLISHED_KEYS = [
+  'author',
+  'authorEmail',
+  'organization',
+  'license',
+] as const satisfies readonly (typeof REGISTRY_METADATA_KEYS)[number][];
+
+/**
+ * The lifecycle keys of `meta { }` (ADR-085 D3): RFC 3339 dates the author
+ * (or a command the author runs) writes. Carried — no compiler, runtime or
+ * registry path computes, updates or acts on them.
+ */
+export const PERSONA_META_CARRIED_KEYS = ['created', 'modified'] as const;
+
+/** Every key `meta { }` reads; anything else is `E_SEMANTIC_231`. */
+export const PERSONA_META_KEYS = [
+  ...PERSONA_META_PUBLISHED_KEYS,
+  ...PERSONA_META_CARRIED_KEYS,
+] as const;
+
+export type PersonaMetaKey = (typeof PERSONA_META_KEYS)[number];
+
+/** The address shape the registry accepts for `authorEmail`, checked at compile time too. */
+export const AUTHOR_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+/**
  * The properties a `workflow` may declare (`E_SEMANTIC_105`): the registry
  * metadata, and `metadata { }`, the free-form bag the JSON and YAML round trip
  * carries. A workflow's structural members (`steps`, `gates`, `request`, …)
@@ -374,12 +404,14 @@ export const TEAM_CLAUSES = [
 ] as const;
 
 /**
- * What a `skill` body is made of: one property, `description` — the one
- * `pcl skill export` and the document targets carry — and its members. Any
- * other property is `E_SEMANTIC_140`.
+ * What a `skill` body is made of: two properties — `description`, and
+ * `frontmatter`, the SKILL.md fields carried and never applied
+ * (`compose/skill-frontmatter`) — and its members. Any other property is
+ * `E_SEMANTIC_140`.
  */
 export const SKILL_MEMBERS = [
   'description',
+  'frontmatter',
   'instructions',
   'items',
   'category',
@@ -1617,6 +1649,15 @@ export const ErrorCode = {
    */
   SEMANTIC_SKILL_SOURCE_NOT_APPLIED: 'E_SEMANTIC_168',
   /**
+   * A warning: a `skills { }` item spelled like a path to a SKILL.md —
+   * `"stdlib/languages/python-expert"`, `"./skills/review/SKILL.md"` — that
+   * nothing could read (ADR-053 A2). The build goes on and the item stays an
+   * expertise label, its words only; the skill's text is not composed. The
+   * one deliberate exception to ADR-053's "an unresolved reference is a
+   * refusal": `skill X from "…"` unread is still E_SEMANTIC_165.
+   */
+  SEMANTIC_SKILL_PATH_UNRESOLVED: 'E_SEMANTIC_201',
+  /**
    * A `state_machine` whose shape says nothing decidable (ADR-054): no
    * `initial`, `states` or `final`; a member, a state, a state's `run` or
    * `outcomes` written twice; `outcomes: []`; two outcomes that differ only by
@@ -1780,6 +1821,147 @@ export const ErrorCode = {
    * that holds capabilities (its draft's effects cannot be undone).
    */
   SEMANTIC_LOW_CONFIDENCE_INVALID: 'E_SEMANTIC_199',
+  /**
+   * A `Map` key type that is not a string: `Int`, an object, an unconstrained
+   * type parameter (ADR-072) — a JSON object key is a string. An enum key is
+   * refused under it too until its meaning (member value or name) is decided.
+   */
+  SEMANTIC_MAP_KEY_TYPE: 'E_SEMANTIC_210',
+  /**
+   * A `Set` element type no two values of can be compared as JSON: `Float`,
+   * `Any`, an object, an array, a collection, an unconstrained type
+   * parameter (ADR-072).
+   */
+  SEMANTIC_SET_ELEMENT_TYPE: 'E_SEMANTIC_211',
+  /** A tuple of fewer than 2 or more than 16 elements, either spelling (ADR-072). */
+  SEMANTIC_TUPLE_ARITY: 'E_SEMANTIC_212',
+  /** `Option<T>` where `T` already admits `null` (ADR-072). */
+  SEMANTIC_OPTION_OF_NULLABLE: 'E_SEMANTIC_213',
+  /** `Void` or `Never` as an argument of `Map`, `Set`, `Tuple`, `Option` or `Result` (ADR-072). */
+  SEMANTIC_ABSENT_TYPE_ARGUMENT: 'E_SEMANTIC_214',
+  /** An `on_demand` skill with no `description` (tier 1) or no text (tier 2) (ADR-053 A3). */
+  SEMANTIC_ON_DEMAND_SKILL_INVALID: 'E_SEMANTIC_219',
+  /** An `on_demand` skill composed into a persona whose tool policy excludes `load_skill` or `load_skill_file` (ADR-053 A3 D7, ADR-009 D5). */
+  SEMANTIC_ON_DEMAND_TOOL_REFUSED: 'E_SEMANTIC_220',
+  /** A capability declared under a name reserved for the on-demand skill tools (ADR-053 A3-R1 D7). */
+  SEMANTIC_RESERVED_SKILL_TOOL: 'E_SEMANTIC_221',
+  /**
+   * `skills: [ "Python expertise" ]`: a string in the bracket form that is no
+   * skill reference (ADR-081 D2, decision 4). The brackets list references;
+   * a description is written `skills { "Python expertise" }`.
+   */
+  SEMANTIC_SKILL_LIST_DESCRIPTION: 'E_SEMANTIC_222',
+  /**
+   * A skill name with two meanings in one project (ADR-081 D5): the same name
+   * in two categories of the standard library, or found locally (project or
+   * standard library) **and** pinned to a remote skill in `pcl-lock.json`.
+   */
+  SEMANTIC_SKILL_NAME_AMBIGUOUS: 'E_SEMANTIC_223',
+  /**
+   * A warning: a project skill (`.claude/skills/<name>/`) hides the standard
+   * library skill of the same name (ADR-081 D5) — unless its install pin
+   * records the canonical digest of that very stdlib SKILL.md (R6b).
+   */
+  SEMANTIC_SKILL_NAME_SHADOWS_STDLIB: 'E_SEMANTIC_224',
+  /**
+   * A SKILL.md that no longer matches its pin (ADR-081 D4, R5): an installed
+   * skill whose text differs from the SHA-256 its `.pcl-install.json` records,
+   * a malformed or linked pin file, a cached remote skill whose text differs
+   * from its `pcl-lock.json` entry, or an unreadable lock.
+   */
+  SEMANTIC_SKILL_PIN_MISMATCH: 'E_SEMANTIC_225',
+  /**
+   * A remote skill reference refused (ADR-081 D6, D8): an organisation the
+   * project's `skillSources.registry.orgs` does not list or the registry does
+   * not claim, a version range, a yanked or unpublished version, an
+   * unreachable registry, a signature present and invalid, a new pin under
+   * `--locked`, or no registry configured.
+   */
+  SEMANTIC_SKILL_REMOTE_REFUSED: 'E_SEMANTIC_226',
+  /**
+   * One skill — the same file and SHA-256 — composed twice into one persona
+   * (ADR-081 D9): `requires(A, A)`, a reference and a `requires` of the same
+   * SKILL.md, a repeated reference, or a child recomposing what its parent
+   * composes.
+   */
+  SEMANTIC_SKILL_COMPOSED_TWICE: 'E_SEMANTIC_227',
+  /**
+   * `pcl.json` `skillSources` malformed, or its backend absent from the
+   * user's global configuration or redefined by the project's (ADR-081 D7, R1).
+   */
+  SEMANTIC_SKILL_SOURCES_CONFIG_INVALID: 'E_SEMANTIC_228',
+  /**
+   * A warning: a `skills { "python-basics" }` description that names a skill
+   * the project can resolve (ADR-081 D2). Braces describe; to compose it,
+   * write `skills: [python-basics]`.
+   */
+  SEMANTIC_SKILL_LABEL_NAMES_INSTALLED: 'E_SEMANTIC_229',
+  /**
+   * A remote skill refused by the project's signature policy (ADR-081,
+   * reinforced signatures): its organisation is listed in
+   * `skillSources.registry.signers` and the version fetched or loaded carries
+   * no signature, carries one that does not verify against that
+   * organisation's keys, or `pcl-lock.json` records a `signer` the repeated
+   * verification does not derive — re-checked at every load, from
+   * `.pcl/skills/<sha256>.sig`, never believed from the lock.
+   */
+  SEMANTIC_SKILL_SIGNATURE_REFUSED: 'E_SEMANTIC_230',
+  /**
+   * Declared metadata refused (ADR-085): in a persona's `meta { }`, a key
+   * outside `PERSONA_META_KEYS`, a key twice, a value that is not a string,
+   * a date that is not RFC 3339, `modified` before `created`, execution
+   * data, a signature field, or a key also declared as a flat property or
+   * in the ARAL `metadata: { }` section; `meta { }` outside a persona; and
+   * an `authorEmail` the registry would refuse — in `meta { }`, or as the
+   * flat property of a persona or a workflow.
+   */
+  SEMANTIC_METADATA_INVALID: 'E_SEMANTIC_231',
+  /**
+   * A team member that resolves to a team: the runtime runs personas, and a
+   * team inside a team has no execution. Refused where it is written, which
+   * also refuses every cycle of teams.
+   */
+  SEMANTIC_NESTED_TEAM: 'E_SEMANTIC_232',
+
+  // ── Code generation (ADR-073 D5 amended) ─────────────────────────────────
+  // A target's own refusals: the program checks, and this target cannot write
+  // it without lying. The analyzer has no code for them — another target
+  // writes the same program — so they belong to the target, named here before
+  // use like every diagnostic.
+  /**
+   * Two declarations of the program would take one Python name (`class` and
+   * `class_`, `A::B` and `A__B`, a capability `Search` and a `type
+   * SearchInput`, a declaration and a name the module itself defines): the
+   * generation is refused, naming both — no second rule picks a winner.
+   */
+  CODEGEN_PYTHON_NAME_COLLISION: 'E_CODEGEN_001',
+  /**
+   * An intersection the Python target cannot merge into one `TypedDict`: a
+   * field both sides declare with different types, an intersection of
+   * something other than objects, or two different index types.
+   */
+  CODEGEN_PYTHON_INTERSECTION: 'E_CODEGEN_002',
+  /**
+   * A type with no Python spelling that keeps what the engine checks: an
+   * object with both fields and an index type, a non-integer number literal,
+   * a generic record whose keys need the functional `TypedDict` form, an enum
+   * member whose name Python would mangle (`__x`), a type no value can be
+   * checked against.
+   */
+  CODEGEN_PYTHON_TYPE_UNSPELLABLE: 'E_CODEGEN_003',
+  /**
+   * The program declares a `fn`: its implementation is project code, which
+   * the engine a Python host runs never loads (ADR-073 D4 amended G, P11) —
+   * a module typing a handler for it would describe a program the engine
+   * refuses at load.
+   */
+  CODEGEN_PYTHON_FN_REFUSED: 'E_CODEGEN_004',
+  /**
+   * The Python module's name — the stem of `-o`, or of the source file — is
+   * not a Python identifier, is a keyword, or would shadow a module the
+   * generated code imports (`typing`, `pcl_sdk`).
+   */
+  CODEGEN_PYTHON_MODULE_NAME: 'E_CODEGEN_005',
 
   // ── Operational errors ───────────────────────────────────────────────────
   // Two spellings on purpose, and the difference is meaningful: `E_<AREA>_NNN`
@@ -1800,7 +1982,8 @@ export const ErrorCode = {
   CONNECTION_ERROR: 'CONNECTION_ERROR',
   /**
    * A registry backend's driver — an optional peer dependency (`pg`,
-   * `better-sqlite3`, `redis`, `@elastic/elasticsearch`) — is not installed.
+   * `better-sqlite3`, `redis`, `@elastic/elasticsearch`,
+   * `@opensearch-project/opensearch`, `meilisearch`) — is not installed.
    */
   OPTIONAL_DEPENDENCY_MISSING: 'OPTIONAL_DEPENDENCY_MISSING',
   /** A registry backend's driver is installed and failed to load. */
@@ -1815,12 +1998,29 @@ export const ErrorCode = {
   CACHE_ERROR: 'CACHE_ERROR',
   /** A transaction could not be started, committed or rolled back. */
   TRANSACTION_ERROR: 'TRANSACTION_ERROR',
+  /**
+   * The search engine's index was never built from the registry, so it would
+   * answer "nothing" for artefacts that exist: run `pcl registry reindex`
+   * (ADR-074 D2).
+   */
+  SEARCH_INDEX_NOT_BUILT: 'SEARCH_INDEX_NOT_BUILT',
+  /**
+   * A compare-and-set of the registry's state lost: the entry changed since it
+   * was read. Nothing was written (ADR-074).
+   */
+  STATE_CONFLICT: 'STATE_CONFLICT',
   /** The requested entry does not exist. */
   NOT_FOUND: 'NOT_FOUND',
   /** A file the operation needs is absent from disk. */
   FILE_NOT_FOUND: 'FILE_NOT_FOUND',
   /** An entry with that identity already exists. */
   DUPLICATE: 'DUPLICATE',
+  /**
+   * The principal has used its quota for this operation within its window
+   * (abuse reports: `REPORTS_PER_DAY` in any 24 hours). Nothing was stored;
+   * the same request succeeds once older entries leave the window.
+   */
+  QUOTA_EXCEEDED: 'QUOTA_EXCEEDED',
   /** The payload failed the backend's own validation. */
   VALIDATION_ERROR: 'VALIDATION_ERROR',
   /** Reading or writing failed below the backend. */
@@ -1889,6 +2089,26 @@ export const NAMED_VALUE_LIMITS = {
 } as const;
 
 /**
+ * The bounds of a tuple (ADR-072), for `Tuple<A, B, …>` and `[A, B, …]`
+ * alike: one element is `Array<A>` or `A`, and past sixteen an object type
+ * with named fields says what each position is.
+ */
+export const COLLECTION_TYPE_LIMITS = {
+  minTupleElements: 2,
+  maxTupleElements: 16,
+} as const;
+
+/** The type names the language defines and no declaration may take (ADR-072 D10). */
+export const BUILT_IN_GENERIC_TYPE_NAMES: readonly string[] = [
+  'Array',
+  'Map',
+  'Set',
+  'Tuple',
+  'Option',
+  'Result',
+];
+
+/**
  * Aggregate bounds on the folded text a prompt receives (ADR-066 D4). The
  * per-value bound above holds each constant; these hold the **sum** of every
  * use — one 200 000-character constant read by forty constraints was an
@@ -1902,12 +2122,55 @@ export const PROMPT_TEXT_LIMITS = {
   maxProgramFoldedLength: 4_194_304,
 } as const;
 
+/**
+ * An Agent Skills name: lowercase letters and digits joined by single hyphens,
+ * at most {@link SKILL_NAME_MAX_LENGTH} characters. One expression for every
+ * reader of a skill name — the parser's bare `skills: [python-basics]` item
+ * (ADR-081 D1), the loader's `from "name"` (ADR-053 D2), the installer and the
+ * pinned remote step — so a name means one thing wherever it is written.
+ */
+export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** The longest skill name (Agent Skills). */
+export const SKILL_NAME_MAX_LENGTH = 64;
+
+/** True when `text` is a skill name: {@link SKILL_NAME}, within the length bound. */
+export function isSkillName(text: string): boolean {
+  return text.length <= SKILL_NAME_MAX_LENGTH && SKILL_NAME.test(text);
+}
+
+/**
+ * One exact semantic version — what an install and a lock pin. A range is
+ * refused wherever a version is pinned (ADR-077, ADR-081 D6).
+ */
+export const EXACT_VERSION =
+  /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
 /** What a project file read by the loader may weigh (ADR-066 D3, C3). */
 export const PROJECT_FILE_LIMITS = {
   /** `const X from` and a SKILL.md: prose for a prompt. */
   maxTextBytes: 262_144,
   /** A `.pcl` read as an entry or an import. */
   maxSourceBytes: 1_048_576,
+} as const;
+
+/**
+ * Bounds on what an `on_demand` skill may serve (ADR-053 A3 D5, R1): read at
+ * load, refused above (E_SEMANTIC_167), never cut. One place for the loader,
+ * which reads the files, and the runtime, which re-checks what it is handed
+ * before it offers a byte of it.
+ */
+export const ON_DEMAND_SKILL_LIMITS = {
+  /** Files listed at tier 1 for one skill. */
+  maxFiles: 64,
+  /** One tier-3 file, in UTF-8 bytes. */
+  maxFileBytes: 65_536,
+  /** One skill: its tier-2 text plus every tier-3 file, in UTF-8 bytes. */
+  maxSkillBytes: 1_048_576,
+  /** Every on-demand skill one persona composes, together: its worst case, checked at compile time (R1 D6). */
+  maxPersonaBytes: 4_194_304,
+  /** A listed path, relative to the skill's directory, in characters. */
+  maxPathLength: 255,
 } as const;
 
 /** `retrieval { }` bounds (ADR-066 D6), one place for the analyzer, the runtime and the docs. */

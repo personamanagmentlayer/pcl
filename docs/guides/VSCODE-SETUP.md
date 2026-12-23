@@ -1,12 +1,32 @@
-# VS Code Setup Guide for PCL Development
+# VS Code Setup for Contributors to PCL
 
-Complete guide to configuring Visual Studio Code for optimal PCL development experience.
+This guide is for **working on PCL's own TypeScript codebase** in VS Code:
+workspace settings, tasks, debugging the compiler and the test suite.
+
+> **Writing `.pcl` files?** You want [Editor Support for PCL](EDITORS.md)
+> instead — the VS Code extension, `pcl-lsp`, and the integrations for Neovim,
+> Emacs, JetBrains and tree-sitter editors.
 
 ## 🎯 Prerequisites
 
-- **VS Code**: Version 1.85+
-- **Node.js**: Version 18+
+- **VS Code**: a recent release (no specific minimum is tested by this project)
+- **Node.js**: `^22.13.0` or `>=24.0.0` — the exact range in `package.json`'s
+  `engines` field, checked 2026-12-20; odd-numbered Node releases (23, 25)
+  are not supported
 - **Git**: For version control
+
+## ⚠️ `.vscode/` is not shipped in the repository
+
+`.vscode/` is in `.gitignore` ("editor configuration is personal, not
+shared") — a fresh `git clone` gets **none** of the extension
+recommendations, tasks, debug configurations or settings this guide
+describes. That is a deliberate project decision, not an oversight, so this
+guide does not reopen it by un-gitignoring the folder. Instead, every file
+this guide references is reproduced in full below, under
+**"Workspace Configuration Files (create these locally)"** — create
+`.vscode/` yourself and paste them in; every task, debug configuration and
+setting named anywhere in this guide exists in that content, confirmed
+against this repository's own `.vscode/` on 2026-12-20.
 
 ## 🚀 Quick Start (5 Minutes)
 
@@ -18,7 +38,10 @@ cd pcl
 npm install
 ```
 
-### 2. Open in VS Code
+### 2. Create `.vscode/` and Open in VS Code
+
+Create the five files from "Workspace Configuration Files (create these
+locally)" below under `.vscode/`, then:
 
 ```bash
 code .
@@ -39,7 +62,8 @@ Ctrl+Shift+P → "Extensions: Show Recommended Extensions"
 
 ### 4. Verify Setup
 
-Run the quality gate:
+Run the quality gate (each of these three is a real `package.json` script,
+checked 2026-12-20):
 
 ```bash
 npm run lint
@@ -48,6 +72,579 @@ npm run build
 ```
 
 All should pass! ✅
+
+---
+
+## 📁 Workspace Configuration Files (create these locally)
+
+Five files, verified against this repository's own local `.vscode/` on
+2026-12-20. Create `.vscode/` at the repository root and add each file below
+with this exact content (VS Code accepts `//` comments in these files —
+JSONC, not strict JSON).
+
+<details>
+<summary><code>.vscode/extensions.json</code></summary>
+
+```jsonc
+{
+  "recommendations": [
+    // Essential - GitHub Copilot & AI
+    "github.copilot",
+    "github.copilot-chat",
+
+    // TypeScript & JavaScript Development
+    "esbenp.prettier-vscode",
+    "dbaeumer.vscode-eslint",
+    "usernamehw.errorlens",
+    "streetsidesoftware.code-spell-checker",
+    "wayou.vscode-todo-highlight",
+    "aaron-bond.better-comments",
+
+    // Testing & Quality
+    "vitest.explorer",
+    "orta.vscode-jest",
+    "ryanluker.vscode-coverage-gutters",
+
+    // Git & Version Control
+    "eamodio.gitlens",
+    "github.vscode-pull-request-github",
+    "mhutchie.git-graph",
+    "donjayamanne.githistory",
+
+    // Navigation & Productivity
+    "christian-kohler.path-intellisense",
+    "christian-kohler.npm-intellisense",
+    "gruntfuggly.todo-tree",
+    "alefragnani.bookmarks",
+    "alefragnani.project-manager",
+
+    // UI & Themes
+    "pkief.material-icon-theme",
+    "github.github-vscode-theme",
+    "sdras.night-owl",
+
+    // Code Quality & Documentation
+    "shd101wyy.markdown-preview-enhanced",
+    "yzhang.markdown-all-in-one",
+    "davidanson.vscode-markdownlint",
+    "visualstudioexptteam.vscodeintellicode",
+    "visualstudioexptteam.intellicode-api-usage-examples",
+
+    // Utilities
+    "wix.vscode-import-cost",
+    "mikestead.dotenv",
+    "editorconfig.editorconfig",
+    "ms-vscode.vscode-typescript-next",
+
+    // Performance & Monitoring
+    "formulahendry.auto-rename-tag",
+    "naumovs.color-highlight",
+  ],
+  "unwantedRecommendations": [],
+}
+```
+
+</details>
+
+<details>
+<summary><code>.vscode/settings.json</code></summary>
+
+```jsonc
+{
+  "editor.formatOnSave": true,
+  "editor.formatOnPaste": true,
+  "editor.codeActionsOnSave": {
+    "source.fixAll": "explicit",
+    "source.organizeImports": "explicit",
+    "source.sortImports": "explicit",
+  },
+  "editor.defaultFormatter": "esbenp.prettier-vscode",
+  "editor.tabSize": 2,
+  "editor.insertSpaces": true,
+  "editor.detectIndentation": true,
+  "editor.rulers": [80, 120],
+  "editor.wordWrap": "on",
+  "editor.lineNumbers": "on",
+  "editor.renderWhitespace": "boundary",
+  "editor.bracketPairColorization.enabled": true,
+  "editor.guides.bracketPairs": "active",
+  "editor.suggestSelection": "first",
+  "editor.inlineSuggest.enabled": true,
+  "editor.quickSuggestions": {
+    "other": "on",
+    "comments": "on",
+    "strings": "on",
+  },
+  "editor.semanticHighlighting.enabled": true,
+  "editor.minimap.enabled": true,
+  "editor.minimap.renderCharacters": false,
+  "editor.stickyScroll.enabled": true,
+  "editor.linkedEditing": true,
+  "editor.unicodeHighlight.ambiguousCharacters": true,
+  "editor.unicodeHighlight.invisibleCharacters": true,
+
+  "typescript.tsserver.maxTsServerMemory": 4096,
+  "typescript.updateImportsOnFileMove.enabled": "always",
+  "typescript.suggest.autoImports": true,
+  "typescript.suggest.completeFunctionCalls": true,
+  "typescript.suggest.includeAutomaticOptionalChainCompletions": true,
+  "typescript.preferences.importModuleSpecifier": "relative",
+  "typescript.preferences.quoteStyle": "single",
+  "typescript.inlayHints.parameterNames.enabled": "all",
+  "typescript.inlayHints.parameterTypes.enabled": true,
+  "typescript.inlayHints.variableTypes.enabled": true,
+  "typescript.inlayHints.propertyDeclarationTypes.enabled": true,
+  "typescript.inlayHints.functionLikeReturnTypes.enabled": true,
+  "typescript.inlayHints.enumMemberValues.enabled": true,
+  "javascript.updateImportsOnFileMove.enabled": "always",
+  "javascript.suggest.autoImports": true,
+  "javascript.inlayHints.parameterNames.enabled": "all",
+
+  "files.autoSave": "onFocusChange",
+  "files.trimTrailingWhitespace": true,
+  "files.insertFinalNewline": true,
+  "files.trimFinalNewlines": true,
+  "files.eol": "\n",
+  "files.encoding": "utf8",
+  "files.associations": { "*.pcl": "plaintext", "*.ebnf": "plaintext" },
+  "files.exclude": {
+    "**/.git": true,
+    "**/.DS_Store": true,
+    "**/node_modules": true,
+    "**/dist": true,
+    "**/*.js.map": true,
+    "**/.cache": true,
+  },
+  "search.exclude": {
+    "**/node_modules": true,
+    "**/dist": true,
+    "**/.git": true,
+    "**/coverage": true,
+    "**/.cache": true,
+    "**/package-lock.json": true,
+  },
+  "files.watcherExclude": {
+    "**/node_modules/**": true,
+    "**/dist/**": true,
+    "**/coverage/**": true,
+  },
+
+  "git.enableSmartCommit": true,
+  "git.confirmSync": false,
+  "git.autofetch": true,
+  "git.autoStash": true,
+  "git.pruneOnFetch": true,
+  "git.fetchOnPull": true,
+  "git.rebaseWhenSync": true,
+  "git.enableCommitSigning": false,
+
+  "vitest.enable": true,
+  "vitest.commandLine": "npm run test",
+
+  "terminal.integrated.defaultProfile.windows": "PowerShell",
+  "terminal.integrated.fontSize": 12,
+  "terminal.integrated.fontFamily": "Cascadia Code, Consolas, monospace",
+  "terminal.integrated.cursorBlinking": true,
+  "terminal.integrated.cursorStyle": "line",
+
+  "explorer.confirmDelete": false,
+  "explorer.confirmDragAndDrop": false,
+  "explorer.compactFolders": false,
+  "explorer.fileNesting.enabled": true,
+  "explorer.fileNesting.patterns": {
+    "*.ts": "${capture}.js, ${capture}.d.ts, ${capture}.js.map",
+    "*.tsx": "${capture}.js, ${capture}.d.ts, ${capture}.js.map",
+    "tsconfig.json": "tsconfig.*.json",
+    "package.json": "package-lock.json, yarn.lock, pnpm-lock.yaml, .npmrc, .nvmrc",
+  },
+  "workbench.colorTheme": "GitHub Dark Default",
+  "workbench.iconTheme": "material-icon-theme",
+  "workbench.editor.enablePreview": false,
+  "workbench.editor.closeEmptyGroups": true,
+  "workbench.editor.highlightModifiedTabs": true,
+  "workbench.startupEditor": "welcomePageInEmptyWorkbench",
+  "workbench.sideBar.location": "left",
+  "workbench.tree.indent": 20,
+
+  "[typescript]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode",
+    "editor.formatOnSave": true,
+  },
+  "[javascript]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode",
+    "editor.formatOnSave": true,
+  },
+  "[json]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },
+  "[jsonc]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },
+  "[markdown]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode",
+    "editor.wordWrap": "on",
+    "editor.quickSuggestions": {
+      "comments": "on",
+      "strings": "on",
+      "other": "on",
+    },
+  },
+
+  "eslint.enable": true,
+  "eslint.validate": [
+    "javascript",
+    "javascriptreact",
+    "typescript",
+    "typescriptreact",
+  ],
+  "eslint.format.enable": true,
+
+  "errorLens.enabled": true,
+  "errorLens.enabledDiagnosticLevels": ["error", "warning", "info"],
+
+  "path-intellisense.autoSlashAfterDirectory": true,
+  "path-intellisense.extensionOnImport": true,
+
+  "better-comments.tags": [
+    {
+      "tag": "!",
+      "color": "#FF2D00",
+      "strikethrough": false,
+      "underline": false,
+      "backgroundColor": "transparent",
+      "bold": false,
+      "italic": false,
+    },
+    {
+      "tag": "?",
+      "color": "#3498DB",
+      "strikethrough": false,
+      "underline": false,
+      "backgroundColor": "transparent",
+      "bold": false,
+      "italic": false,
+    },
+    {
+      "tag": "//",
+      "color": "#474747",
+      "strikethrough": true,
+      "underline": false,
+      "backgroundColor": "transparent",
+      "bold": false,
+      "italic": false,
+    },
+    {
+      "tag": "todo",
+      "color": "#FF8C00",
+      "strikethrough": false,
+      "underline": false,
+      "backgroundColor": "transparent",
+      "bold": false,
+      "italic": false,
+    },
+    {
+      "tag": "*",
+      "color": "#98C379",
+      "strikethrough": false,
+      "underline": false,
+      "backgroundColor": "transparent",
+      "bold": false,
+      "italic": false,
+    },
+  ],
+
+  "security.workspace.trust.untrustedFiles": "prompt",
+  "telemetry.telemetryLevel": "off",
+}
+```
+
+(The real local file also carries several `github.copilot.*` entries that are
+personal API/account configuration, not project standard, and are omitted
+here deliberately.)
+
+</details>
+
+<details>
+<summary><code>.vscode/tasks.json</code></summary>
+
+```jsonc
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "npm: build",
+      "type": "npm",
+      "script": "build",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$tsc"],
+    },
+    {
+      "label": "npm: build:watch",
+      "type": "npm",
+      "script": "build:watch",
+      "group": "build",
+      "problemMatcher": ["$tsc-watch"],
+      "isBackground": true,
+    },
+    {
+      "label": "npm: clean",
+      "type": "shell",
+      "command": "npm run clean",
+      "group": "build",
+    },
+
+    {
+      "label": "npm: test",
+      "type": "npm",
+      "script": "test",
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": [],
+    },
+    {
+      "label": "npm: test:watch",
+      "type": "npm",
+      "script": "test:watch",
+      "group": "test",
+      "isBackground": true,
+      "problemMatcher": [],
+    },
+    {
+      "label": "npm: test:coverage",
+      "type": "npm",
+      "script": "test:coverage",
+      "group": "test",
+      "problemMatcher": [],
+    },
+
+    {
+      "label": "npm: dev",
+      "type": "npm",
+      "script": "dev",
+      "group": "none",
+      "isBackground": true,
+      "problemMatcher": [],
+    },
+
+    {
+      "label": "npm: lint",
+      "type": "npm",
+      "script": "lint",
+      "group": "none",
+      "problemMatcher": ["$eslint-stylish"],
+    },
+    {
+      "label": "npm: lint:fix",
+      "type": "npm",
+      "script": "lint:fix",
+      "group": "none",
+      "problemMatcher": ["$eslint-stylish"],
+    },
+    {
+      "label": "npm: format",
+      "type": "npm",
+      "script": "format",
+      "group": "none",
+      "problemMatcher": [],
+    },
+
+    {
+      "label": "tsc: check",
+      "type": "shell",
+      "command": "npx tsc --noEmit",
+      "group": "none",
+      "problemMatcher": ["$tsc"],
+    },
+    {
+      "label": "tsc: watch",
+      "type": "shell",
+      "command": "npx tsc --noEmit --watch",
+      "group": "build",
+      "isBackground": true,
+      "problemMatcher": ["$tsc-watch"],
+    },
+
+    // Composite Tasks — these are the four "Custom Shortcuts" below
+    {
+      "label": "🚀 Quick Start",
+      "type": "shell",
+      "command": "npm install && npm run build",
+      "group": "none",
+      "problemMatcher": ["$tsc"],
+    },
+    {
+      "label": "✅ Quality Gate",
+      "type": "shell",
+      "command": "npm run lint && npm run typecheck && npm run test",
+      "group": "none",
+      "problemMatcher": ["$eslint-stylish", "$tsc"],
+    },
+    {
+      "label": "🔍 Pre-Commit Check",
+      "type": "shell",
+      "command": "npm run lint:fix && npm run format && npm run test",
+      "group": "none",
+      "problemMatcher": ["$eslint-stylish"],
+    },
+    {
+      "label": "📊 Coverage Report",
+      "type": "shell",
+      "command": "npm run test:coverage",
+      "windows": {
+        "command": "npm run test:coverage && start coverage/index.html",
+      },
+      "linux": {
+        "command": "npm run test:coverage && xdg-open coverage/index.html",
+      },
+      "osx": { "command": "npm run test:coverage && open coverage/index.html" },
+      "group": "test",
+      "problemMatcher": [],
+    },
+  ],
+}
+```
+
+`npm: build`, `npm: test`, `npm: lint`, `npm: lint:fix`, `npm: format`,
+`npm: dev`, `npm: build:watch`, `npm: test:watch` and `npm: test:coverage`
+each run the identically-named script in `package.json` — every one checked
+to exist there on 2026-12-20. `✅ Quality Gate` also runs `npm run
+typecheck` (`tsc --noEmit` across the three project configs), a real
+`package.json` script not otherwise mentioned above.
+
+</details>
+
+<details>
+<summary><code>.vscode/launch.json</code></summary>
+
+```jsonc
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug PCL CLI",
+      "type": "node",
+      "request": "launch",
+      "runtimeArgs": ["--loader", "tsx"],
+      "program": "${workspaceFolder}/src/cli/index.ts",
+      "args": ["${input:pclFile}"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "internalConsoleOptions": "neverOpen",
+      "skipFiles": ["<node_internals>/**"],
+      "sourceMaps": true,
+      "outFiles": ["${workspaceFolder}/dist/**/*.js"],
+      "preLaunchTask": "npm: build",
+    },
+    {
+      "name": "Debug Current TypeScript File",
+      "type": "node",
+      "request": "launch",
+      "runtimeArgs": ["--loader", "tsx"],
+      "program": "${file}",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "internalConsoleOptions": "neverOpen",
+      "skipFiles": ["<node_internals>/**"],
+      "sourceMaps": true,
+      "outFiles": ["${workspaceFolder}/dist/**/*.js"],
+    },
+    {
+      "name": "🧪 Debug All Tests",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "test", "--", "--run"],
+      "console": "integratedTerminal",
+      "internalConsoleOptions": "neverOpen",
+      "skipFiles": ["<node_internals>/**"],
+    },
+    {
+      "name": "🐛 Debug Current Test",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "test", "--", "--run", "${relativeFile}"],
+      "console": "integratedTerminal",
+      "internalConsoleOptions": "neverOpen",
+      "skipFiles": ["<node_internals>/**"],
+    },
+    {
+      "name": "🎯 Debug Parser",
+      "type": "node",
+      "request": "launch",
+      "runtimeArgs": ["--loader", "tsx"],
+      "program": "${workspaceFolder}/src/parser/index.ts",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "internalConsoleOptions": "neverOpen",
+      "skipFiles": ["<node_internals>/**"],
+      "sourceMaps": true,
+      "outFiles": ["${workspaceFolder}/dist/**/*.js"],
+    },
+    {
+      "name": "Attach to Node Process",
+      "type": "node",
+      "request": "attach",
+      "port": 9229,
+      "restart": true,
+      "skipFiles": ["<node_internals>/**"],
+    },
+  ],
+  "inputs": [
+    {
+      "id": "pclFile",
+      "type": "promptString",
+      "description": "Enter the PCL file path to debug",
+      "default": "examples/showcase.pcl",
+    },
+  ],
+}
+```
+
+</details>
+
+<details>
+<summary><code>.vscode/keybindings.json</code> (optional — custom shortcuts, not required)</summary>
+
+```jsonc
+[
+  {
+    "key": "ctrl+shift+i",
+    "command": "github.copilot.generate",
+    "when": "editorTextFocus",
+  },
+  {
+    "key": "ctrl+shift+/",
+    "command": "github.copilot.interactiveEditor.explain",
+    "when": "editorTextFocus",
+  },
+  { "key": "ctrl+shift+o", "command": "workbench.action.gotoSymbol" },
+  {
+    "key": "ctrl+shift+f12",
+    "command": "references-view.findReferences",
+    "when": "editorHasReferenceProvider",
+  },
+  { "key": "ctrl+`", "command": "workbench.action.terminal.toggleTerminal" },
+  { "key": "ctrl+shift+`", "command": "workbench.action.terminal.new" },
+  { "key": "ctrl+shift+t", "command": "testing.runCurrentFile" },
+  { "key": "ctrl+shift+g g", "command": "workbench.view.scm" },
+  { "key": "ctrl+shift+g c", "command": "git.commit" },
+  { "key": "ctrl+shift+g p", "command": "git.push" },
+  {
+    "key": "ctrl+.",
+    "command": "editor.action.quickFix",
+    "when": "editorTextFocus",
+  },
+  {
+    "key": "ctrl+shift+.",
+    "command": "editor.action.autoFix",
+    "when": "editorTextFocus",
+  },
+  {
+    "key": "ctrl+shift+x",
+    "command": "editor.action.refactor",
+    "when": "editorTextFocus",
+  },
+]
+```
+
+</details>
 
 ---
 
@@ -114,7 +711,7 @@ All should pass! ✅
 
 ## ⚙️ Workspace Settings
 
-The project includes pre-configured settings in `.vscode/settings.json`. Key features:
+Create `.vscode/settings.json` from the full content above. The highlights:
 
 ### TypeScript Optimization
 
@@ -132,8 +729,9 @@ The project includes pre-configured settings in `.vscode/settings.json`. Key fea
 {
   "editor.formatOnSave": true,
   "editor.codeActionsOnSave": {
-    "source.fixAll.eslint": true,
-    "source.organizeImports": true,
+    "source.fixAll": "explicit",
+    "source.organizeImports": "explicit",
+    "source.sortImports": "explicit",
   },
 }
 ```
@@ -491,8 +1089,8 @@ Errors appear in Problems panel after build.
 ### PCL-Specific
 
 - [Copilot Instructions](../../.github/copilot-instructions.md)
-- Roadmap _(internal, not published)_
-- [Quick Status] _(internal, not published)_
+- [Contributing guide](../../CONTRIBUTING.md)
+- [Grammar Update Guide](GRAMMAR-UPDATES.md) and [Testing Architecture](TESTING-ARCHITECTURE.md)
 
 ---
 
@@ -510,3 +1108,9 @@ Errors appear in Problems panel after build.
 **Questions?** Open an issue or ask in Discussions!
 
 **Happy Coding!** 🚀
+
+---
+
+**Last Updated:** 2026-12-20 (every task, debug configuration, setting and
+npm script named in this guide verified against this repository's `.vscode/`
+and `package.json` on this date)

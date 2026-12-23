@@ -22,11 +22,14 @@ import {
   generateTypeScript,
   generateYAML,
 } from '../../src/codegen';
-import { parseSource } from '../../src/loader';
-import { parse } from '../../src/parser';
 import * as runtimeModule from '../../src/runtime';
 import type { Message, PersonaInstance, Response } from '../../src/runtime';
 import { MockProvider } from '../../src/runtime/providers/mock';
+import {
+  BY_HOST,
+  parseAnalysed,
+  parseSourceAnalysed,
+} from '../helpers/analysed';
 
 const SOURCE = `
 persona Analyst { intent: "analyse" }
@@ -49,7 +52,7 @@ team Weighed {
 `;
 
 function programOf(source: string): AST.Program {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
@@ -74,7 +77,7 @@ function declarations(program: AST.Program): Record<string, unknown> {
 }
 
 function reread(document: string, file: string): AST.Program {
-  const result = parseSource(document, { file });
+  const result = parseSourceAnalysed(document, { file });
   if (!result.ok) throw new Error('parseSource is expected to return Ok');
   // Ok with diagnostics: the errors are the assertion.
   expect(result.value.errors.map((e) => `${e.code}: ${e.message}`)).toEqual([]);
@@ -195,7 +198,7 @@ describe('the document targets are a fixed point', () => {
     ],
   ])('refuses merge: %s in a document', (merge, message) => {
     const document = `{"personas":{"A":{"intent":"a"}},"teams":{"T":{"members":["A"],"merge":${merge}}}}`;
-    const result = parseSource(document, { file: 'p.json' });
+    const result = parseSourceAnalysed(document, { file: 'p.json' });
     if (!result.ok) throw new Error('parseSource is expected to return Ok');
     expect(result.value.errors.map((e) => e.message).join('\n')).toContain(
       message
@@ -204,7 +207,7 @@ describe('the document targets are a fixed point', () => {
 
   it('refuses an unknown team field rather than carrying it', () => {
     const document = `{"personas":{"A":{"intent":"a"}},"teams":{"T":{"members":["A"],"mergeMode":"debate"}}}`;
-    const result = parseSource(document, { file: 'p.json' });
+    const result = parseSourceAnalysed(document, { file: 'p.json' });
     if (!result.ok) throw new Error('parseSource is expected to return Ok');
     expect(result.value.errors.map((e) => e.message).join('\n')).toContain(
       'Unknown field "mergeMode" in a team document'
@@ -213,7 +216,7 @@ describe('the document targets are a fixed point', () => {
 
   it('refuses an id that disagrees with its key', () => {
     const document = `{"personas":{"A":{"intent":"a"}},"teams":{"T":{"id":"U","members":["A"]}}}`;
-    const result = parseSource(document, { file: 'p.json' });
+    const result = parseSourceAnalysed(document, { file: 'p.json' });
     if (!result.ok) throw new Error('parseSource is expected to return Ok');
     expect(result.value.errors.map((e) => e.message).join('\n')).toContain(
       'must repeat the key'
@@ -369,7 +372,11 @@ describe('the TypeScript target, executed', () => {
     // Never called — each member's `process` is replaced below — but a team
     // refuses a member with no provider before calling any (fail closed).
     runtime.setDefaultProvider(new MockProvider());
-    runtime.load(programOf(SOURCE));
+    // SOURCE writes clauses the analysis refuses under `merge: custom`
+    // (E_SEMANTIC_081) and names a strategy no project implements
+    // (E_SEMANTIC_080): the targets are compared on it as written, so the
+    // runtime takes it as the host's word (ADR-080 D3).
+    runtime.load(programOf(SOURCE), BY_HOST);
     const members = ['Analyst', 'Critic', 'Scribe'].map((name) => {
       const persona = runtime.getPersona(name)!;
       persona.process = answering(name, 0.5).process;

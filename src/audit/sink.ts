@@ -21,17 +21,14 @@
  */
 
 import {
-  closeSync,
   existsSync,
-  fsyncSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   rmSync,
-  writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { writeDurably } from '../utils/durable-write';
 
 /** Records kept beside the segments: signed anchors and purge records. */
 export type AuditRecordKind = 'anchor' | 'purge';
@@ -113,14 +110,11 @@ export class DirectoryAuditSink implements AuditSink {
     if (line.includes('\n')) {
       throw new Error('An audit line cannot contain a line break');
     }
-    const fd = openSync(path, 'a');
-    try {
-      writeSync(fd, `${line}\n`);
-      // On by default: an entry acknowledged and then lost to a power cut is
-      // an audit gap nobody can see. Off only for tests that count writes.
-      if (this.options.durable !== false) fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
+    // Durable by default: an entry acknowledged and then lost to a power cut
+    // is an audit gap nobody can see. Off only for tests that count writes.
+    writeDurably(path, `${line}\n`, {
+      opening: 'append',
+      durable: this.options.durable !== false,
+    });
   }
 }

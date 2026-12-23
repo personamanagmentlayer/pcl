@@ -15,8 +15,8 @@ import {
 } from '../src/runtime';
 import { MockProvider } from '../src/runtime/providers/mock';
 import { WorkflowConfigurationError } from '../src/runtime/workflow/errors';
-import { parse } from '../src/parser';
 import { diagnosticsOf } from './helpers/diagnostics';
+import { parseAnalysed } from './helpers/analysed';
 
 /** A message addressed to `to`, as a host builds one. */
 function messageTo(to: string, content: string, id = 'msg-1') {
@@ -461,7 +461,7 @@ describe('Runtime', () => {
         }
       `;
 
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
@@ -482,7 +482,7 @@ describe('Runtime', () => {
         }
       `;
 
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
@@ -500,7 +500,7 @@ describe('Runtime', () => {
           intent: "Test persona"
         }
       `;
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       if (parseResult.ok) {
         runtime.load(parseResult.value.program);
       }
@@ -537,7 +537,7 @@ describe('Runtime', () => {
           intent: "Chat persona"
         }
       `;
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       if (parseResult.ok) {
         runtime.load(parseResult.value.program);
         runtime.activate('CHAT');
@@ -592,7 +592,7 @@ describe('Runtime', () => {
           merge: append
         }
       `;
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       if (parseResult.ok) {
         runtime.load(parseResult.value.program);
         runtime.activate('A');
@@ -631,7 +631,7 @@ describe('Runtime', () => {
         persona B { intent: "B" }
         persona C { intent: "C" }
       `;
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       if (parseResult.ok) {
         runtime.load(parseResult.value.program);
       }
@@ -647,7 +647,7 @@ describe('Runtime', () => {
       const source = `
         persona TEST { intent: "Test" }
       `;
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       if (parseResult.ok) {
         runtime.load(parseResult.value.program);
       }
@@ -666,7 +666,7 @@ describe('Runtime', () => {
       const source = `
         persona TEST { intent: "Test" }
       `;
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       if (parseResult.ok) {
         runtime.load(parseResult.value.program);
       }

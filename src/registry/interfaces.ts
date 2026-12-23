@@ -13,6 +13,7 @@
 
 import type { DetachedSignature } from '../security/signature';
 import type { Result } from '../types';
+import type { AuditEntry, AuditQuery, AuditRetentionSweep } from './audit';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ARTIFACT TYPES
@@ -75,7 +76,7 @@ export interface ArtifactMetadata {
  */
 export type ArtifactUpdate = Omit<
   Partial<Artifact>,
-  'metadata' | 'stats' | 'files'
+  'metadata' | 'stats' | 'files' | 'manifest'
 > & {
   readonly metadata?: Partial<ArtifactMetadata>;
   readonly stats?: Partial<ArtifactStats>;
@@ -84,7 +85,22 @@ export type ArtifactUpdate = Omit<
    * absent leaves them (ADR-067 D12).
    */
   readonly files?: readonly ArtifactFile[] | null;
+  /**
+   * The dependency manifest to store instead of the current one; `null`
+   * removes it, absent leaves it (ADR-077 D1).
+   */
+  readonly manifest?: PackageManifest | null;
 };
+
+/**
+ * What an artefact declares it needs (ADR-077 D1): artefact name (or slug) →
+ * version range. Validated by `src/registry/manifest.ts`; never an empty map —
+ * an artefact with none has no `manifest`.
+ */
+export interface PackageManifest {
+  readonly dependencies?: Readonly<Record<string, string>>;
+  readonly peerDependencies?: Readonly<Record<string, string>>;
+}
 
 /**
  * A file an artefact carries beside its source (ADR-067 D12): a pinned table
@@ -144,6 +160,11 @@ export interface Artifact {
    * before the field existed reads. Their integrity is the pins in `source`.
    */
   files?: readonly ArtifactFile[];
+  /**
+   * What the head declares it needs (ADR-077 D1), copied into the version's
+   * snapshot when it is published (D2). Absent when it declares nothing.
+   */
+  manifest?: PackageManifest;
   /** Payload data (for serialized artifacts) */
   payload?: any;
   /** Statistics */
@@ -266,6 +287,22 @@ export interface Version {
    * immutable as the source; absent when it carries none.
    */
   files?: readonly ArtifactFile[];
+  /**
+   * The dependency manifest frozen with this version (ADR-077 C1, D2): what
+   * `pcl install` resolves against (C2). Always present on a version recorded
+   * under ADR-077 — `{}` when it declares nothing — so absent means only
+   * "recorded before ADR-077": unknown, never "depends on nothing".
+   */
+  manifest?: PackageManifest;
+  /**
+   * The detached signature the artefact carried when this version was
+   * recorded (ADR-012 D6), frozen with it: what a consumer verifies **this
+   * version** against — a skill's signature names `@org/package/name@version`
+   * and its text's digest (ADR-081, reinforced signatures) — so an older
+   * version stays verifiable after the head moves on. Absent when the
+   * artefact was unsigned, or the version recorded before it was kept.
+   */
+  signature?: DetachedSignature;
   /** Created timestamp */
   createdAt: Date;
   /** Changelog */
@@ -391,6 +428,84 @@ export type AccountStore = Pick<
   | 'deleteSessions'
 >;
 
+/**
+ * An organisation: the owner of every artefact name scoped `@<name>/…`
+ * (ADR-079). The first artefact created under it claims it for the acting
+ * principal; every later one needs a member. Members are principal ids
+ * (ADR-059), never empty.
+ */
+export interface Organization {
+  readonly name: string;
+  readonly members: readonly string[];
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+/** What `claimOrg` answers: the organisation, and whether this call made it. */
+export interface OrgClaim {
+  readonly org: Organization;
+  /** False when it already existed: the claim lost to an earlier one. */
+  readonly claimed: boolean;
+}
+
+/** Whether an administrator has closed a report. */
+export type ReportStatus = 'open' | 'resolved';
+
+/**
+ * An abuse report on an artefact (`src/registry/reports.ts`). It changes
+ * nothing about the artefact; an administrator reads it and decides.
+ */
+export interface ArtifactReport {
+  readonly id: string;
+  readonly artifactId: string;
+  /** The version reported, or null for the artefact as a whole. */
+  readonly version: string | null;
+  /**
+   * The principal that filed it — personal data. Null once the report has
+   * been resolved for `REPORTER_RETENTION_DAYS`, once its account is
+   * deleted, and in the view an artefact's owner and editors read.
+   */
+  readonly reporterPrincipalId: string | null;
+  readonly reason: string;
+  readonly filedAt: Date;
+  readonly status: ReportStatus;
+  /** The administrator that resolved it; null while open, and in redacted views. */
+  readonly resolvedBy: string | null;
+  readonly resolvedAt: Date | null;
+  /** The administrator's note; null while open. */
+  readonly resolution: string | null;
+}
+
+/** A report as a backend stores it new: open. */
+export type NewReport = Pick<
+  ArtifactReport,
+  'id' | 'artifactId' | 'version' | 'reason' | 'filedAt'
+> & { readonly reporterPrincipalId: string };
+
+/** The quota `fileReport` enforces for the reporter. */
+export interface ReportQuota {
+  /** Filings at or after this instant count. */
+  readonly since: Date;
+  /** How many may count; the filing that would exceed it is refused. */
+  readonly limit: number;
+}
+
+/** One page of reports, newest first (ties by id). */
+export interface ReportQuery {
+  readonly artifactId?: string;
+  readonly reporterPrincipalId?: string;
+  readonly status?: ReportStatus;
+  readonly offset: number;
+  readonly limit: number;
+}
+
+/** What closes a report. */
+export interface ReportResolution {
+  readonly resolvedBy: string;
+  readonly resolvedAt: Date;
+  readonly resolution: string;
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              QUERY TYPES
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -469,7 +584,14 @@ export interface SearchCriteria {
   /** Full-text search query */
   query: string;
   /** Fields to search (default: all) */
-  fields?: ('name' | 'description' | 'tags' | 'skills' | 'source')[];
+  fields?: (
+    | 'name'
+    | 'description'
+    | 'tags'
+    | 'skills'
+    | 'source'
+    | 'keywords'
+  )[];
   /** Filter criteria */
   filter?: QueryFilter;
   /** Sort options */
@@ -483,6 +605,30 @@ export interface SearchCriteria {
 }
 
 /**
+ * The registry's own small state (ADR-074, security review): a closed set of
+ * keys, each a JSON document the manager validates on read and on write.
+ */
+export type RegistryStateKey = 'search_index_stale' | 'search_index_missing';
+
+/** One stored state entry; `version` moves on every write (compare-and-set). */
+export interface StoredRegistryState {
+  readonly key: RegistryStateKey;
+  /** The JSON document, as text: the backend stores it, never reads it. */
+  readonly value: string;
+  readonly version: number;
+  readonly updatedAt: Date;
+}
+
+/** Which engine ranked a search result (ADR-074 D7). */
+export type ScoreKind =
+  | 'bm25'
+  | 'ts_rank_cd'
+  | 'textScore'
+  | 'elasticsearch'
+  | 'opensearch'
+  | 'meilisearch';
+
+/**
  * Search result with highlights
  */
 export interface SearchResult {
@@ -490,9 +636,18 @@ export interface SearchResult {
   id?: string;
   /** Matched artifact */
   artifact?: Artifact;
-  /** Relevance score (0-1) */
+  /**
+   * Relevance. From a backend or an engine: its own raw score, higher is
+   * better. From `RegistryManager.search`: in ]0, 1], relative to the best
+   * result of the same page — comparable only within one answer.
+   */
   score: number;
-  /** Highlighted snippets */
+  /** The engine that ranked it; set by every engine. */
+  scoreKind?: ScoreKind;
+  /**
+   * Highlighted snippets per field: the field's text HTML-escaped, each
+   * matching word in `<mark>`.
+   */
   highlights?: Record<string, string[]>;
 }
 
@@ -559,7 +714,8 @@ export interface IBackend {
   delete(id: string): Promise<Result<boolean>>;
 
   /**
-   * Purge an artifact (hard delete): its row, its versions and its stars.
+   * Purge an artifact (hard delete): its row, its versions and its stars —
+   * never the reports filed on it, which outlive it.
    */
   purge(id: string): Promise<Result<boolean>>;
 
@@ -600,6 +756,40 @@ export interface IBackend {
    * Find one artifact matching a query
    */
   findOne(query: Query): Promise<Result<Artifact | null>>;
+
+  /**
+   * Full-text search in the backend's own index (ADR-074). Words are read by
+   * `searchTerms` (src/registry/search/lexical.ts): every word must match one
+   * of `criteria.fields` (default `DEFAULT_SEARCH_FIELDS`), the last may be a
+   * prefix. `criteria.filter` — which the manager always narrows to
+   * published, live artefacts — applies inside the query, before the page is
+   * cut, and is the only corpus any ranking statistic is computed over.
+   * Order: `criteria.sort` if given, then raw score descending, then id.
+   * Each result carries the stored artefact, its raw score and `scoreKind`;
+   * highlights are the manager's. An option the engine cannot honour is
+   * refused with `VALIDATION_ERROR`, never ignored.
+   */
+  search(criteria: SearchCriteria): Promise<Result<SearchResult[]>>;
+
+  /** How many artefacts `search` would match, whatever the page. */
+  searchCount(criteria: SearchCriteria): Promise<Result<number>>;
+
+  /** The state stored under `key`, or null. */
+  readRegistryState(
+    key: RegistryStateKey
+  ): Promise<Result<StoredRegistryState | null>>;
+
+  /**
+   * Writes `value` under `key` (null deletes it), only if the stored version
+   * is `expectedVersion` — null meaning "no entry". Otherwise nothing is
+   * written and the answer is `STATE_CONFLICT`. Answers the entry as stored
+   * after, or null once deleted.
+   */
+  writeRegistryState(
+    key: RegistryStateKey,
+    value: string | null,
+    expectedVersion: number | null
+  ): Promise<Result<StoredRegistryState | null>>;
 
   // ═══════════════════════════════════════════════════════════════════════════
   //                              VERSION OPERATIONS
@@ -673,8 +863,12 @@ export interface IBackend {
   updateAccount(id: string, update: AccountUpdate): Promise<Result<Account>>;
 
   /**
-   * Erases an account and every one of its sessions. `Ok(false)` when there
-   * was none. The artefacts it owns are left as they are.
+   * Erases an account, every one of its sessions and every star it gave —
+   * each starred artefact's `stats.stars` follows, in the same write — and
+   * sets to null the reporter of every report it filed. The stars and the
+   * reporter are removed even when no account has that id any more.
+   * `Ok(false)` when there was no account. The artefacts it owns are left as
+   * they are.
    */
   deleteAccount(id: string): Promise<Result<boolean>>;
 
@@ -695,6 +889,95 @@ export interface IBackend {
 
   /** Removes every session of the account; answers how many. */
   deleteSessions(accountId: string): Promise<Result<number>>;
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              ORGANISATIONS (ADR-079)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * Creates the organisation with `principalId` as its only member — unless
+   * it exists, in which case it is answered unchanged with `claimed: false`.
+   * Decided by the store (a unique key, or the write lock): of two concurrent
+   * claims of one name, exactly one answers `claimed: true`.
+   */
+  claimOrg(name: string, principalId: string): Promise<Result<OrgClaim>>;
+
+  /** The organisation with that name, or null. */
+  readOrg(name: string): Promise<Result<Organization | null>>;
+
+  /**
+   * Replaces the members of an organisation; `NOT_FOUND` when it does not
+   * exist. The list is never empty (`VALIDATION_ERROR`).
+   */
+  setOrgMembers(
+    name: string,
+    members: readonly string[]
+  ): Promise<Result<Organization>>;
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              ABUSE REPORTS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * Stores an open report — decided by the store itself, so of concurrent
+   * filings exactly those within the bounds succeed: `DUPLICATE` when the
+   * reporter already has an open report on that artefact and version (null
+   * included); `QUOTA_EXCEEDED` when `quota.limit` reports by the reporter are
+   * filed at or after `quota.since`. Nothing is stored then. Reports keep no
+   * link to the artefact row: purging the artefact leaves them.
+   */
+  fileReport(
+    report: NewReport,
+    quota: ReportQuota
+  ): Promise<Result<ArtifactReport>>;
+
+  /** The report with that id, or null. */
+  readReport(id: string): Promise<Result<ArtifactReport | null>>;
+
+  /** One page of the reports `query` matches, newest first (ties by id). */
+  listReports(query: ReportQuery): Promise<Result<ArtifactReport[]>>;
+
+  /** How many reports match, whatever the page. */
+  countReports(
+    query: Omit<ReportQuery, 'offset' | 'limit'>
+  ): Promise<Result<number>>;
+
+  /**
+   * Closes an open report and answers it as stored after. `NOT_FOUND` when
+   * no report has that id; `VALIDATION_ERROR` when it is already resolved —
+   * decided by the store, so of two concurrent resolutions one succeeds.
+   */
+  resolveReport(
+    id: string,
+    resolution: ReportResolution
+  ): Promise<Result<ArtifactReport>>;
+
+  /**
+   * Sets to null the reporter of every report resolved before `before`;
+   * answers how many changed.
+   */
+  forgetReporters(before: Date): Promise<Result<number>>;
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //                              AUDIT TRAIL (ADR-075)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * Stores `entry`, then removes at most `sweep.limit` entries older than
+   * `sweep.before`. An `Err` means the entry is not stored: the manager then
+   * refuses the change it was about to make. Never part of a transaction: an
+   * entry records an attempt, and a rollback does not undo an attempt.
+   */
+  appendAudit(
+    entry: AuditEntry,
+    sweep: AuditRetentionSweep
+  ): Promise<Result<void>>;
+
+  /** One page of entries, newest first (ties by id), within `query`'s bounds. */
+  queryAudit(query: AuditQuery): Promise<Result<AuditEntry[]>>;
+
+  /** Removes every entry older than `before`; answers how many. */
+  purgeAudit(before: Date): Promise<Result<number>>;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -786,14 +1069,16 @@ export interface CacheStats {
 
 /**
  * The search engine `RegistryManager` keeps in step with every committed write
- * and answers `search()` from (`ElasticsearchBackend`, ADR-061).
+ * and answers `search()` from (`ElasticsearchBackend`, ADR-061;
+ * `OpenSearchBackend`, `MeilisearchBackend`, ADR-074).
  *
  * The index is a copy, never the authority: the manager re-checks every hit
  * against the backend (deleted, readable by the principal) before returning it.
  */
 export interface ISearchEngine {
   /**
-   * Index an artifact
+   * Indexes a published, live artefact; removes any other from the index, so
+   * no draft or deleted artefact is ever searched or counted (ADR-074).
    */
   index(artifact: Artifact): Promise<Result<void>>;
 
@@ -821,6 +1106,18 @@ export interface ISearchEngine {
    * Clear all indexed artifacts
    */
   clear(): Promise<Result<void>>;
+
+  /** How many artefacts `search` would match, whatever the page. */
+  count(criteria: SearchCriteria): Promise<Result<number>>;
+
+  /**
+   * Replaces the index's content with `artifacts` (only published, live ones
+   * are kept), so that no earlier document weighs on its statistics.
+   */
+  rebuild(artifacts: readonly Artifact[]): Promise<Result<number>>;
+
+  /** Marks the index out of step with the registry, until a rebuild. */
+  markStale(): Promise<Result<void>>;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -910,9 +1207,16 @@ export interface IRegistry {
   count(query: Query): Promise<Result<number>>;
 
   /**
-   * Search artifacts (full-text search)
+   * Full-text search over published, live artefacts (ADR-074): highest
+   * score first, scores in ]0, 1] relative to the best of the page.
    */
   search(criteria: SearchCriteria): Promise<Result<SearchResult[]>>;
+
+  /**
+   * How many artefacts `search` matches with the same criteria, whatever the
+   * page — the same corpus, access narrowing and refusals.
+   */
+  searchCount(criteria: SearchCriteria): Promise<Result<number>>;
 
   // ═══════════════════════════════════════════════════════════════════════════
   //                              VERSION OPERATIONS

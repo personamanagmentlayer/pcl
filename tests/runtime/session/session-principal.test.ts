@@ -16,7 +16,6 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { parse } from '../../../src/parser';
 import { createRuntime } from '../../../src/runtime';
 import { MockProvider } from '../../../src/runtime/providers/mock';
 import type {
@@ -26,10 +25,11 @@ import type {
 import { SessionConversation } from '../../../src/runtime/session/conversation';
 import { PersonaSessionBinding } from '../../../src/runtime/session/binding';
 import { DEFAULT_MEMORY_SETTINGS } from '../../../src/compose/session-settings';
+import { parseAnalysed } from '../../helpers/analysed';
 
 function build(source = 'persona A { intent: "x" memory { see: session } }') {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   const provider = new MockProvider();
   const sent: GenerationRequest[] = [];

@@ -23,6 +23,17 @@ import { ScriptedProvider } from '../../../src/eval/scripted-provider';
 import '../../../src/http/server';
 import { EXECUTOR_ENV, OPERATOR_ENV } from '../../../src/http/utils/operator';
 import { MemoryBackend } from '../../../src/registry/backends/memory';
+import { metrics } from '@opentelemetry/api';
+import { MeterProvider, MetricReader } from '@opentelemetry/sdk-metrics';
+
+class TestReader extends MetricReader {
+  protected override onShutdown(): Promise<void> {
+    return Promise.resolve();
+  }
+  protected override onForceFlush(): Promise<void> {
+    return Promise.resolve();
+  }
+}
 
 const PROGRAM = `
 persona Reviewer { intent: "Review" }
@@ -139,6 +150,10 @@ describe('pcl serve http, the execution route options', () => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      // Read back what the shared provider bulkhead reported.
+      const reader = new TestReader();
+      const meterProvider = new MeterProvider({ readers: [reader] });
+      metrics.setGlobalMeterProvider(meterProvider);
       try {
         const provider = new ScriptedProvider({
           script: { Reviewer: [{ content: 'looks good' }] },
@@ -153,6 +168,7 @@ describe('pcl serve http, the execution route options', () => {
             invocationTokenBudget: 50_000,
             audit: 'audit',
             timeout: '30s',
+            maxConcurrentProviderCalls: 1,
           },
           {
             signal: controller.signal,
@@ -216,6 +232,16 @@ describe('pcl serve http, the execution route options', () => {
         // The call was journalled where --audit said.
         expect(readdirSync(join(dir, 'audit')).length).toBeGreaterThan(0);
 
+        // Its provider call took a slot of the one bulkhead the command
+        // built (--max-concurrent-provider-calls), bridged to pcl_scheduler_*.
+        const { resourceMetrics } = await reader.collect();
+        const completed = resourceMetrics.scopeMetrics
+          .flatMap((scope) => scope.metrics)
+          .filter((m) => m.descriptor.name === 'pcl_scheduler_completed_total')
+          .flatMap((m) => m.dataPoints.map((p) => p.value as number))
+          .reduce((a, b) => a + b, 0);
+        expect(completed).toBe(1);
+
         // And recorded where the operator reads costs: the command built one
         // registry and handed it to the route's runtimes and to /costs.
         const operator = await fetch(`${base}/api/v1/auth/login`, {
@@ -251,6 +277,8 @@ describe('pcl serve http, the execution route options', () => {
         await expect(running).resolves.toBe(SERVE_EXIT.OK);
       } finally {
         controller.abort();
+        metrics.disable();
+        await meterProvider.shutdown();
         log.mockRestore();
         warn.mockRestore();
         error.mockRestore();

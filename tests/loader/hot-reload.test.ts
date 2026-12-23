@@ -17,10 +17,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHotReloader } from '../../src/loader/hot-reload';
-import { parse } from '../../src/parser';
 import { createRuntime, type PersonaSwap } from '../../src/runtime';
 import { VerifierRegistry } from '../../src/runtime/gates';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
+import { parseAnalysed } from '../helpers/analysed';
 
 const ORIGINAL = `
 persona Auditor { intent: "review a diff" depth: standard }
@@ -41,7 +41,7 @@ afterEach(() => {
 });
 
 function build(verifiers?: VerifierRegistry) {
-  const parsed = parse(ORIGINAL);
+  const parsed = parseAnalysed(ORIGINAL);
   if (!parsed.ok) throw new Error('parse');
 
   const runtime = createRuntime(verifiers ? { verifiers } : {});

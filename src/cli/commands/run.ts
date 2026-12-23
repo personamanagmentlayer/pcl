@@ -23,8 +23,12 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { z } from 'zod';
+import type * as AST from '../../ast';
 import type { WorkflowDeclaration } from '../../ast';
+import { workflowInputReader } from '../../compose/capability-desugar';
+import { inputTypeSource } from '../../compose/input-type';
 import { programAsLoaded } from '../../compose/loaded-program';
+import { admitsEveryText } from '../../compose/state-machine';
 import { loadProgramFile } from '../../loader/program-loader';
 import {
   createRuntime,
@@ -35,6 +39,8 @@ import type { AIProvider } from '../../runtime/providers';
 import { describeRuntimeEvent } from '../../runtime/events/summary';
 import { createRunOutcome, trackOutcome } from '../../runtime/run-outcome';
 import { ObservationRecorder } from '../../observability/observation-recorder';
+import { recordRuntimeMetrics } from '../../observability/runtime-metrics';
+import { traceWorkflows } from '../../observability/workflow-tracing';
 import { openObservationsFile } from './observations-file';
 import { VerifierRegistry, type Verifier } from '../../runtime/gates';
 import { AnthropicProvider } from '../../runtime/providers/anthropic';
@@ -424,6 +430,8 @@ export async function runCommand(
   const err = deps.stderr ?? ((line: string) => console.error(line));
   const env = deps.env ?? process.env;
   const cwd = deps.cwd ?? process.cwd();
+  /** Ends the metrics and trace subscriptions, releasing their gauges and open spans. */
+  const observing: (() => void)[] = [];
 
   try {
     // Compile ─────────────────────────────────────────────────────────────────
@@ -494,7 +502,7 @@ export async function runCommand(
     // unresolved here so a bad `--workflow` never fails a resume that never
     // reads it.
     let workflow = '';
-    let input = '';
+    let input: unknown = '';
     if (resumeRunId === undefined) {
       workflow = selectWorkflow(
         loaded.entry.program
@@ -503,7 +511,11 @@ export async function runCommand(
         loaded.program.statements,
         options
       );
-      input = readInput(options, cwd);
+      input = inputForWorkflow(
+        readInput(options, cwd),
+        workflow,
+        loaded.program.statements
+      );
     }
     const request = parseRequestPairs(options.request ?? []);
     let images: ReturnType<typeof readImageFiles> | undefined;
@@ -646,6 +658,10 @@ export async function runCommand(
         : {}),
     });
     runtime.setDefaultProvider(provider);
+    // Subscribed before the program loads, as `pcl serve http` does, so the
+    // personas the load activates are counted. Without `initTelemetry` the
+    // global meter and tracer are no-ops and this records nothing.
+    observing.push(recordRuntimeMetrics(runtime), traceWorkflows(runtime));
     try {
       runtime.load(loaded.program);
     } catch (error) {
@@ -806,6 +822,8 @@ export async function runCommand(
       )
     );
     return RUN_EXIT.FAILED;
+  } finally {
+    for (const stop of observing) stop();
   }
 }
 
@@ -848,6 +866,40 @@ function selectWorkflow(
   throw new UsageError(
     `The file declares several workflows: choose one with --workflow (${names.join(', ')})`
   );
+}
+
+/**
+ * The run's input, as the workflow declares it: the text as given when its
+ * `input:` admits every text (`String`, `Any`, a union with one, or no
+ * `input:`), else the JSON the text holds — `{ "rigor": "Audit" }` for
+ * `input: { rigor: Rigor }`, which a text could never satisfy. Only parsed
+ * here: what it may hold is the runtime's to check, by the check every host
+ * call goes through (ADR-043 D7).
+ */
+function inputForWorkflow(
+  text: string,
+  workflow: string,
+  statements: readonly AST.Statement[]
+): unknown {
+  const declaration = statements.find(
+    (statement): statement is WorkflowDeclaration =>
+      statement.kind === 'WorkflowDeclaration' &&
+      (statement as WorkflowDeclaration).id.name === workflow
+  );
+  const reading =
+    declaration === undefined
+      ? null
+      : workflowInputReader(statements)(declaration);
+  if (reading === null || !reading.ok || admitsEveryText(reading.type)) {
+    return text;
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new UsageError(
+      `Workflow "${workflow}" takes input ${inputTypeSource(reading.type)}: --input and --input-file are read as JSON for it, and the text given is not valid JSON`
+    );
+  }
 }
 
 function readInput(options: RunOptions, cwd: string): string {

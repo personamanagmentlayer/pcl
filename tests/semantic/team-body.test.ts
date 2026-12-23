@@ -17,16 +17,16 @@
  */
 
 import { generate } from '../../src/codegen';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { analyze } from '../../src/semantic';
 import { ErrorCode } from '../../src/types';
+import { parseAnalysed } from '../helpers/analysed';
 
 const PERSONAS = 'persona A { intent: "a" }\npersona B { intent: "b" }\n';
 
 function program(source: string) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
 }

@@ -7,17 +7,571 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Feedback loops and loops are now always bounded, expression constraints are
-either verified by the compiler or reported as unverified, and the CLI no longer
-hides diagnostics. See the
-[migration guide](docs/guides/MIGRATION-BOUNDED-FEEDBACK-LOOPS.md).
+Everything since `26.2.2`, most recent first. Many of these changes are
+breaking: each breaking entry says so in its heading — `(BREAKING)` — and
+carries its migration. The oldest entries, at the bottom of this section, are
+the bounded-iteration release (every loop and feedback loop bounded at compile
+time — see the
+[migration guide](docs/guides/MIGRATION-BOUNDED-FEEDBACK-LOOPS.md)) and the
+governed-execution release (deterministic gates and declarative failure
+policies — see the [governed execution guide](docs/guides/GOVERNED-EXECUTION.md)).
 
-Workflows can now depend on deterministic gates, and the runtime enforces the
-failure policies the language already accepted (`retry`, `timeout`,
-`fallback`, `when`) plus `on_failure`. Personas declare model tiers and prompt
-caching; an offline evaluation harness, workflow tracing and git transactions
-complete the governed execution toolchain. See the
-[governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
+### Added — a Python SDK around the one engine, and `pcl gen -t python` (ADR-073, proposed)
+
+- **`pcl gen -t python`** and **`pcl build --target python`** emit a
+  program's **types** for a Python host: no logic, no contract, no prompt.
+  This is a seventh code-generation target (ADR-022 amended). The module
+  holds:
+  - `TypedDict` records, with keys verbatim;
+  - enums as `Literal[<member names>]` plus `<Enum>Values`;
+  - one `Protocol` per capability;
+  - typed handles (`PROGRAM`, personas, workflows, teams).
+    Refusals have their own codes, `E_CODEGEN_001`–`E_CODEGEN_005`.
+- **`sdk/python/` (`pcl-sdk`, import `pcl_sdk`)** is a native Python host
+  around the same TypeScript engine, which runs as a private subprocess over
+  stdio: no port, and no Node to install from a wheel. Providers,
+  capabilities, verifiers and approvers are written in Python; every rule
+  that governs a call stays in the engine. There is a synchronous facade
+  (`pcl_sdk.sync`), a remote runtime for `pcl serve http`, and a registry
+  client.
+- **Packaging scripts:**
+  - `scripts/build-engine-sea.mjs`: the engine as a Node single executable,
+    `--permission` built in, `NODE_OPTIONS` ignored;
+  - `scripts/build-python-wheels.mjs`: platform wheels, each with its
+    CycloneDX SBOM;
+  - `scripts/check-node-lag.mjs`;
+  - `.github/workflows/python-sdk.yml`.
+- **Not released.** Nothing is on PyPI and ADR-073 is still _Proposed_. Only
+  Windows x64 has been built and run. The limits, each named in
+  [the guide](docs/guides/PYTHON-SDK.md#what-is-not-there-yet):
+  - no shared budget;
+  - no `registry.install`;
+  - on Windows, durable writes need an engine built on Node 26 or later.
+- **Engine protocol (`pcl.engine.v1`) additions:**
+  - `program/load` takes an optional `surface`, and refuses a generated module
+    whose program's types changed (`WORKFLOW_CONFIGURATION`);
+  - `program/generate` writes `python` given a `module` name;
+  - the event summaries are typed per variant.
+- **Fixed: the audit log, workflow checkpoints and the json-file registry
+  failed under Node's permission model,** which disables `fsync`. They now
+  write through with `O_SYNC` there (`src/utils/durable-write.ts`), and refuse
+  a durable write where this Node defines no `O_SYNC` (Windows before Node 26),
+  never acknowledging one that is not durable. Without the permission model,
+  nothing changes: the write is still `fsync`ed.
+
+### Fixed (security) — a signature covers the parents and skills a persona really composes, in modules too (ADR-012 A3)
+
+The signature manifest found a persona's parents and skills again by their
+bare name at the top level, and left out in silence any it did not find —
+while composition resolves each where it is written (ADR-041). A parent, or a
+skill and its `verify` contract, declared in a module ran unchecked under a
+signed persona, `risk: critical` included; with a top-level skill of the same
+name, that one was signed in its place. The manifest now digests exactly what
+the persona is built from, through the same resolution, and a skill it cannot
+resolve refuses the load. `pcl sign` builds the same manifest and now also
+signs the personas, teams and experiments declared inside a module, under
+their key (`M::Reviewer`).
+
+**Migration:** re-sign a persona that extends a parent, or composes a skill,
+declared in a module (`pcl sign <file>`). A persona whose parents and skills
+are all top-level keeps its signature.
+
+### Added — `meta { }`: who wrote a persona, under which licence, and when; `pcl stamp` (ADR-085)
+
+- **`meta { author, authorEmail, organization, license, created, modified }`**
+  in a persona body, every value a string literal. The first four are
+  published by `pcl registry create` exactly as their flat spelling is;
+  `created` and `modified` are RFC 3339 dates the author states — carried,
+  never computed, updated or compared with the clock by PCL. Never inherited,
+  never in the system prompt (the prompt is byte for byte the same with or
+  without the block). `/persona explain` and the Markdown target state each
+  key as published or carried; the TypeScript and JavaScript targets carry it
+  in the generated `PersonaConfig`; JSON and YAML write it and read it back.
+  `configure` refuses it, and a snapshot `restore` never brings one back.
+- **Refused, [E_SEMANTIC_231](docs/reference/ERROR-CODES.md#e_semantic_231-metadata-invalid)**:
+  an unknown key; execution data (`lastUsed`, `runs`, … — runs are recorded by
+  the runtime, the audit log and the registry, never in a source file);
+  signature material (`signature`, `public_key`, … — `pcl sign`'s detached
+  `.pcl.sig` covers `meta { }` too); a value that is not a string; a date off
+  RFC 3339 or the calendar; `modified` before `created`; a key twice; a key
+  written in `meta { }` and as a flat property or in `metadata: { }`; the
+  block outside a persona.
+- **`pcl stamp <file> [--persona <Name>] [--date <date>]`** writes
+  `modified` — today in UTC by default — by replacing the literal, adding the
+  entry or adding the block, and changing no other byte; it never writes
+  `created`, and refuses a stamp that would not compile. It is the only path
+  that writes into `meta { }`.
+- **Breaking for a malformed address only:** an `authorEmail` that
+  `pcl registry create` would refuse is now refused at compile time
+  (E_SEMANTIC_231), as a flat property of a persona or a workflow too.
+  **Migration:** correct the address — publishing it already failed.
+- **Fixed:** `retrieval { }` (and now `meta { }`) written in a team, a
+  workflow or a skill was reported twice — its own refusal, then a second
+  one for a placeholder property named `__error__`. It is reported once.
+
+### Changed (BREAKING) — `skills: [ … ]` lists skill references, resolved by the loader; `skills { }` describes (ADR-081)
+
+- **`skills: [python-basics, flask-framework, "stdlib/languages/go-expert"]`
+  composes each skill named.** A bare item is a skill name (lowercase letters
+  and digits joined by single hyphens, read from the source text of contiguous
+  tokens); a quoted item is a name, `"stdlib/<category>/<name>"`, a relative
+  `"./…/SKILL.md"`, or `"@org/package/name[@1.2.0]"`. The loader resolves a
+  name in the project (`.claude/skills/<name>/SKILL.md`), then the standard
+  library, then — only when `pcl.json` configures `skillSources.registry` — a
+  remote skill pinned in `pcl-lock.json`; each reference desugars into
+  `skill <provenance> from "<reference>"` + `requires(<provenance>)`, held to
+  the tool policy, the prompt bound and inheritance, and attributed to its
+  provenance in the prompt. The compiled prompt is the executed prompt.
+- **Breaking — a description in brackets is refused**
+  ([E_SEMANTIC_222](docs/reference/ERROR-CODES.md#e_semantic_222-description-in-a-skill-reference-list)):
+  `skills: ["Python expertise"]` was the brace form written inline; it is not
+  any more. **Migration:** write it `skills { "Python expertise" }` — the
+  editor offers the move as a quick fix. A path in brackets that nothing reads
+  is now an error (`E_SEMANTIC_165`), where in braces it stays a warning
+  (`E_SEMANTIC_201`, unchanged). `skills { }` is unchanged: it describes, and
+  a bare item in braces is never resolved.
+- **Breaking — composing one skill twice into one persona is refused**
+  ([E_SEMANTIC_227](docs/reference/ERROR-CODES.md#e_semantic_227-skill-composed-twice)):
+  `requires(A, A)`, a reference and a `requires` of the same SKILL.md, a
+  child recomposing what its parent composes — each was dropped in silence.
+- **Breaking — an installed skill must match its install pin**
+  ([E_SEMANTIC_225](docs/reference/ERROR-CODES.md#e_semantic_225-skill-pin-mismatch)):
+  `.pcl-install.json`'s `sha256` is now checked at every load, over the
+  canonical text (BOM removed, CRLF → LF); `pcl skill install` pins that same
+  canonical digest. Reinstall a skill whose copy you did not mean to change,
+  or delete its pin if you did.
+- **Remote skills, opt-in and pinned** (trust on first use): `pcl.json`
+  `skillSources.registry { backend, scope, orgs }` names a backend of your
+  **global** configuration (a project redefining it is refused,
+  `E_SEMANTIC_228`), one scope for bare names, and the closed list of
+  organisations an `"@org/…"` reference may name (`E_SEMANTIC_226`
+  otherwise). `skill X from "@org/…"` follows the same rule (amends ADR-053
+  D2). Only a typed command fetches (`check`, `gen`, `build`, `run`, `serve`,
+  `repl`/`cmd`, `sign`, `eval`, `install`), once, before it loads — never the
+  compiler, the LSP, hot reload or `compile()`. Each fetch is checked (exact
+  slug, claimed organisation, published, not yanked, exact version, the
+  loader's own content checks), cached as `.pcl/skills/<sha256>.md`, pinned in
+  `pcl-lock.json` (`source`, `version`, `sha256`, `signer`, and a
+  credential-free `url`), and said on stderr. New flags: `--offline`,
+  `--locked` (CI). The cache is read under the project's `.gitignore`: a
+  project that ignores `.pcl/` writes `.pcl/*` then `!.pcl/skills/` instead
+  (`E_SEMANTIC_166` says so). The residual risk of trust on first use is
+  accepted and stated in ADR-081.
+- **Per-organisation skill signatures, opt-in**
+  ([E_SEMANTIC_230](docs/reference/ERROR-CODES.md#e_semantic_230-remote-skill-signature-refused)):
+  `skillSources.registry.signers` maps an organisation to its public keys
+  (`"@acme": ["acme-release=keys/acme-release.ed25519.pub"]`). For an
+  organisation listed there, a remote skill must carry a detached signature
+  whose component is `@org/package/name@version` with the canonical SHA-256
+  of its text, verifying against that organisation's keys — an unsigned
+  version is refused. The signature is kept beside the cache
+  (`.pcl/skills/<sha256>.sig`) and verified again at **every** load; the
+  lock's `signer` is derived from that check and compared, never believed.
+  An organisation `signers` does not list keeps trust on first use, its
+  signature informational. `--trusted-signer` keys are bound to no
+  organisation and play no part in this decision. The registry freezes an
+  artefact's signature with each version it records (memory, JSON-file,
+  MongoDB; carried by export and import), so a pinned older version stays
+  verifiable after the head moves on; SQLite and PostgreSQL refuse a version
+  signature rather than drop it.
+- **`pcl skill publish --signer <label> --key-ed25519 <key> [--key-ml-dsa-65 <key>]`
+  produces the signature the policy above verifies.** It signs the exact text
+  and version sent to the registry at the moment it is sent — the same
+  canonical digest `pinnedSignatureProblem` checks at load — and refuses
+  before any registry call if the signer or key is missing or of the wrong
+  algorithm. A version added later carries its own signature; an earlier
+  unsigned version is never retrofitted.
+- **New diagnostics:** `E_SEMANTIC_222` … `E_SEMANTIC_230` (description in a
+  reference list, ambiguous name, project skill shadowing the standard library
+  — a warning, pin mismatch, remote skill refused, skill composed twice,
+  invalid `skillSources`, description naming an installed skill — a warning,
+  remote skill signature refused).
+- **Documents:** one `skills` list carries both roles — a string is a
+  description, `{ "skill": "<reference>" }` a reference — and reads back as
+  written. `/persona explain` prints, per reference, `python-basics → applied:
+composed from <file> (sha256 …)` — for a remote skill, its identity first:
+  `x → applied: composed from @acme/skills/x@1.2.0 (.pcl/skills/<sha256>.md,
+sha256 …)`; the editor's hover and the Markdown target name it the same
+  way. The registry refuses to publish a persona with a reference (it has no
+  project to resolve it from).
+- **A first trust is set apart, a timeout writes nothing:** the remote-skill
+  step prefixes a first pin with `TRUST` (and colours it), distinct from a
+  dim line for a pin fetched again and matching. A fetch that runs out of
+  time is refused and, even if its registry answers afterwards, writes no
+  cache file, no pin, no stderr line and counts no download (it used to
+  finish in the background after the refusal); a sub-second timeout is said
+  in milliseconds.
+- **Security and lock hygiene:** `pcl-lock.json` is written under an exclusive
+  `pcl-lock.json.lock` through a uniquely named temporary file (two writers
+  clobbered each other through a fixed `.tmp`); `pcl install` and `--update`
+  keep the lock's `skills` section; an unreadable lock or a malformed `skills`
+  entry is refused, never regenerated. A project's `.pcl/config.json` no
+  longer expands `${VAR}` into a backend's `host` or `uri`. "Registry
+  unreachable" is now a fixed message naming the backend — a driver's error
+  (which can carry a connection string) is no longer printed by `openRegistry`,
+  `pcl registry`'s commands and the engine; `registry init`, `export`,
+  `import` and `reindex` show it with credentials and escape sequences
+  removed. The dependency lock's entries gain a credential-free `url` (null
+  for a file-based backend).
+
+### Fixed — `Runtime.load` is atomic; a session's `own` view rebuilds its inter-session lineage (ADR-020 D4, ROADMAP P1)
+
+- **A refused `Runtime.load` installs nothing, whatever refuses it.**
+  `Runtime.atomically(body, refused?)` wraps the whole body of `load` —
+  collection, installation, the escalation rule, `bindGroupHooks`,
+  `recordLoadedContext` — behind one checkpoint. A refusal rewinds every
+  registry (by reflection, so one added later is covered automatically),
+  hook bindings and already-installed persona/team instances, and holds
+  events until the commit instead of emitting them as it goes. No more
+  "the load was partly applied, installed before the refusal: …". Two
+  sibling defects of the same cause, found by probe: a refused team hook
+  ran its check after everything else and left the whole program installed;
+  a `replacePersonas` batch refused on its second entry had already
+  overwritten the first entry's risk reason. Both now go through
+  `atomically` too.
+- **A session's `own` view reconstructs the conversation a persona holds
+  across a handover, epoch by epoch.** After A→B→A, A's view shows its own
+  first epoch as recorded, then B's as attributed, sanitised data — never
+  copied in, so erasing a persona removes its words from every view at
+  once. A persona that gave up the conversation keeps none of it; a third
+  party no handover ever reached sees nothing. `handoverId` is now pinned
+  by a test: the same id appears in the audit intent, the persona and team
+  handover events, and `getHandoverHistory()` — the audit journal was never
+  missing it, nothing just checked.
+- Known residual, named in the ADR: a reply that cites a forgotten
+  persona's lineage is not erased by `forget()` — the same class of gap as
+  under `see: session`, not widened by this change.
+
+### Changed (BREAKING) — `Runtime.load` requires a program `analyze()` accepted (ADR-080)
+
+- **`Runtime.load(program)` refuses a program `analyze()` did not accept, or
+  one changed since.** Accepted means analysed with no error (warnings
+  allowed); the acceptance is held outside the program with its SHA-256
+  digest, so a program edited after it was accepted is refused, as is one the
+  reader resumed past a syntax error. Nothing is installed on a refusal.
+  `replacePersonas`, `canReplacePersonas`, `saveWorkflow` and
+  `runWorkflow(declaration)` apply the same rule to the declarations they
+  take. The programs PCL derives from an accepted one (the loader's merged
+  closure, texts and SKILL.md read, named values folded) stay accepted.
+- **Migration — three paths:**
+  1. load with `loadProgramFile(path, text)` or `compile(source, options)`:
+     both analyse, and nothing else changes;
+  2. a host that parses itself calls `analyze(program, options)` and acts on
+     `value.errors` before `load` — `analyze()` returns `ok: true` even with
+     errors;
+  3. a host that analysed the program elsewhere passes
+     `runtime.load(program, { analysed: 'by-host' })`, optionally with the
+     program's `digest`. The load emits the new event
+     `runtime:load-unanalysed` (a warning, journalled at `standard`): alert on
+     it where it is not expected.
+- **The TypeScript target** emits the digest of the program it embeds and
+  loads it with `{ analysed: 'by-host', digest }`: a program edited in the
+  generated module is refused.
+- **`POST /execute`** clones the configured program at the route, and
+  refuses a configured program that is not accepted.
+- **Inline workflows** (`workflow A -> B [as N]`) are analysed in the
+  runtime's context before they run or are saved — the loaded programs as
+  they were accepted, with every resolution replayed, no file read. `as N`
+  and `workflow import` no longer replace a workflow a loaded program
+  declares, nor take a persona's, a team's or a router's name; an inline
+  approval names its own timeout; 64 nodes, 8 levels, 64-character names and
+  64 saved inline workflows per runtime at most. A runtime that loaded a
+  program `by-host` — an application generated by the TypeScript target —
+  accepts no inline workflow. New event `workflow:inline` (no steps in it).
+
+### Changed — the registry runs real full-text search, on published artifacts only (ADR-074)
+
+- **Search ranks by relevance on every backend; the score is never a
+  constant.** Memory and JSON-file rank with BM25 over name, description,
+  tags, skills and keywords (`src/registry/search/lexical.ts`); SQLite uses
+  FTS5 (migration `009_full_text.sql`), PostgreSQL a weighted `tsvector`
+  with the existing trigram indexes (`015_full_text.sql`, rollback
+  `016_rollback_015.sql`), MongoDB a text index (`005_text_index.json`, with
+  its `down` steps). Every word must match; query syntax (`OR`, `-`, `*`,
+  quotes, `field:`) is read as plain words. Scores are relative to the best
+  hit of the page, in ]0, 1], and `SearchResult.scoreKind` says which
+  engine produced them. A new `keywords` field is searchable
+  (`--field keywords`).
+- **Search covers published, live artifacts only — for everyone.** A draft
+  is never indexed nor counted in the statistics a score is computed from,
+  so a draft's words cannot shift public scores. **Visible change:** an
+  owner no longer finds their own drafts by search; `pcl registry list`
+  shows them. A filter asking for `published: false` or `deleted: true` in
+  a search is refused (`VALIDATION_ERROR`), and `pcl registry search` no
+  longer takes `--published`. The query is required: an empty search is
+  refused with a pointer to `pcl registry list`.
+- **Elasticsearch is wired from configuration** (`registry.search` in
+  `.pcl/config.json`: `type`, `node`, `index`). Credentials come only from
+  `PCL_REGISTRY_ES_API_KEY` or `PCL_REGISTRY_ES_USERNAME` /
+  `PCL_REGISTRY_ES_PASSWORD`; a credential in the file, a `user:pass@` URL
+  or plain `http` to a non-loopback host is refused. The configured name is
+  now an **alias** over a concrete index on mapping v3; an index of mapping
+  v2, or a concrete index under the configured name, is refused at startup
+  with the remedy.
+- **`pcl registry reindex`** rebuilds the Elasticsearch index from the
+  registry into a new index and swaps the alias in one atomic step, then
+  clears the out-of-step state by compare-and-set; a write recorded while it
+  ran leaves the state in place (`STATE_CONFLICT`) and says to run it again.
+- **A search index that cannot follow a committed write fails closed across
+  processes.** The write's artifact is first removed from the index; if that
+  also fails, the registry backend records `search_index_stale` and every
+  process sharing it refuses to search (`SEARCH_INDEX_NOT_BUILT`, a message
+  naming no artifact) until `pcl registry reindex`. Each such event leaves an
+  audit entry `search.index.desync` — a signal an administrator reads, not
+  an alert.
+- **Breaking (library API):** `IBackend` gains the mandatory `search`,
+  `searchCount`, `readRegistryState` and `writeRegistryState`;
+  `ISearchEngine` gains `count`, `rebuild` and `markStale`; `IRegistry`
+  gains `searchCount`. `ErrorCode` gains `SEARCH_INDEX_NOT_BUILT` and
+  `STATE_CONFLICT`. A host backend must implement them. PostgreSQL, MongoDB
+  and Elasticsearch are exercised against mocks and an in-memory driver
+  only: no server was reachable from the development host.
+
+### Added — the registry keeps an audit trail of every change, with bounded retention (ADR-075)
+
+- Every mutation through `RegistryManager` is recorded — create, update,
+  publish, delete, restore, purge, share, star, yank, account changes, session
+  revocation: an `authorized` entry before the effect, `completed` or `failed`
+  after it, one `denied` entry for a refused authorization. If the
+  `authorized` entry cannot be stored, the change is refused.
+- All five backends store the trail. Entries carry identifiers, versions and
+  reasons — never content, passwords or tokens; `pcl serve http` also records
+  the socket address and the user agent. Retention is `auditRetentionDays`
+  (1–3650, default 90).
+- Only administrators read or purge it, with `pcl registry audit list|purge`;
+  no HTTP route exposes it, and `pcl registry import` writes no trail.
+- **Breaking (library API):** `IBackend` gains `appendAudit`, `queryAudit` and
+  `purgeAudit`. Migrations: PostgreSQL `011_audit_trail.sql` (rolled back by
+  `012`, which refuses to run while the trail holds entries), SQLite `006`
+  (applied at connect), MongoDB `003_audit_trail.json`.
+
+### Added — a published version carries its dependency manifest; `pcl install` resolves the whole tree (ADR-077)
+
+- `pcl registry create` records the project's `dependencies` and
+  `peerDependencies`, never `devDependencies`. Publishing freezes the manifest
+  in the version and refuses a range no published, non-yanked version
+  satisfies, so a published version never depends on a draft.
+- `pcl install` resolves transitive dependencies before writing anything and
+  refuses, without writing, a cycle, a version conflict (the flat
+  `pcl_modules/` cannot hold two versions), an unsatisfied range or an
+  unsatisfied peer. The lock records each entry's resolved dependencies.
+- A version published before this change has no manifest: it is installed
+  without its own dependencies, with a warning to republish it. Migrations:
+  PostgreSQL `017_package_manifest.sql` (rolled back by `018`), SQLite `008`
+  (applied at connect).
+
+### Changed (BREAKING) — `pcl.json` entry points mean something; `scripts` is refused (ADR-078)
+
+- `personas`, `teams`, `workflows` and `skills` in `pcl.json` list the names
+  of exported declarations the package exposes, not file globs; `pcl build`
+  refuses a listed name that is absent, of another kind, or not exported.
+- `main` is a project-relative `.pcl` file that must be built; `pcl init` now
+  writes `src/index.pcl`, the file it creates. When the project lists entry
+  points, `pcl registry create` refuses to publish a file whose main
+  declaration is not one of them; `pcl install` writes `main` and the entry
+  list into each installed `pcl.json`.
+- A `pcl.json` that declares `scripts` is refused by `build`, `install` and
+  `registry create`: PCL never runs them.
+- **Migration:** move `scripts` to `package.json`; replace globs in
+  `personas`, `teams`, `workflows` and `skills` with declaration names, and
+  `export` each one.
+
+### Security — a declaration read past a parse error is never loaded (ADR-076)
+
+- **A router rule that failed to parse no longer receives every request.**
+  The parser's recovery dropped a rule's predicate and kept its `route:`; a
+  rule with no predicate matches every request, and `Runtime.load` checked
+  only the fallback — so a host that loaded what `parse()` returned without
+  reading its errors routed everything to the broken rule. The parser (and
+  the JSON/YAML/Markdown reader) now marks a declaration read past an error,
+  and `Runtime.load`, every swap and save entry, every target and the
+  document writers refuse it. `Runtime.load` also re-checks every router
+  rule by the analyzer's own reading (`src/compose/router-rules.ts`) — no
+  predicate, no target, an unknown field, a value that is not a word or a
+  string, an empty list, a priority outside the vocabulary — and refuses a
+  team carrying a property (`config { }`), before anything is installed.
+  Tests: `tests/runtime/router-load-refusals.test.ts`.
+- **No parse error is loaded past, even one that took its declaration with
+  it.** `persona D extends A with B`, `context X { }`, stray tokens at the
+  head of a file, a document constant or router with a refused name left no
+  declaration to mark, and `Runtime.load` succeeded. `parse()` and the
+  document reader now mark the program whenever they report an error (a
+  warning marks nothing), the import merge carries the mark, and the same
+  consumers refuse it, naming only `Program` and its place.
+  Tests: `tests/runtime/program-recovered.test.ts`.
+- **Diagnostics no longer copy values.** `E_PARSE_004` spans the escape and
+  names no character of the string; a router priority, a request priority
+  and a request key handed to the runtime are no longer quoted back.
+
+### Changed — documented forms that do not exist name the form that does (ADR-076)
+
+- `steps: [ … ]`, a bare `A -> B` in a workflow body, `fallback_chain:` in a
+  router, `quorum 2` / `quorum: 2`, `context X { }` and `persona D with B`
+  are `E_PARSE_001` with the form that works; `r"…"` is `E_PARSE_004`
+  ("PCL has no raw strings"). A router rule reads any key and any value, so
+  `condition:`, `confidence_threshold:`, `topic: 0.8` and `priority: 3` are
+  `E_SEMANTIC_051` with a dedicated suggestion; a value is kept by its
+  nature, never converted to text, and no target exports it. A team's
+  `config { }` is read over and refused as `E_SEMANTIC_139`; `merge:
+Consensus` names `merge: consensus`. No new code, no new spelling.
+  Tests: `tests/parser/documented-forms.test.ts`.
+
+### Added — on-demand skills: three-tier progressive disclosure (ADR-053 A3)
+
+- `skill Pdf from "pdf-processing" on_demand` (or `skill X on_demand { … }`):
+  the system prompt holds the skill's name, description and file list
+  (tier 1); its text is served when the model calls `load_skill` (tier 2), a
+  listed file when it calls `load_skill_file` (tier 3). The documentation had
+  claimed PCL "fully supports" this while every skill was composed whole.
+  Tier 3 is read and confined at load (`src/loader/skill-bundle.ts`): a closed
+  list, hidden/ignored/binary/empty files and links left out and counted
+  (E_SEMANTIC_168), over-bound files, secrets and invisible characters
+  refusing the skill (E_SEMANTIC_167). New codes `E_SEMANTIC_219`–`221`.
+  Reviewed by a security analyst before implementation (ADR-053 A3-R1).
+- `pcl skill report <name> --reason` names the artefact and the HTTP route
+  an abuse report is filed through (`POST /api/v1/artifacts/:id/reports`),
+  and files nothing: on a backend the command line opens directly it is the
+  registry's administrator (decision of 2026-12-19). It checks the reason
+  with the route's own rule (`reportReasonProblem`), which refuses line
+  breaks the command used to accept.
+
+### Added — abuse reports on artifacts
+
+- `POST /api/v1/artifacts/:id/reports` files a report on an artifact the
+  caller may read and holds no write grant on (404 for what it may not read,
+  403 for the owner and editors, never anonymous); `GET /api/v1/reports`
+  lists the caller's own reports and, with `?artifactId=`, an owner's or
+  editor's reports on that artifact without the reporter. The administrator
+  who resolved a report is never named over HTTP. A report changes nothing
+  about the artifact.
+- Stored by all five backends (`fileReport`, `readReport`, `listReports`,
+  `countReports`, `resolveReport`, `forgetReporters` on `IBackend`;
+  `RegistryManager.report`, `listReports`, `resolveReport`,
+  `countOpenReports`, `forgetReporters`). The store decides one open report
+  per reporter, artifact and version and at most 20 reports per reporter in
+  24 hours (new code `QUOTA_EXCEEDED`). Migrations: SQLite
+  `010_artifact_reports.sql` (applied by `connect()`), PostgreSQL
+  `019_artifact_reports.sql` / `020_rollback_019.sql` (schema 19), MongoDB
+  schema 6 (`006_artifact_reports.json`, upgraded by `connect()`).
+- Personal data: the reporter is set to null — never hashed — 180 days after
+  resolution (applied before every report operation, and by `pcl registry
+report forget`) and when its account is deleted; reports have no link to the
+  artifact row, so a purge leaves them; the audit trail records `report.file`,
+  `report.resolve` and `report.forget` by ids, never the reason or the note.
+- `pcl registry report list|resolve|forget`: the administrator's side, at the
+  CLI only. No HTTP route resolves a report.
+- Metrics: `pcl_registry_reports_total{outcome}` and the gauge
+  `pcl_registry_reports_open` — a signal for an operator, no alert is
+  configured.
+
+### Security — `pcl skill install @org/package/skill` resolves exactly (dependency confusion)
+
+- A registry reference was resolved by a ranked text search over name,
+  description, tags and source, taking the first hit (`limit: 1`), in every
+  backend (the search is the registry manager's, above the five backends):
+  an artefact whose description mentioned `acme/tools/code-review` could be
+  installed as `@acme/tools/code-review`, and the `@version` suffix was
+  search text, never compared (CWE-427/829). It is now an exact lookup of
+  the scoped name (ADR-079), then of the exact version; no match, a range, a
+  yanked or unpublished version, or a document naming another skill is
+  refused. Proven with a decoy the ranked search puts first
+  (`tests/skills/skill-resolver.test.ts`).
+- An install writes the document byte for byte and pins it in
+  `.pcl-install.json` (source and SHA-256); installing a name from another
+  source than the one installed is refused unless `--force`, which names both
+  (`tests/cli/commands/skills/install-sources.test.ts`). A bare name never
+  resolves from a registry.
+
+### Added — skill conversion without loss, `skill convert`, `sync`, `stats`
+
+- **Every skill format reads back the skill it was written from.**
+  `pcl skill export --format agentskills` dropped Claude Code's `model`,
+  `context`, `agent`, `hooks` and `user-invocable`; `--format pcl` dropped the
+  version, author, license, compatibility, complexity, conflicts, Claude
+  Code's settings and free-form metadata, and a SKILL.md exported from a
+  `.pcl` lost its `items`, `constraints { }` and `verify { }` and the
+  whitespace of its text. Now: Agent Skills carries Claude Code's settings in
+  its `metadata` extension map (`claude-code.*` keys); a `.pcl` skill carries
+  every SKILL.md field in a new `frontmatter: { … }` property; and what a
+  SKILL.md's own spelling would read back differently is recorded under
+  `pcl.exact` and restored — unless the field was edited since, in which case
+  the edit wins. A name the PCL identifier cannot say (an underscore, a
+  keyword, a space) is kept in `frontmatter: { name: … }` instead of being
+  refused, and an example whose code holds a fence gets a longer fence.
+  Proven by deep equality through every format and chain of formats, and over
+  every SKILL.md of `stdlib/` (`tests/skills/skill-formats.test.ts`).
+- **`frontmatter: { … }` on a skill** (LANGUAGE.md, "Skill frontmatter"):
+  plain data over a closed vocabulary, carried and never applied. An unknown
+  key is `E_SEMANTIC_140`, a value of the wrong shape or a non-literal
+  `E_SEMANTIC_007`, both at the key; the JSON and YAML targets write it and
+  read it back under the same rules.
+- **`pcl skill convert <source> [-o <path>] [--format]`** converts between a
+  SKILL.md and a `.pcl`, then reads the written file back from disk and fails
+  if it is not the source skill.
+- **`pcl skill sync <file> <file> [--check]`**: the file edited last rewrites
+  the other in its own format; `--check` exits 1 naming the fields that
+  differ.
+- **`pcl skill stats <name>`** prints the registry's figures for a published
+  skill — versions with their yanked mark, downloads, views, stars — and no
+  rating, which the registry does not keep. `pcl skill install
+@org/package/skill` now counts a download (only the HTTP route did).
+- **`skill import|validate --recursive`** searches every depth (without
+  following a symbolic link to a directory, at most 64 levels). It had been
+  refused as "retired" on the claim that a directory was already searched at
+  every depth; it was searched two levels deep, the skill layouts, which
+  remains the default. **`skill import --dry-run`** writes nothing and says
+  what it would; **`skill import -o <file>.pcl`** imports into a declaration;
+  **`skill export --validate`** holds the document to its format's rules and
+  reads it back before writing; **`skill validate --strict`** fails on
+  warnings and **`skill validate`** reads a `.pcl` skill too.
+- **A SKILL.md keeps the top-level keys PCL has no name for** — Claude Code's
+  `argument-hint` and `disable-model-invocation`, a vendor's own key: they
+  were dropped in silence by every import and export. Carried as
+  `extraFrontmatter`, in `frontmatter: { extra: { … } }` in a `.pcl`.
+- **Agent Skills conformance, rule by rule** (`tests/skills/agentskills-conformance.test.ts`):
+  the name must equal the directory holding the `SKILL.md` (checked by
+  `validate`, `export --validate` and `convert`), an empty `compatibility` is
+  refused, and no export writes a top-level key outside the specification's six.
+  A `.pcl` skill's `frontmatter` warns (E_SEMANTIC_168) for `model`,
+  `context`, `agent`, `conflicts` and `extra`, and composing one whose
+  frontmatter declares `hooks` is refused (E_SEMANTIC_167, and at load).
+- `skill X from "…"` reports as not applied the `model`, `context` and
+  `agent` an Agent Skills SKILL.md carries in `metadata`, and the PCL members
+  a SKILL.md exported from a `.pcl` carries; hooks carried as
+  `claude-code.hooks` are refused like a `hooks:` key (E_SEMANTIC_167).
+
+### Added — a skill path in `skills { }` composes the skill (ADR-053 A2)
+
+- A `skills { }` (or `skills: [...]`) item spelled like a path —
+  `"stdlib/languages/python-expert"`, `"./skills/review/SKILL.md"` — now
+  composes the SKILL.md it names, exactly as `skill … from` plus
+  `requires(...)`: its text in the system prompt, attributed by path, its
+  `allowed-tools` held to the persona's tool policy, inherited by a child.
+  It used to compile clean and put the path itself in the prompt ("Your
+  expertise includes: stdlib/languages/typescript-expert") while no line of
+  the skill was read. Labels — `"code review"`, `"CI/CD"` — and unquoted
+  items are unchanged.
+- A path nothing can read compiles, stays a label, and is reported:
+  `E_SEMANTIC_201`, a **warning**. This is the one unresolved skill
+  reference that does not stop the build; `skill X from "…"` that cannot be
+  read is still `E_SEMANTIC_165`, an error.
+- `skill X from "stdlib/<category>/<name>"`: the standard library of the PCL
+  installation is a third reference form, read with the same confinement,
+  bound and checks as a project SKILL.md. The text follows the PCL version
+  that runs the program.
+- `compile(source, { skillSources })` returns the program a runtime loads:
+  every `skill X from` composed. It returned the reference unread, and
+  `Runtime.load` refused the program the runtime's own error message told
+  hosts to build that way.
+
+### Fixed — a SKILL.md example whose fence follows its heading is extracted
+
+- A SKILL.md example written as a `### heading` with its code fence on the
+  next line — the shipped `docs/examples/skills/python-expert/SKILL.md` — is
+  extracted. The examples are now read by a CommonMark parser
+  (`markdown-it`); the pattern it replaces required exactly one blank line
+  and dropped every other example in silence (8 examples across the shipped
+  skills, none lost).
 
 ### Added — prompts in project files, cited links, and grounded answers (ADR-066)
 
@@ -38,7 +592,7 @@ complete the governed execution toolchain. See the
   Capability handlers receive `agent` and the HTTP `caller`. See the
   [guide](docs/guides/PROJECT-TEXT-AND-RETRIEVAL.md).
 
-### Changed — breaking (ADR-066)
+### Changed (BREAKING) — bounded reads, secrets refused at compile time, untrusted text neutralized (ADR-066)
 
 - A persona's prompt holds at most 524 288 characters of text per variant, and
   a program folds at most 4 194 304 (`E_SEMANTIC_144`): a constant is counted
@@ -60,6 +614,75 @@ complete the governed execution toolchain. See the
   provides `fn` implementations: `capabilities/` is code PCL runs, and a stray
   `.pcl/` in a parent folder made the whole parent a project. Add a `pcl.json`
   (`pcl init` writes one); `E_SEMANTIC_061` now says so.
+
+### Added — routes, weights and calibration learned offline, experiments, declared-equivalence cache, escalation on measured confidence (ADR-067)
+
+- **Observations.** `pcl run --observations <file>`, `pcl eval --observations <file>`
+  and `createRuntime({ observations })` append one `pcl.observation.v1` line
+  per verified outcome; a line carries no caller and no prompt.
+- **Pinned tables.** `pcl fit --kind route|weights|calibration` turns
+  observations into a canonical `pcl.table.v1` file, deterministically;
+  `pcl table diff <a> <b>` shows what a new table decides differently. A file
+  pins a table by path and digest — `route: table("…", sha256: "…")` in a
+  `providers { }` block, `weights: table(…)` on a `merge: weighted` team,
+  `calibration: table(…)` on a persona — checked by `pcl check` and again at
+  load. A published persona carries its tables in the registry version.
+- **Experiments.** `experiment Name { assign_by: caller  seed: "…"  arms { … } }`
+  sends each caller to one arm by hash, never by a random draw; shares are
+  exact and must sum to 100 %. `pcl experiment report` compares arms offline
+  with Wilson intervals and reports "difference established" only when the
+  intervals do not overlap. Over HTTP the caller is the single executor
+  account, so every request lands in the same arm.
+- **`cache: equivalent(…)`** reuses an answer only under the rules you declare
+  (`case`, `space`, `politeness`, `terminal`, `width`, `ignore`, `synonyms`).
+  A rule that erases or merges a negation is refused, and so is the cache
+  under `risk: high | critical`.
+- **`on_low_confidence: escalate(P, below: x)`** sends a draft to `P` when its
+  confidence is `measured` or `calibrated` and below `x`; an estimated or
+  absent confidence never triggers it, and the runtime says so. The target may
+  never hold more rights than the origin.
+- **(BREAKING) One caller per runtime.** The first authenticated caller to
+  touch a `Runtime`'s state holds it; another caller is refused with
+  `WorkflowConfigurationError` ("This runtime is the session of another
+  caller"). `reset()` releases it. HTTP is unchanged (one runtime per
+  request). **Migration:** a host that shared a runtime between users creates
+  one per caller.
+- New diagnostics `E_SEMANTIC_191` … `E_SEMANTIC_199`.
+
+```pcl
+persona WelcomeV1 { intent: "Welcome a new user, briefly" }
+persona WelcomeV2 { intent: "Welcome a new user, warmly" }
+
+experiment Onboarding {
+  assign_by: caller
+  seed: "2026-12"
+  arms {
+    control:   WelcomeV1 90%
+    treatment: WelcomeV2 10%
+  }
+}
+
+persona Senior { intent: "Answer hard questions carefully" }
+
+persona Drafter {
+  intent: "Draft a first answer"
+  on_low_confidence: escalate(Senior, below: 0.60)
+}
+```
+
+### Security — `pcl sign` and `pcl verify` cover the skills a persona composes (ADR-012 A2)
+
+- `pcl sign`, `pcl verify` and `pcl sign --migrate` built their manifest
+  without the fragments a persona composes (`requires(…)`), while the runtime
+  digests every one: **`pcl verify` passed a persona whose skill was rewritten
+  after signing**, and the runtime refused every such signed persona. They now
+  build it over the program `pcl run` loads, through the runtime's own reading
+  of the fragments: each composed skill (a SKILL.md's text included) and
+  ancestors from imported files are signed and verified. The runtime's own
+  verification was never bypassable (it counts components).
+- **Action:** re-sign every file whose personas compose a skill; their old
+  signatures now fail `pcl verify` (see the
+  [signature migration guide](docs/guides/SIGNATURE-MIGRATION.md)).
 
 ### Added — a `risk: critical` persona runs from every host, with the proofs its level requires (ADR-012 A1, ADR-030, ADR-031)
 
@@ -131,10 +754,60 @@ http --program`: `--signatures <file.sig>` and `--trusted-signer
 - `EXECUTE_BODY_TOO_LARGE`'s sentence no longer names 64 KiB: the limit grows
   when images are opened, and a route with images states its own.
 
+### Security — scoped skill names owned by their organisation (ADR-079)
+
+`pcl skill publish` wrote a flat, unscoped name with no ownership check, so
+anyone could publish the name a trusted skill is known by (dependency
+confusion).
+
+- `pcl skill publish <file> --package @org/package` stores the skill as
+  `@org/package/<name>` — `<name>` is the SKILL.md `name` — the reference
+  `pcl skill install` takes. Without `--package` the publish is refused
+  ("no scope") before the file is read; a malformed scope is refused ("is not
+  a scope"). Publishing the same name again adds a version to it. A public
+  publish prints `pcl skill install @org/package/<name>@<version>`.
+- Every artifact name starting with `@` must be `@org/package/name`, each part
+  lowercase letters, digits and hyphens (at most 64 characters, not starting
+  with a hyphen), checked by `RegistryManager` whatever `validateArtifacts`
+  says. A scoped artifact's slug is its name, so a scoped name is unique among
+  live artifacts; a scoped name never changes, and a slug starting with `@` is
+  kept for scoped names.
+- An organisation owns its scope. The first artifact created under `@org/`
+  claims it for the acting principal (atomic in every backend: of two
+  concurrent claims, one wins); after that, only its members create names
+  under it, and only its members publish a new version, change the source or
+  publish an artifact under it — artifact editors and administrators included.
+  A refusal names the check ("is not a member of organisation @org") and is
+  recorded in the audit trail.
+- An unclaimed organisation under which artifacts owned by others already
+  exist cannot be claimed by publishing.
+- `pcl registry org show <org>` prints the members; `pcl registry org set
+<org> <member>...` replaces them (a member, or an administrator, who may
+  also give members to an unclaimed organisation).
+
+**Breaking:**
+
+- `pcl skill publish` requires `--package @org/package`; there is no flat-name
+  publish any more.
+- `IBackend` gains `claimOrg`, `readOrg` and `setOrgMembers`; a backend a host
+  writes must implement them. `AuditAction` gains `org.claim` and
+  `org.members`.
+- Migrations: SQLite `007_organizations.sql` and MongoDB
+  `004_organizations.json` are applied by `connect()`; PostgreSQL
+  `013_organizations.sql` (rolled back by `014_rollback_013.sql`) is applied by
+  hand, and a database at schema 11 is refused, naming 013.
+- A scoped artifact written before this change receives no new version until
+  its organisation has members: `pcl registry org set <org> <member>...`.
+
 ### Changed — HTTP accounts live in the registry; versions can be yanked (ADR-065)
 
 Accounts:
 
+- Deleting an account — `DELETE /api/v1/auth/me`, `pcl registry account
+delete` — now removes the stars it gave, and each starred artifact's
+  `stats.stars` follows, on all five backends. They used to stay as orphaned
+  references. `pcl registry account delete` on an id whose account is already
+  gone removes the stars an earlier erasure left.
 - `pcl registry account list` lists the HTTP server's accounts (no password
   hash); `pcl registry account delete <id> [--reassign-to <id>] [--force]`
   erases one for an administrator, moving the artifacts it owns to the
@@ -205,6 +878,101 @@ Yank:
 - A PostgreSQL database at schema version 5 is refused until
   `007_accounts_and_yank.sql` is applied.
 
+### Fixed — two processes writing one JSON registry no longer lose each other's writes (ADR-057)
+
+- `JSONFileBackend` takes an exclusive `<file>.lock`, re-reads the file under
+  the lock and replaces it atomically (temporary file, `fsync`, rename): a
+  reader sees the old file or the new one, never half of one. Before the fix,
+  two instances writing 20 artifacts kept 10.
+- A lock held longer than `lockTimeoutMs` (default 10 s) gives the new
+  `LOCK_TIMEOUT` error and writes nothing; a lock whose holder died, or not
+  refreshed for `lockStaleMs` (30 s), is broken. `autoSave: false` and an open
+  transaction hold the lock until `disconnect()`, commit or rollback.
+- `pcl serve http` can share a JSON registry with the CLI. Exclusion is not
+  guaranteed on network file systems without reliable `O_EXCL`.
+
+### Security — the encrypted JSON registry has a random salt and IV, and an authenticated header (ADR-058)
+
+- With `encrypt: true`, the file is written in format 2: scrypt
+  (N = 2^17, r = 8, p = 1) on a random salt per file, a fresh HKDF-derived
+  AES-256-GCM key and a fresh 96-bit IV on every write, and the whole header
+  authenticated. Format 1 used the constant salt `'salt'` for every file.
+- A format 1 file is read once and rewritten in format 2 at the first
+  `connect()`; earlier PCL versions cannot read format 2. A wrong key gives
+  "wrong encryption key, or the file was modified" and leaves the file intact.
+
+### Changed (BREAKING) — the registry authorizes each object itself (ADR-059)
+
+- Library API: `RegistryManagerConfig.principal` (`{ id, admin? }`) is
+  required; `withPrincipal()` returns a per-request view.
+- Each artifact carries `access = { owner, editors, viewers }`, stored by
+  every backend: the owner may update, publish, delete, restore, purge and
+  share; an editor may update and publish; a viewer may read; everyone reads
+  what is published and not deleted.
+- An artifact the principal may not read is treated as absent (`null`,
+  `NOT_FOUND`, `Ok(false)`); one it may read but not write gives `FORBIDDEN`.
+  Queries are narrowed to what the principal may read before pagination.
+  `update()` refuses `access` (use `setAccess`) and `deleted` (use `delete` or
+  `restore`).
+- The CLI acts as the local administrator `local:<OS user>`, and what it
+  creates belongs to that principal. Only an administrator can modify an
+  artifact created before this change.
+- **Migration:** a host constructing `RegistryManager` passes the principal it
+  authenticated; a custom `IRegistry` implements `restore` and `setAccess`;
+  SQL backends apply SQLite migration 002 or PostgreSQL migration 003.
+
+### Added — a MongoDB registry backend (ADR-060)
+
+- `pcl registry init --backend mongodb --uri <uri> --database <name> [--user <user>] [--collection-prefix <prefix>]`.
+  The password comes from `PCL_REGISTRY_PASSWORD`, never from the file; a
+  `user:pass@` URI is refused.
+- `mongodb` (>= 6) is an optional peer dependency; without it, connecting gives
+  `OPTIONAL_DEPENDENCY_MISSING`. Indexes are created on connect, a database at
+  another schema version is refused, and transactions need a replica set or a
+  sharded cluster (`TRANSACTION_ERROR` on a standalone server). Driver errors
+  that echo credentials are redacted.
+- Tested against an in-memory driver only: no MongoDB server was reachable
+  from the development host.
+
+### Removed (BREAKING) — `ElasticsearchBackend.suggest`, `getAnalytics`, `resetAnalytics` (ADR-061)
+
+- Library API: `ElasticsearchBackend` is the registry's `ISearchEngine`.
+  Removed from `@pcl/sdk/registry` because nothing used them: `suggest()`,
+  the per-process `getAnalytics()` and `resetAnalytics()`, the
+  `SearchAnalytics` type and the `analytics` option. `close()` stays and
+  answers a `Result`. The index mapping is described under ADR-074.
+
+### Changed (BREAKING) — `pcl install` installs published versions only, by default (ADR-062)
+
+- An installable version is a published, immutable snapshot, installed with
+  its own source rather than the artifact's current head; a deleted artifact is
+  never installable.
+- A draft is refused in `prod` and `staging` (naming it, and saying how to
+  publish it) and installed with a warning in `dev`. The environment is
+  `--env dev|staging|prod`, else `PCL_ENV`, else `prod`; an unknown value is
+  refused before anything is read. `--allow-unpublished` installs a draft in
+  any environment, with the same warning. A lock entry that points at a draft
+  follows the same rule.
+- **Migration:** publish the version; otherwise set `PCL_ENV=dev` or pass
+  `--allow-unpublished`.
+
+### Changed (BREAKING) — `GET /api/v1/search` is the registry's full-text search (ADR-056, ADR-074)
+
+- The HTTP search no longer ranks on its own: it calls the registry's search
+  and count, the ones `pcl registry search` uses (BM25, FTS5, `tsvector`,
+  `$text` or Elasticsearch). `total` is the registry's count of every match.
+- Results carry `scoreKind` (the engine that ranked them); `score` stays in
+  ]0, 1], relative to the best result of the page.
+- Highlights mark matched words with `<mark>` instead of `<em>`, on
+  HTML-escaped text.
+- Parameters are strict: an undefined one (`published`, `readableBy`, …) is
+  `400`; `fuzzy`, `highlight` and `includeYanked` accept only `true` or
+  `false`; `limit` and `offset` only whole numbers. A query is at most 256
+  characters and 16 words, and needs at least one word.
+- Drafts are never results, for anyone, their owner included.
+- `503 SEARCH_INDEX_NOT_BUILT` when the configured search engine has no
+  usable index.
+
 ### Changed (BREAKING) — the HTTP API serves the CLI's registry, object by object (ADR-056)
 
 - `/api/v1/artifacts` and `/api/v1/search` read and write the registry the CLI
@@ -228,6 +996,70 @@ Yank:
 - Registry: `recordAccess` (views, downloads) and `star`/`unstar` require only
   the `read` grant and leave `updatedAt` alone. PostgreSQL schema version 5
   (`005_artifact_stars.sql`), SQLite schema version 3, applied on connect.
+
+### Changed (BREAKING) — an enum on the wire is its member's name (ADR-043 D7)
+
+- A workflow's `input` and `output`, a capability's arguments and result (the
+  tool schema offers the model the names), a `Map` key and a `Set` item typed
+  by an enum carry the member's **name**: `{ "channel": "Sms" }` for
+  `enum Channel { Email, Sms = "text" }`. The member's value, accepted until
+  now, is refused — `"input.channel" is not a member of Channel`, naming
+  neither the value nor the members — at every entry: `runWorkflow`,
+  `pcl run`, `pcl eval`, `POST /execute`, the MCP `workflow_run` tool. ADR-043
+  D7 promised this since 2026-12-08 and cited tests and functions that did not
+  exist; the engine checked the value. **Migration**: send the member names,
+  or declare the literal union of the values (`type Wire = "text" | "Email"`)
+  where values are what travels.
+- A capability argument bound to a persona parameter (`fn f(x: Region =
+region)`) is given the member's name. A handler that read the value reads
+  the name, or looks it up.
+- In a workflow condition a member compares with the name the run carries;
+  a string compared with an enum-typed value is refused — the member is the
+  one spelling: `input.channel == "Sms"` is `E_TYPE_001` (write
+  `Channel.Sms`), `input.channel == "text"` is `E_TYPE_003`. JSON and YAML
+  documents write such a condition with the member, and read it back.
+- A `String`-typed value compared with a member is refused (`E_TYPE_001`, on
+  the comparison, the member on either side): `when: input.c ==
+Review::Channel.Sms` with `input: { c: String }` compiled, and a caller
+  sending the member's value never took the branch. **Migration**: type the
+  field by the enum — `input: { c: Review::Channel }` (`Channel` for a local
+  one) — and send member names.
+- A member's value is text only: `${Channel.Sms}` in a prompt, a setting a
+  property names. The TypeScript and JavaScript targets emit
+  `type Channel = "Email" | "Sms"` and `ChannelValues` (name → value) instead
+  of the `as const` object whose type was the values.
+- `pcl run --input` / `--input-file` reads JSON for a workflow whose input is
+  not text: a workflow taking an object could not be run from the command
+  line — its input was always handed over as a string.
+
+### Added — `Map`, `Set`, `Tuple`, `Option`, `Result` are types (ADR-072)
+
+- The five names, refused as `E_TYPE_002 Unknown type` while the
+  documentation announced them, are types: `Map<K, V>` (string, literal or
+  enum keys), `Set<T>` (distinct items, compared as JSON — a repeat is
+  refused, never dropped), `Tuple<A, B, …>` (2 to 16, the bound `[A, B, …]`
+  now has too), `Option<T>` (the only spelling of `null`) and `Result<T, E>`
+  (`{ ok, value }` / `{ ok, error }`, data — never a failure). New refusals
+  `E_SEMANTIC_210`…`214`. Workflow inputs and typed constants are checked
+  against them; TypeScript and JavaScript emit their expansions, never the
+  global `Map` or `Set`; JSON, YAML and Markdown keep the spelling written.
+- A capability field now carries the five names too (each has a unique JSON
+  Schema expansion, so the tool-schema conversion `E_SEMANTIC_043` was
+  guarding against doesn't apply): the runtime emits and validates the tool
+  schema both ways (a duplicate `Set` item, a key outside a `Map`'s enum, a
+  bare `null` outside `Option`, or more than one branch of a `Result` all
+  refuse). A malformed shape (`Map<Int, …>`, `Set<Float>`,
+  `Option<Option<…>>`, `Tuple<A>`) gets its own code (`E_SEMANTIC_210`…`213`,
+  or `103` for arity) at the exact span, instead of the generic `043`. Not
+  covered: a per-provider table of which keyword each tool-schema dialect
+  accepts (needs measuring six real provider APIs, no network route from
+  this host) — a schema is sent as written, never silently degraded, and a
+  provider that refuses a keyword returns an error at the call.
+- (BREAKING) `null` is typed: a typed constant holding `null` outside
+  `Option<T>`, or a field its type does not declare, is refused (`E_TYPE_001`)
+  — the constant is checked by the verifier a workflow input is. A `type`,
+  `enum` or `interface` named `Array`, `Map`, `Set`, `Tuple`, `Option` or
+  `Result` is refused (`E_SEMANTIC_104`): it was unreachable.
 
 ### Removed (BREAKING) — `RuntimeConfig.skills`; `pcl check` refuses what loading refuses
 
@@ -286,6 +1118,11 @@ formal }` in a persona body was a generic `E_PARSE_001` on `tone`. An
 - Metrics off still POSTed `/v1/metrics` (and logs `/v1/logs`) to the OTLP
   default: every signal is configured explicitly, and one that is off sends
   nothing.
+- `pcl run` (and every CLI command) traces when `TRACING_ENABLED=true` and
+  pushes its `pcl_*` metrics over OTLP when `METRICS_ENABLED=true`
+  (`METRICS_ENDPOINT`), both flushed before exit; it never opens a metrics
+  listener. `metrics.exporter: 'otlp'` (`endpoint`, `exportIntervalMs`) is
+  the same push for a host; `metricsExporterStatus()` reports `pushing`.
 - `samplingRatio` (`TRACING_SAMPLING_RATIO`), `metrics.port` and `logging`
   are read. A configuration that cannot be honoured — ratio outside `[0, 1]`,
   non-http(s) or credential-carrying endpoint, unknown log level, port `0`
@@ -351,6 +1188,29 @@ weighted` picked the heaviest member, and `merge: compare` printed the
 - `MockProvider` takes `confidenceEstimate` (default 0.5, `null` for none);
   `ScriptedProvider` takes `confidenceEstimate` (default none).
 
+### Added — `pcl run --provider` constructs all ten provider types (ADR-051)
+
+- `--provider`, `--provider-name <name>=<type>` and the REPL's `.provider <name> <type>`
+  take `anthropic`, `openai`, `gemini`, `mistral`, `deepseek`, `groq`,
+  `cohere`, `azure`, `bedrock` and `ollama`. The command line used to build two.
+- Each type reads its configuration from the environment only:
+  `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `MISTRAL_API_KEY`,
+  `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `COHERE_API_KEY`;
+  `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_RESOURCE`, `AZURE_OPENAI_DEPLOYMENT`
+  and optionally `AZURE_OPENAI_API_VERSION`; `AWS_REGION` for bedrock;
+  optionally `OLLAMA_BASE_URL`. A missing variable is refused by name, never by
+  value; a value a provider refuses is a usage error (exit 2). Auto-detection
+  is unchanged: `anthropic`, then `openai`.
+- `MistralProvider`, `GroqProvider` and `CohereProvider` are runtime providers;
+  the package root exports all ten provider classes and their configuration
+  types. Bedrock uses the Converse API, Cohere the Chat v2 API.
+- Provider clients no longer read `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
+  `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_CUSTOM_HEADERS` and similar variables
+  from the shell. Base URLs are explicit and validated: https, with http only
+  on loopback or for Ollama.
+- An unknown finish reason, or a stream without its terminal event, is a
+  provider failure.
+
 ### Added — resuming a workflow run from its checkpoint (ADR-055)
 
 - `RuntimeConfig.checkpoints` (off by default) takes a `CheckpointStore`;
@@ -375,6 +1235,27 @@ weighted` picked the heaviest member, and `merge: compare` printed the
   recorded instead of reporting them "not resumable"; `snapshot list` shows
   unfinished runs, `snapshot load <run id>` resumes one, `snapshot delete
 <run id>` erases its checkpoint.
+
+### Added — `state_machine`: finite states, closed outcomes, bounded transitions (ADR-054)
+
+- A `state_machine` declares its states (each running one persona or
+  workflow), the closed list of outcomes a deciding state may answer with, the
+  transitions between states, and an optional capability invoked on a
+  transition.
+- Before anything runs, the compiler decides that the machine is
+  deterministic and total, that every state is reachable and can reach a final
+  one, and how many transitions a run can take. `max_transitions` (1–100) is
+  mandatory on a reachable cycle.
+- `runtime.runStateMachine(name, input)` runs it and returns the final state,
+  the output and the path; it emits `state_machine:transition`,
+  `state_machine:completed` and `state_machine:failed`. An answer without a
+  declared `OUTCOME:` line fails the run: there is no default transition.
+  `pcl run` runs workflows, not state machines.
+- JSON and YAML write `state_machines` and read it back; TypeScript carries it
+  as data, Markdown as tables; the prompt target leaves it out.
+- New diagnostics `E_SEMANTIC_175` … `E_SEMANTIC_183`. `state_machine` is a
+  contextual word: anywhere else it is still a name. See
+  [State machines](docs/reference/LANGUAGE.md#state-machines).
 
 ### Added — `skill X from "…"`: a SKILL.md of the project, composed by `requires` (ADR-053)
 
@@ -672,7 +1553,7 @@ weighted` picked the heaviest member, and `merge: compare` printed the
   a `BudgetRefusal` carries `calls`, the number of provider calls its
   `worstCase` covers.
 
-### Added — `--provider-name <name>=<anthropic|openai>` on `pcl run`, `cmd`, `repl` and `serve`
+### Added — `--provider-name <name>=<type>` on `pcl run`, `cmd`, `repl` and `serve`
 
 - A file that names its provider (`provider: "claude"`, a `providers { }`
   block) could run only in a REPL, through `.provider`. The flag registers it
@@ -851,7 +1732,7 @@ declaration parses as written. A value missing before a closer (`intent: }`,
 an interface now accepts `->` as the `fn` form does, so it is refused whole
 (`E_SEMANTIC_131`) instead of failing at the arrow.
 
-### Fixed (BREAKING for the registry's network backends) — `@pcl/sdk` loads for every consumer
+### Fixed (BREAKING) — `@pcl/sdk` loads for every consumer (breaking for the registry's network backends)
 
 `import '@pcl/sdk'` failed with `ERR_MODULE_NOT_FOUND` for any project that
 installed the package: the root re-exported the registry's Redis cache, which
@@ -970,7 +1851,7 @@ for word: an amendment to the language boundary (ADR-025 D1) the user chose.
 Diagnostics `E_SEMANTIC_154`…`158`; `SlotValueError` (`SLOT_REFUSED`); events
 `persona:instantiated`, `persona:slot-refused`, `persona:retired`. JSON and
 YAML carry `slots:`; the TypeScript target emits the slot types and an
-`instantiate<Template>` wrapper, never a persona class; `pcl explain`, the
+`instantiate<Template>` wrapper, never a persona class; `/persona explain`, the
 prompt and Markdown targets show the family; `pcl eval` takes a template case
 with its `slots`. An HTTP route to instantiate agents exists in the registry
 server, published as **`@pcl/sdk/http`** (the server, router, auth middleware
@@ -1014,7 +1895,7 @@ so no runtime value enters a prompt's text through one. Eight diagnostics,
 `NAMED_VALUE_LIMITS`, value not constant, `const` misplaced, persona constant
 outside a property, constant named like a vocabulary word). JSON and YAML carry
 the constants (`constants:`) and templates (`{ template: … }`) and read them
-back as themselves. `pcl explain`, the Markdown target and the language server
+back as themselves. `/persona explain`, the Markdown target and the language server
 (hover, `${` completion, rename across redefinitions) show them.
 
 Before this, a template was declared and inert: `` intent: `Review ${language} code` ``
@@ -1435,7 +2316,7 @@ and the five targets: the same alias produces the same tool schema either way.
 - The same refusal inside a persona: a modifier before a member that carries
   none — `final access { }`, `override skills { }` — was dropped with no word.
 
-### Changed (breaking) — interface inheritance (ADR-040)
+### Changed (BREAKING) — interface inheritance (ADR-040)
 
 - **Signatures must be re-signed.** A signed persona's manifest now covers
   every capability it may invoke (an edited interface could otherwise change a
@@ -1456,7 +2337,7 @@ and the five targets: the same alias produces the same tool schema either way.
   `buildManifest` take a new required argument; `capabilities: [...]` is read
   from `EffectivePersona.capabilities`, no longer from `members`.
 
-### Changed (breaking) — five forms that compiled and meant nothing are refused (ADR-039)
+### Changed (BREAKING) — five forms that compiled and meant nothing are refused (ADR-039)
 
 Each of these parsed, compiled with no error, and was read by nothing: no
 target emitted it and the runtime applied none of it. Each is now refused
@@ -2008,7 +2889,7 @@ registered its own resolver under `fs.realpath-inside-root` or
 persona without `access { }` whose capabilities take no resource-typed
 argument.
 
-### Added (BREAKING — `pcl serve`: the MCP and HTTP servers have a launcher, and the HTTP registry authorizes per object and per function)
+### Added (BREAKING) — `pcl serve`: the MCP and HTTP servers have a launcher, and the HTTP registry authorizes per object and per function
 
 `src/mcp` and `src/http` were written and tested, and nothing started them
 (ADR-033).
@@ -2235,7 +3116,7 @@ union.
 String }` was written as `input: Unknown`; every type is now written as its
   PCL source (quoted in YAML when a YAML reader would misread it).
 
-### Changed (BREAKING — `fn` declares a capability implemented in your project, and the imperative surface is refused)
+### Changed (BREAKING) — `fn` declares a capability implemented in your project, and the imperative surface is refused
 
 A `fn` with a body used to parse, lose its body in silence, and pass
 `pcl check`. The TypeScript target then emitted an **exported function whose
@@ -2315,7 +3196,7 @@ The TypeScript target emitted a function for your old `fn`; replace the call
 sites with the generated `<Name>Handler` type and register an implementation
 (`createRuntime({ capabilities })`) or let `pcl run` load `capabilities/`.
 
-### Fixed (BREAKING — an exported declaration was neither loaded nor checked)
+### Fixed (BREAKING) — an exported declaration was neither loaded nor checked
 
 `export` is a visibility; it was behaving like a deletion (ADR-035). Measured:
 `export persona P { … }` and `export capability C { … }` passed `pcl check`, the
@@ -2367,7 +3248,7 @@ effect does not happen (`AuditUnavailableError`, code `AUDIT_UNAVAILABLE`).
 
 See the [audit log guide](docs/guides/AUDIT-LOG.md).
 
-### Fixed (BREAKING — lexer diagnostics, `$` in identifiers, and `errorRecovery: false`)
+### Fixed (BREAKING) — lexer diagnostics, `$` in identifiers, and `errorRecovery: false`
 
 - "Unexpected character" named the character **after** the offending one
   (`persona T€st` reported `'s'`), and split a character outside the BMP into
@@ -2403,7 +3284,7 @@ See the [audit log guide](docs/guides/AUDIT-LOG.md).
   `AnalyzerOptions` is exported. `transpile()` no longer passes the target name
   as the source file name.
 
-### Added (BREAKING — PQL: JOIN, WITH, GROUP BY, window functions, and a bound decided before evaluation)
+### Added (BREAKING) — PQL: JOIN, WITH, GROUP BY, window functions, and a bound decided before evaluation
 
 PQL, the `query` command family, read one table with a chain of comparisons.
 Everything else a query language is for was refused with a wrong message
@@ -2440,7 +3321,7 @@ above 500 rows without `LIMIT` is refused instead of cut; a comparison with a
 missing value no longer matches `!=`; `query run` and `query list` followed by
 a query are refused instead of ignoring it.
 
-### Fixed (BREAKING — a persona's memory recorded only the questions it was asked)
+### Fixed (BREAKING) — a persona's memory recorded only the questions it was asked
 
 `memory.shortTerm` held the **incoming** side of a conversation and nothing
 else: `addToMemory` ran on the message and never on the response, and a send's
@@ -2466,7 +3347,7 @@ must be adjusted. Per-request history is larger, which
 
 See ADR-017.
 
-### Fixed (BREAKING — three HTTP security decisions failed open on an unset `NODE_ENV`)
+### Fixed (BREAKING) — three HTTP security decisions failed open on an unset `NODE_ENV`
 
 `src/http` read `process.env.NODE_ENV === 'production'` at three points to
 decide between a hardened and a permissive branch, so a deployment that never
@@ -2558,7 +3439,7 @@ The suite was exercising the hole: `tests/http/utils/jwt.test.ts` deleted
 back. It now declares `NODE_ENV=test`, which is what entitles a test run to that
 secret.
 
-### Fixed (BREAKING — a `tier` persona routed by `providers { }` could send another vendor's model id)
+### Fixed (BREAKING) — a `tier` persona routed by `providers { }` could send another vendor's model id
 
 A persona declaring both `tier: fast` and `providers { … route: cost }` used to
 compile with **zero diagnostics**: the block won the provider while the tier
@@ -2622,7 +3503,7 @@ model. Three guards close it:
 See [E_SEMANTIC_046](docs/reference/ERROR-CODES.md#e_semantic_046-providers-tier-conflict)
 and [Which provider, and which model](docs/reference/LANGUAGE.md#which-provider-and-which-model).
 
-### Removed (BREAKING — `FileBackend`, a second registry model with no consumer)
+### Removed (BREAKING) — `FileBackend`, a second registry model with no consumer
 
 `FileBackend` and the model it implemented (`src/registry/file-backend.ts`,
 `src/registry/types.ts` — 791 lines) are deleted, along with the
@@ -2651,7 +3532,7 @@ first two outlive the file and are fixed where they recur:
   inside a `try` whose `catch` returns `[]`, so once built every listing, search
   and count would have reported an empty registry in silence.
 
-### Removed (`pcl skill search --min-rating` and `--trending-only`, and the skill surface behind them)
+### Removed — `pcl skill search --min-rating` and `--trending-only`, and the skill surface behind them
 
 `--min-rating` could only ever return nothing. It filtered on `metadata.rating`,
 and **no code path in this repository writes that field** — not the backends, not
@@ -2682,7 +3563,7 @@ worth recording as the reason the defect survived: it wrote `rating: 4.5` into
 its own fixture and then asserted only that the call succeeded, so it proved the
 comparison compiles while hiding that nothing produces the field.
 
-### Removed (BREAKING — the branded identifier types that only that model used)
+### Removed (BREAKING) — the branded identifier types that only that model used
 
 `PersonaId`, `TeamId`, `WorkflowId`, `SkillId`, `SemVer` and `UUID`, their four
 brand constructors and the `Brand` helper are removed from `src/types`. They were
@@ -2698,7 +3579,7 @@ the code that uses them.
 exported, giving as its reason "the registry types them" — that registry is the
 model deleted above, so the case now asserts their absence.
 
-### Fixed (BREAKING — a path traversal, wherever an outside id reached a path)
+### Fixed (BREAKING) — a path traversal, wherever an outside id reached a path
 
 Every site that joins an id, key or file name from outside into a filesystem
 path now refuses a value that is not a single path segment, instead of resolving
@@ -2706,7 +3587,7 @@ it. The guard matches `findStdlibSkill` in `src/skills/skill-resolver.ts`: no
 separator, no `..`, no drive letter, plus a containment check on the resolved
 path. Breaking only in that an id that used to escape now fails.
 
-### Fixed (registry — operations that reported success without acting)
+### Fixed — registry: operations that reported success without acting
 
 `RegistryManager.publish(id, version)` never read `version`: publishing `9.9.9`
 of an artefact stored at `1.0.0` returned `Ok(true)` and flipped the flag, and a
@@ -2734,7 +3615,7 @@ an `as any`. `getSkill` therefore raised `TypeError`, swallowed it, and reported
 "Failed to get skill" for every skill that existed. The dependency is now the
 typed `SkillStore`.
 
-### Fixed (registry — the JSON-file backend could destroy a registry)
+### Fixed — registry: the JSON-file backend could destroy a registry
 
 `connect()` is what loads the file; the constructor leaves the store empty; and
 nothing refused an operation before `connect()`. So a `create()` on a freshly
@@ -2747,7 +3628,7 @@ Its transaction had no committed/rolled-back state either, so a `rollback()`
 after a successful `commit()` restored the pre-transaction snapshot over
 committed data and reported success.
 
-### Fixed (registry — the four backends disagreed about the same call)
+### Fixed — registry: the four backends disagreed about the same call
 
 `IBackend` is all the manager, the CLI and the HTTP layer know about storage, so
 a behaviour that differed per backend was a behaviour nobody could rely on.
@@ -2776,7 +3657,7 @@ it against every backend that implements it. What it found:
 - A memory-backend transaction snapshotted only the artefacts, so version rows
   written inside it survived a rollback that reported success.
 
-### Fixed (registry — an LRU cache that evicted the key just read)
+### Fixed — registry: an LRU cache that evicted the key just read
 
 `MemoryCache` recorded recency as `Date.now()`. At millisecond resolution,
 entries written and read in the same millisecond were indistinguishable and
@@ -2968,7 +3849,7 @@ lossless-writer work was built for. `extends`, `implements` and `requires` now
 have a document spelling that is both written and read, and `canRoundTrip` no
 longer reports a composed persona as unexportable.
 
-### Fixed (BREAKING — `pcl install` resolved nothing and downloaded nothing)
+### Fixed (BREAKING) — `pcl install` resolved nothing and downloaded nothing
 
 `resolvePackageVersion` returned the literal string `'1.0.0'` for any version it
 could not parse as exact, after three `TODO`s. `downloadPackage` created
@@ -3002,7 +3883,7 @@ comment and deliberately left that half untested.
 - **`installCommand` accepts a `registry`**, so the command can be exercised
   against one the caller controls.
 
-### Fixed (CLI configuration)
+### Fixed — CLI configuration
 
 - `loadConfig` returned `JSON.parse(file)` as a `CLIConfig` on the strength of
   the cast, so a file without a `registry` section crashed `getBackendConfig`
@@ -3014,7 +3895,7 @@ comment and deliberately left that half untested.
   **default** provider could not be configured in the type. It is keyed by
   provider name now.
 
-### Fixed (observability — `errorRate` was always zero)
+### Fixed — observability: `errorRate` was always zero
 
 `PerformanceMetrics.errorRate` was declared and three call sites returned `0`
 with `// TODO: Track errors`, because `PerformanceDataPoint` carried no outcome.
@@ -3023,14 +3904,14 @@ point now carries `success?` and `error?`, and the rate counts only the points
 that say — treating an unrecorded outcome as a success is what made the constant
 defensible.
 
-### Fixed (registry — `update` forbade the operation it performs)
+### Fixed — registry: `update` forbade the operation it performs
 
 `IBackend.update` and `IRegistry.update` took `Partial<Artifact>`, so `metadata`
 had to arrive complete, while every backend merges it field by field and
 `UpdateArtifactSchema.metadata` is `.partial().optional()`. Changing one field
 was not expressible. The new `ArtifactUpdate` says what is accepted.
 
-### Changed (the test suite is type-checked)
+### Changed — the test suite is type-checked
 
 `tsconfig.json` excludes `tests/`, so nothing type-checked them. Turning the
 check on reported **641 errors across 167 files**, all now fixed, and
@@ -3073,7 +3954,7 @@ Seven typed helpers replace the patterns rather than casting past them:
 `tests/helpers/result.ts`, `ast.ts`, `jsonrpc.ts`, `http.ts` and
 `confidence.ts`.
 
-### Removed (BREAKING — the rest of the unconsumed public surface)
+### Removed (BREAKING) — the rest of the unconsumed public surface
 
 `src/types` is re-exported wholesale by the package entry point, so everything
 in it is public. It held **143 exports, 96 of which were imported nowhere.**
@@ -3099,7 +3980,7 @@ After the state model went (below), 62 more are gone, each for a stated reason:
 
 `src/types` now exports 48 names, every one of them consumed.
 
-### Changed (BREAKING — one name, one meaning)
+### Changed (BREAKING) — one name, one meaning
 
 Seven names were declared twice, in two modules, with two meanings. That is the
 condition that let the entry point serve the wrong `PersonaState`, so each is
@@ -3112,7 +3993,7 @@ now named for what it is:
 | `OutputFormat` (`src/cli/utils/output.ts`)                            | `CliOutputFormat`                                 | How the CLI renders a result, not what a persona is asked to produce                                                                                               |
 | `TONES`, `OUTPUT_FORMATS`, `MERGE_MODES` (`src/runtime/cognitive.ts`) | `TONE_SET`, `OUTPUT_FORMAT_SET`, `MERGE_MODE_SET` | `Set`s derived from the arrays of the same name in `src/types`                                                                                                     |
 
-### Changed (BREAKING — the error vocabulary is closed in both directions)
+### Changed (BREAKING) — the error vocabulary is closed in both directions
 
 `PCLError.code` was an open `string`, and the consequences were symmetrical:
 
@@ -3139,14 +4020,14 @@ that condition is detected:
 - `E_SEMANTIC_004` circular team reference, which reported as `E_TYPE_001`;
 - `E_TYPE_003` not assignable and `E_TYPE_004` missing property.
 
-### Fixed (an unknown escape sequence was kept silently)
+### Fixed — an unknown escape sequence was kept silently
 
 `"\q"` produced `q`: the lexer's escape reader ended in a `default` branch
 that returned the bare character, so a typo in an escape changed a persona's
 prompt with nothing reported. An unknown escape is now `E_PARSE_004` and names
 the valid sequences.
 
-### Added (three guards, so none of this can return quietly)
+### Added — three guards, so none of this can return quietly
 
 - `tests/public-surface.test.ts` — every export of `src/types` has an importer,
   and no name is declared in two modules. It resolves import specifiers rather
@@ -3158,7 +4039,7 @@ the valid sequences.
 - `tests/public-api.types.ts` + `tsconfig.public-api.json` — compile-time
   assertions on the entry point, run by `npm run typecheck`.
 
-### Removed (BREAKING — the archive's runtime state model)
+### Removed (BREAKING) — the archive's runtime state model
 
 `src/types` carried a complete state model — `PCLState` and the interfaces
 reachable from it — written before the runtime existed and **never produced,
@@ -3204,7 +4085,7 @@ nothing here changed. For a consumer outside it:
 | `PCLEventMap`, `PCLEventType`, `PCLEventHandler`    | the `RuntimeEvent` union and `RuntimeEventHandler`                                            |
 | `PCLState`, `DEFAULT_STATE`                         | no replacement: PCL has no single state object                                                |
 
-### Changed (the entry point exports the types the runtime produces)
+### Changed — the entry point exports the types the runtime produces
 
 `src/index.ts` now re-exports the runtime's own types **by name** —
 `PersonaState`, `PersonaConfig`, `PersonaConstraint`, `PersonaContractBinding`,
@@ -3218,7 +4099,7 @@ Guarded by `tests/public-api.types.ts`, checked by `tsconfig.public-api.json`
 the shapes at run time. Both were verified by mutation: reintroducing the
 competing declaration _and_ removing the re-export makes three assertions fail.
 
-### Added (persona definitions in YAML, JSON and Markdown, ADR-006)
+### Added — persona definitions in YAML, JSON and Markdown, ADR-006
 
 - **A persona can be defined in `.pcl`, `.yaml`/`.yml`, `.json` or `.md`.** The
   formats are front ends onto one grammar: each is read into the same AST, so
@@ -3245,7 +4126,7 @@ competing declaration _and_ removing the re-export makes three assertions fail.
 - A persona is **never named after its file**: a document that declares no name
   is refused rather than named by its path.
 
-### Fixed (ADR-006)
+### Fixed — persona definitions in YAML, JSON and Markdown (ADR-006)
 
 - **`generateJSON` and `generateYAML` were lossy and are now exact.** They
   carried a fixed subset and silently dropped `verify`, `on_violation`,
@@ -3260,7 +4141,7 @@ competing declaration _and_ removing the re-export makes three assertions fail.
   so `{ "name": }`, trailing commas and duplicate keys are valid YAML and were
   being accepted in files claiming to be JSON.
 
-### Security (ADR-006 D7)
+### Security — persona definitions read from documents (ADR-006 D7)
 
 The document reader treats a persona file as potentially hostile, and each of
 these is a test rather than a sentence:
@@ -3274,7 +4155,7 @@ these is a test rather than a sentence:
 - document size (2 MiB) and nesting depth (32) are bounded, and exceeding
   either is a diagnostic rather than a stack overflow.
 
-### Added (verified persona contract, ADR-005)
+### Added — verified persona contract, ADR-005
 
 - **`verify { }` on a persona.** A local contract name bound to a
   host-registered verifier identifier, shaped exactly like the workflow
@@ -3320,7 +4201,7 @@ refuse` lets a persona choose. The pre-existing _silent_ fallback for
   pure in-process text checks, no process and no container, safe to run on
   every invocation.
 
-### ⚠️ Breaking Changes (governed execution)
+### Changed (BREAKING) — governed execution
 
 - **Provider failures fail the step.** `PersonaInstance.process()` and
   `processStream()` throw `ProviderInvocationError` instead of returning
@@ -3364,7 +4245,7 @@ refuse` lets a persona choose. The pre-existing _silent_ fallback for
   `OPENAI_API_KEY`, and exits with `2` on usage or configuration errors and
   `130` when cancelled. `--verbose` has no effect on it.
 
-### Added (governed execution)
+### Added — governed execution
 
 - `pcl run` options: `--workflow`, `--input`, `--input-file`, `--provider`,
   `--model`, `--tier <tier>=<model>`, `--verifiers <json>`, `--workspace`,
@@ -3395,7 +4276,7 @@ refuse` lets a persona choose. The pre-existing _silent_ fallback for
 - `@pcl/sdk/verifiers`: `createProcessVerifier`, `createContainerVerifier`.
 - `@pcl/sdk/transactions`: `GitTransaction`, `runInGitTransaction`.
 
-### Fixed (governed execution)
+### Fixed — governed execution
 
 - **Single runtime event union.** The event system (`EventEmitter`, console,
   structured and file loggers, analytics, error tracking and database
@@ -3437,12 +4318,12 @@ refuse` lets a persona choose. The pre-existing _silent_ fallback for
 - OpenAI streaming never reported usage (`stream_options.include_usage`).
 - `BaseProvider` retried cancelled requests.
 
-### Removed (governed execution)
+### Removed — governed execution
 
 - `RetryConfig` export of `@pcl/sdk/runtime` (unused by the runtime; failure
   policies are declared in PCL).
 
-### ⚠️ Breaking Changes (bounded iteration)
+### Changed (BREAKING) — bounded iteration
 
 - **Feedback loops must declare a bound.** `A <-> B` is a compile error
   (`E_SEMANTIC_011`); write `A <->(3) B`. The runtime refuses to execute a loop
@@ -3455,7 +4336,7 @@ refuse` lets a persona choose. The pre-existing _silent_ fallback for
   parser had dropped the invalid declarations.
 - **`RuntimeEvent`** has a new member, `workflow:iteration-limit`.
 
-### Added
+### Added — bounded iteration
 
 - Canonical feedback loop syntax `A <->(N) B`.
 - `WORKFLOW_ITERATION_LIMITS` (`{ min: 1, max: 100 }`), shared by the semantic
@@ -3469,7 +4350,7 @@ refuse` lets a persona choose. The pre-existing _silent_ fallback for
   loop stops because it reached its bound.
 - Warning `E_PARSE_006` for deprecated syntax.
 
-### Changed
+### Changed — bounded iteration
 
 - The semantic analyzer checks the operands of `~>`, `<->`, `>>>` and `::`:
   unknown personas in these positions are now reported. Operands of `::` may
@@ -3482,11 +4363,11 @@ refuse` lets a persona choose. The pre-existing _silent_ fallback for
   configuration (`eslint.config.js` replaces `.eslintrc.json`) and
   typescript-eslint 8.70, Vitest 4.1 and `@vitest/coverage-v8` 4.1.
 
-### Deprecated
+### Deprecated — bounded iteration
 
 - Postfix feedback loop bound `A <-> B (N)` (`E_PARSE_006`). Use `A <->(N) B`.
 
-### Fixed
+### Fixed — bounded iteration
 
 - `A <->(N) B`, `(A ~> B) <->(3) (C -> D)` and other bounded loops with grouped
   operands no longer cause a parse error that silently removed the workflow.
@@ -3504,7 +4385,7 @@ refuse` lets a persona choose. The pre-existing _silent_ fallback for
   loop counts respect the runtime cap, and the `>>>` description matches its
   runtime behavior.
 
-### Documentation
+### Changed — bounded iteration: documentation
 
 - Language reference: workflow operators and bounded iteration.
 - Error code reference: `E_PARSE_006`, `E_SEMANTIC_011` to `E_SEMANTIC_015`.
@@ -3836,7 +4717,6 @@ The world's first programming language for AI persona management!
 We welcome contributions! Please see:
 
 - [GitHub Copilot Instructions](.github/copilot-instructions.md) for coding standards
-- [PCL Bootstrap Specification](.roadmap/bootstrap/BOOTSTRAP_EN.md) for persona system details
 
 ### Links
 

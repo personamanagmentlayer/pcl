@@ -24,7 +24,6 @@ import {
 import { parseCommand } from '../../src/commands';
 import { programAsLoaded } from '../../src/compose/loaded-program';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   VerifierRegistry,
@@ -36,6 +35,7 @@ import {
 } from '../../src/runtime/persona-config';
 import { ExpressionEvaluator } from '../../src/runtime/workflow/expression-evaluator';
 import { analyze } from '../../src/semantic';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = `const Company = "Acme Corp"
 
@@ -75,8 +75,8 @@ const message = (content: string): Message => ({
 });
 
 function program(): AST.Program {
-  const parsed = parse(SOURCE);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(SOURCE);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   const analysis = analyze(parsed.value.program);
   if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
@@ -188,7 +188,7 @@ describe('explain states the bindings (ADR-042 D9)', () => {
 });
 
 describe('a consumer that meets an unfolded value refuses it (D5)', () => {
-  const parsed = parse(SOURCE);
+  const parsed = parseAnalysed(SOURCE);
   if (!parsed.ok) throw new Error('parse');
   const raw = parsed.value.program;
   const reviewer = raw.statements.find(
@@ -220,7 +220,7 @@ describe('a consumer that meets an unfolded value refuses it (D5)', () => {
         m.kind === 'PropertyDeclaration' && m.name.name === 'intent'
     )!.initializer!;
     expect(() => evaluator.evaluate(template, {}, 'when')).toThrow(unfolded);
-    const path = parse('persona P { intent: Brand::Tagline }');
+    const path = parseAnalysed('persona P { intent: Brand::Tagline }');
     if (!path.ok) throw new Error('parse');
     const value = (path.value.program.statements[0] as AST.PersonaDeclaration)
       .body.members[0] as AST.PropertyDeclaration;

@@ -5,7 +5,7 @@ Thank you for your interest in contributing to the Persona Control Language!
 ## 📋 Quick Links
 
 - **Project Structure**: [docs/PROJECT-STRUCTURE.md](docs/PROJECT-STRUCTURE.md)
-- **Code of Conduct**: [docs/GOVERNANCE_MODEL.md](docs/GOVERNANCE_MODEL.md)
+- **Documentation home**: [docs/README.md](docs/README.md)
 - **Security Policy**: [SECURITY.md](SECURITY.md)
 
 ## 🚀 Quick Start
@@ -15,7 +15,7 @@ Thank you for your interest in contributing to the Persona Control Language!
 3. **Install dependencies**: `npm install`
 4. **Create a branch** from `main`
 5. **Make your changes** following our standards
-6. **Test** your changes (`npm test`, coverage ≥90%)
+6. **Test** your changes (`npm test`; `npm run test:coverage` enforces the thresholds in `vitest.config.ts`)
 7. **Commit** with conventional commit messages
 8. **Push** to your fork
 9. **Open a Pull Request**
@@ -24,7 +24,7 @@ Thank you for your interest in contributing to the Persona Control Language!
 
 ```bash
 # Clone the repository
-git clone https://github.com/personamanagementlayer/pcl.git
+git clone https://github.com/personamanagmentlayer/pcl.git
 cd pcl
 
 # Install dependencies
@@ -289,7 +289,7 @@ Describe the tests you ran and how to reproduce them
 
 **New to PCL?**
 
-- Start with [Getting Started Guide](docs/guides/GETTING-STARTED.md)
+- Start with the [Quick Start](docs/QUICK_START.md), then [Getting Started: Writing Personas](docs/guides/GETTING-STARTED.md)
 - Read [Persona Building Guide](docs/PERSONA_BUILDING_GUIDE.md)
 - Explore [examples/](examples/) directory
 - Review [stdlib/](stdlib/) for standard personas and skills
@@ -301,9 +301,8 @@ Describe the tests you ran and how to reproduce them
 - Check [tests/](tests/) for testing patterns
 - Study existing code in [src/runtime/](src/runtime/)
 
-**Phase 1.2 Implementation:**
+**Runtime modules often asked about:**
 
-- See [.roadmap/PHASE-1.2-COMPLETE.md](.roadmap/PHASE-1.2-COMPLETE.md)
 - State Machines: [src/runtime/state-machine.ts](src/runtime/state-machine.ts)
 - Team Edge Cases: [src/runtime/team-edge-cases.ts](src/runtime/team-edge-cases.ts)
 - Snapshot/Restore: [src/runtime/snapshot.ts](src/runtime/snapshot.ts)
@@ -340,8 +339,8 @@ When requesting features:
 
 ## 📞 Getting Help
 
-- **Questions**: Open a [GitHub Discussion](https://github.com/personamanagementlayer/pcl/discussions)
-- **Issues**: Use [GitHub Issues](https://github.com/personamanagementlayer/pcl/issues)
+- **Questions**: Open a [GitHub Discussion](https://github.com/personamanagmentlayer/pcl/discussions)
+- **Issues**: Use [GitHub Issues](https://github.com/personamanagmentlayer/pcl/issues)
 - **Documentation**: Check [docs/](docs/) folder
 - **Examples**: Review [examples/](examples/) folder
 
@@ -357,8 +356,9 @@ Contributors are recognized in:
 
 - **Development Guide**: [CLAUDE.md](CLAUDE.md)
 - **Project Structure**: [docs/PROJECT-STRUCTURE.md](docs/PROJECT-STRUCTURE.md)
-- **Skills Guide**: [docs/SKILLS_INTEGRATION_GUIDE.md](docs/SKILLS_INTEGRATION_GUIDE.md)
-- **VS Code Setup**: [docs/VSCODE_SETUP.md](docs/VSCODE_SETUP.md)
+- **Skills Guide**: [docs/skills/SKILLS_INTEGRATION_GUIDE.md](docs/skills/SKILLS_INTEGRATION_GUIDE.md)
+- **VS Code Setup for contributors**: [docs/guides/VSCODE-SETUP.md](docs/guides/VSCODE-SETUP.md)
+- **Grammar changes**: [docs/guides/GRAMMAR-UPDATES.md](docs/guides/GRAMMAR-UPDATES.md)
 
 ---
 

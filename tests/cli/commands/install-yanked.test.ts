@@ -27,6 +27,8 @@ vi.mock('fs/promises');
 const CWD = '/test/project';
 const MANIFEST = join(CWD, 'pcl.json');
 const LOCK = join(CWD, 'pcl-lock.json');
+/** The lock's temporary file: a name unique to the write (ADR-081 R4.7). */
+const LOCK_TEMPORARY = /pcl-lock\.json\.\d+\.[0-9a-f]{12}\.tmp$/;
 
 const LIB_1_0 = 'skill lib { category: "one" }';
 const LIB_1_1 = 'skill lib { category: "one-one" }';
@@ -195,7 +197,7 @@ describe('pcl install and yanked versions', () => {
     // The lock keeps the pin: an install does not move it.
     const lockWrite = vi
       .mocked(writeFile)
-      .mock.calls.find(([path]) => String(path).endsWith('pcl-lock.json.tmp'));
+      .mock.calls.find(([path]) => LOCK_TEMPORARY.test(String(path)));
     expect(JSON.parse(String(lockWrite?.[1])).dependencies.lib.version).toBe(
       '1.1.0'
     );
@@ -215,7 +217,7 @@ describe('pcl install and yanked versions', () => {
     wrote('lib', LIB_1_0);
     const lockWrite = vi
       .mocked(writeFile)
-      .mock.calls.find(([path]) => String(path).endsWith('pcl-lock.json.tmp'));
+      .mock.calls.find(([path]) => LOCK_TEMPORARY.test(String(path)));
     expect(JSON.parse(String(lockWrite?.[1])).dependencies.lib.version).toBe(
       '1.0.0'
     );

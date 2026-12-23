@@ -32,9 +32,9 @@ import ts from 'typescript';
 import type * as AST from '../../src/ast';
 import { generateJavaScript, generateTypeScript } from '../../src/codegen';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import * as runtimeModule from '../../src/runtime';
 import { analyze } from '../../src/semantic';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = `
 persona Drafter { intent: "Draft an answer" }
@@ -58,8 +58,8 @@ module Desk {
 const SECRET_PATH = 'C:/Users/someone/private/pipeline.pcl';
 
 function programOf(source: string): AST.Program {
-  const parsed = parse(source, { source: SECRET_PATH });
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source, { source: SECRET_PATH });
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   const analysed = analyze(parsed.value.program);
   if (!analysed.ok) throw new Error('analyze() is expected to return Ok');
@@ -414,7 +414,12 @@ describe('the embedded program', () => {
       generateJavaScript(programOf(SOURCE)),
     ]) {
       expect(code).toContain('const $pclProgram = ');
-      expect(code).toContain('runtime.load(JSON.parse($pclProgram));');
+      // Analysed at generation: loaded as the host's word, with the digest
+      // of the embedded text, which a changed byte breaks (ADR-080 C5).
+      expect(code).toContain('const $pclDigest = ');
+      expect(code).toContain(
+        "runtime.load(JSON.parse($pclProgram), { analysed: 'by-host', digest: $pclDigest });"
+      );
       expect(code).not.toContain('TODO');
     }
   });

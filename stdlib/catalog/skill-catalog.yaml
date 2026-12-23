@@ -1,25 +1,25 @@
 version: 2.0.0
-generated: '2026-09-09'
+generated: '2026-12-19'
 statistics:
-  total_skills: 193
+  total_skills: 203
   total_categories: 15
-  total_code_lines: 92533
-  total_file_size: 3665480
-  avg_lines_per_skill: 661
+  total_code_lines: 105925
+  total_file_size: 8554522
+  avg_lines_per_skill: 903
   categories:
     ai: 7
-    api: 6
+    api: 5
     cloud: 4
     data: 17
-    design: 2
+    design: 7
     devops: 16
     domains: 58
-    frameworks: 17
+    frameworks: 18
     languages: 23
     professional: 5
     qa: 7
     scientific: 3
-    security: 12
+    security: 17
     tools: 12
     workflows: 4
 tags:
@@ -30,8 +30,10 @@ tags:
 - abac
 - abap
 - academic-writing
+- acceptance-criteria
 - accessibility
 - accounting
+- acme
 - actions
 - actuarial
 - actuators
@@ -39,19 +41,28 @@ tags:
 - adaptive-cards
 - adaptive-learning
 - adas
+- admission-control
+- aead
 - aerospace
+- agent-identity
+- agent-orchestration
 - agents
 - aggregation
 - agriculture
 - agtech
+- ai-act
+- ai-agents
 - ai-architecture
 - ai-engineering
 - ai-infrastructure
+- ai-privacy
+- ai-red-teaming
 - aicpa
 - airflow
 - akka
 - alerting
 - algorithmic-trading
+- alm
 - aml
 - analytics
 - analytics-engineering
@@ -59,6 +70,7 @@ tags:
 - angular
 - animal-husbandry
 - ansible
+- anssi
 - anti-bot
 - apex
 - api
@@ -74,17 +86,23 @@ tags:
 - appsec
 - ar
 - architecture
+- architecture-diagrams
 - argocd
 - aria
+- asgi
 - aspnet
 - assessment
 - ast
+- asvs
 - async
 - async-await
 - atc
 - ats
+- attack-trees
+- attestation
 - audio
 - audit
+- audit-evidence
 - auditing
 - authentication
 - authorisation
@@ -97,9 +115,12 @@ tags:
 - aws-cost
 - azure
 - azure-functions
+- baas
 - backend
 - banking
+- basel
 - bdd
+- bec
 - benchmarking
 - best-practices
 - bi
@@ -116,6 +137,7 @@ tags:
 - blockchain
 - bot-development
 - bots
+- breach-notification
 - breeding
 - broadcast
 - browser
@@ -133,19 +155,25 @@ tags:
 - c++20
 - c++23
 - c-interop
+- c4-model
 - cache
+- caep
 - campaigns
 - canvas-apps
+- capital
 - carbon-tracking
 - cargo
 - case-management
 - catalog
 - category-theory
 - cats
+- cbom
 - cdc
 - cdn
+- cedar
 - certificates
 - certification
+- chain-of-custody
 - chaos-engineering
 - chaos-monkey
 - charts
@@ -153,6 +181,8 @@ tags:
 - ci-cd
 - ci-cd-security
 - cicd
+- cis-benchmark
+- cisa-ztmm
 - claims
 - cleantech
 - clickhouse
@@ -163,13 +193,19 @@ tags:
 - cloud
 - cloud-cost
 - cloud-economics
+- cloud-forensics
 - cloud-functions
+- cloud-icons
 - cloud-native
+- cloud-security
 - cloudflare
 - cmdb
 - cms
+- cnapp
+- cnil
 - code-quality
 - code-review
+- code-scanning
 - codegen
 - codeql
 - collaboration
@@ -182,6 +218,7 @@ tags:
 - compiler
 - compiler-design
 - compliance
+- compliance-automation
 - component-testing
 - composer
 - composition
@@ -194,25 +231,29 @@ tags:
 - consent
 - construction
 - containers
-- containment
 - content-management
 - content-marketing
 - content-types
+- continuous-control
 - continuous-deployment
 - continuous-improvement
 - contracts
 - contrast
 - control-systems
 - controls
+- cookies
 - core-async
 - core-banking
 - coroutines
+- corrective-action
 - correctness
+- correspondent-banking
 - cosmos-db
 - cost-optimisation
 - coupling
 - course-management
 - cpp
+- cra
 - crawling
 - credentials
 - crm
@@ -221,23 +262,32 @@ tags:
 - cross-browser
 - cross-browser-testing
 - cross-platform
+- crypto-agility
 - cryptocurrency
 - cryptography
+- csf-2
 - csharp
+- csp
+- cspm
 - culture
 - custom-reports
 - customer-service
 - customer-success
+- cvd
+- cvss
+- cyber-resilience-act
 - cybersecurity
 - cypress
 - cypress-commands
 - cypress-plugins
+- d2
 - dag
 - dapps
 - dart
 - dash
 - dashboards
 - data-analysis
+- data-flow
 - data-guard
 - data-mesh
 - data-modeling
@@ -258,13 +308,19 @@ tags:
 - declarative
 - deep-learning
 - defi
+- definition-of-done
 - delta-lake
 - demand-planning
 - dependencies
 - dependency-injection
 - deployment
+- deposits
 - desktop
+- detection-engineering
+- device-trust
 - devops
+- dfd
+- dfir
 - digital-banking
 - digital-health
 - digital-marketing
@@ -278,16 +334,23 @@ tags:
 - distributed-systems
 - django
 - docker
+- docs-as-code
 - document-automation
 - documentation
 - documents
 - docx
 - domain-driven
 - domain-modeling
+- dora
+- dora-metrics
 - dotnet
-- dpo
+- double-entry
+- dpia
+- dpop
+- drawio
 - drm
 - drug-development
+- dsar
 - dsl
 - duckdb
 - duplication
@@ -297,9 +360,11 @@ tags:
 - e-learning
 - e2e
 - e2e-testing
+- ears
 - ecmascript
 - ecommerce
 - edge-computing
+- edpb
 - edtech
 - education
 - ehr
@@ -313,27 +378,27 @@ tags:
 - embeddings
 - employee-engagement
 - emscripten
-- encryption
 - energy
 - energy-optimization
 - engagement
 - enterprise
 - enterprise-software
+- epss
 - erlang
 - erp
+- error-handling
 - es2024
 - esg
 - esm
 - ethereum
 - ethersjs
-- ethical-hacking
-- eu-regulation
 - evaluation
 - event-driven
 - event-time
+- evidence
 - exactly-once
+- excalidraw
 - experimental-design
-- exploitation
 - express
 - extraction
 - faas
@@ -346,11 +411,14 @@ tags:
 - feedback
 - ffmpeg
 - fhir
+- file-upload
 - finance
 - financial-reporting
+- findings
 - finops
 - fintech
 - fiori
+- fips-140-3
 - firestore
 - firmware
 - fixtures
@@ -365,12 +433,15 @@ tags:
 - forecasting
 - forensics
 - forms
+- fpa
+- fraud
 - frontend
 - full-stack
 - full-text-search
 - function-calling
 - functional
 - functional-programming
+- fx
 - gaap
 - game-analytics
 - game-development
@@ -386,7 +457,6 @@ tags:
 - ggplot2
 - git
 - github-actions
-- github-security
 - gitlab-ci
 - gitops
 - gliderecord
@@ -399,6 +469,8 @@ tags:
 - grafana
 - graph-api
 - graphql
+- graphviz
+- grc
 - green-tech
 - gremlin
 - grounding
@@ -420,6 +492,7 @@ tags:
 - hl7
 - hls
 - hmr
+- honeytokens
 - hooks
 - hospitality
 - hotel
@@ -428,12 +501,14 @@ tags:
 - hris
 - hybrid-search
 - iac
+- iac-scanning
+- iam
 - ice
-- identity
 - idoc
 - ifrs
 - immutability
 - incident-management
+- incident-reporting
 - incident-response
 - inclusive-design
 - indexing
@@ -442,19 +517,26 @@ tags:
 - infosec
 - infrastructure
 - infrastructure-as-code
+- injection
 - inmemory
 - innodb
 - insurance
 - insurtech
 - integration
 - integration-tests
+- international-transfers
 - intranet
 - inventory
 - ios
 - iot
 - iot-edge
 - ipfs
+- irrbb
 - iso
+- iso-12207
+- iso-25010
+- iso20022
+- iso27001
 - istio
 - it-service-management
 - itom
@@ -472,16 +554,19 @@ tags:
 - js
 - jsx
 - julia
+- junit
 - jvm
 - jwt
 - k6
 - k8s
 - kafka
 - kafka-streams
+- kev
 - key-management
 - keyboard-navigation
 - keyvalue
 - kibana
+- kiro
 - kms
 - knowledge-base
 - knowledge-engineering
@@ -497,24 +582,30 @@ tags:
 - law
 - lazy-evaluation
 - lead-management
+- leak-response
 - learning-analytics
-- least-privilege
+- ledger
 - legacy-code
 - legal
 - legal-research
 - legal-tech
 - legaltech
+- lending
 - lexer
 - lightning
+- likec4
 - lims
+- linddun
 - linkerd
 - linux
+- liquidity
 - lisp
 - listings
 - litigation
 - live-streaming
 - livestock
 - llm
+- llm-security
 - lms
 - load-balancer
 - load-testing
@@ -549,22 +640,26 @@ tags:
 - memory
 - memory-management
 - memory-safety
+- mermaid
 - mes
 - messaging
 - messaging-extensions
 - meta
 - meta-programming
 - metaprogramming
-- metasploit
 - metaverse
 - methodology
 - metrics
 - mhealth
-- micro-segmentation
+- microsegmentation
 - microservices
 - microsoft
 - microsoft-teams
 - microsoft365
+- mitre-atlas
+- mitre-attack
+- ml-dsa
+- ml-kem
 - mlflow
 - mlops
 - mls
@@ -585,10 +680,12 @@ tags:
 - multiplatform
 - multiplayer
 - multiple-dispatch
+- mutation-testing
 - mvc
 - mysql
 - nested-routing
 - nestjs
+- network-diagrams
 - network-slicing
 - networking
 - neural-networks
@@ -597,9 +694,12 @@ tags:
 - nfv
 - nginx
 - nim
-- nist
+- nis2
+- nist-800-207
+- nist-800-61r3
 - node
 - nodejs
+- non-human-identity
 - nosql
 - npm
 - numerical-analysis
@@ -608,6 +708,7 @@ tags:
 - oauth
 - observability
 - ocr
+- ocsf
 - odata
 - office
 - office365
@@ -615,8 +716,10 @@ tags:
 - olap
 - omnichannel
 - online-education
+- opa
 - open-banking
 - openapi
+- openbao
 - opportunity-management
 - optimization
 - oracle
@@ -624,22 +727,29 @@ tags:
 - orm
 - oss
 - otp
-- owasp
+- owasp-a09
+- owasp-agentic-top-10
+- owasp-api
+- owasp-llm-top-10
+- owasp-top-10
 - package-manager
 - page-object-model
 - pandas
 - parquet
 - parser
+- passkeys
+- pasta
 - patient-monitoring
 - patterns
 - payments
 - payroll
 - pcl
 - pcl-development
+- pdca
 - pdf
 - peer-to-peer
+- penetration-testing
 - pentest
-- pentesting
 - performance
 - performance-management
 - performance-metrics
@@ -652,9 +762,11 @@ tags:
 - phoenix
 - php
 - phpunit
+- piccia
 - pinia
 - pipeline
 - pki
+- plantuml
 - platform
 - playbooks
 - playwright
@@ -664,10 +776,14 @@ tags:
 - plugins
 - pms
 - pnp
+- pod-security
+- policy-as-code
 - port
 - pos
+- post-quantum
 - postgres
 - postgresql
+- postmortem
 - power
 - power-automate
 - power-platform
@@ -678,6 +794,7 @@ tags:
 - precision-agriculture
 - prism-analytics
 - privacy
+- privacy-by-design
 - procurement
 - production
 - production-ai
@@ -691,24 +808,28 @@ tags:
 - prompt-injection
 - promql
 - property
+- property-based-testing
 - property-management
 - proptech
 - protobuf
 - provenance
 - psd2
 - psr
+- ptes
 - pubsub
 - pull-request
 - puppeteer
 - pure-functions
 - pydantic
 - pyspark
+- pytest
 - python
 - python-interop
 - python3
 - qa
 - qaoa
 - qiskit
+- ql
 - qms
 - quality
 - quality-assurance
@@ -726,8 +847,10 @@ tags:
 - r
 - rac
 - rag
+- rag-security
 - rails
 - ranch-management
+- ransomware
 - rbac
 - react
 - react-native
@@ -736,24 +859,26 @@ tags:
 - real-estate
 - real-time
 - real-time-communication
-- recovery
+- reconciliation
 - recruitment
 - red-green-refactor
 - redis
 - refactoring
 - regression
 - regtech
-- regulations
 - regulatory
 - regulatory-reporting
 - relay
+- release-engineering
 - reliability
+- remediation
 - remix
 - renewable
 - renewable-energy
 - repl
 - replication
 - reporting
+- requirements
 - reranking
 - research
 - reservation
@@ -768,8 +893,10 @@ tags:
 - revenue-management
 - reverse-proxy
 - rfc
+- rgpd
 - risk
 - risk-assessment
+- risk-rating
 - rman
 - robo-advisor
 - robotics
@@ -783,6 +910,8 @@ tags:
 - rpc
 - rspec
 - ruby
+- rules-of-engagement
+- runtime-security
 - runtime-systems
 - rust
 - rxjs
@@ -793,10 +922,11 @@ tags:
 - sales-automation
 - salesforce
 - salesforce-api
-- saml
+- sampling
 - sandboxing
 - sap
 - sap-integration
+- sarif
 - sast
 - sbom
 - sca
@@ -808,16 +938,21 @@ tags:
 - schema-migration
 - scientific-computing
 - scm
+- scope-control
 - scraping
 - screen-readers
+- sdd
+- sdlc
 - sdn
 - search
 - secrets
+- secure-code-review
+- secure-coding
+- secure-design
 - security
-- security-architecture
-- security-framework
+- security-assessment
+- security-headers
 - security-review
-- security-testing
 - selenium
 - selenium-grid
 - selenium-python
@@ -836,6 +971,7 @@ tags:
 - sharepoint-online
 - shipping
 - siem
+- sigma
 - signaling
 - sigstore
 - sinatra
@@ -858,6 +994,7 @@ tags:
 - smart-grid
 - snapshots
 - snowflake
+- soc
 - soc2
 - social-listening
 - social-media
@@ -866,33 +1003,43 @@ tags:
 - spark
 - spark-streaming
 - spatial-computing
+- spec-driven-development
+- spec-kit
 - spfx
+- spiffe
 - spreadsheets
 - spring
 - spring-boot
 - spring-framework
 - sql
 - sql-tuning
+- sqlalchemy
 - sre
+- ssdlc
+- sse
 - ssg
 - ssl
-- sso
 - ssr
+- ssrf
 - stack-trace
 - standards
+- starlette
 - state-management
 - static-analysis
 - statistics
 - stl
 - streaming
 - stress-testing
+- stride
 - structured-output
+- structurizr
 - student-analytics
 - student-engagement
 - stun
 - subscriptions
 - supplier-management
 - supply-chain
+- supply-chain-security
 - support
 - sustainability
 - sustainable-agriculture
@@ -905,6 +1052,7 @@ tags:
 - system-design
 - systems-programming
 - tableau
+- taint-tracking
 - talent-management
 - tauri
 - tax
@@ -922,20 +1070,28 @@ tags:
 - terraform
 - test-automation
 - test-coverage
+- test-doubles
 - test-first
+- test-oracle
 - testing
 - threat-detection
+- threat-model-as-code
+- threat-modeling
 - ticketing
 - tidyverse
+- tldraw
 - tls
+- token-exchange
 - tokens
 - tool-use
 - trace-viewer
+- traceability
 - traces
 - trading
 - traffic-management
 - transaction-monitoring
-- trust-services
+- trust-boundaries
+- trust-services-criteria
 - turn
 - type-hints
 - type-system
@@ -952,10 +1108,15 @@ tags:
 - unreal-engine
 - urllc
 - utilities
+- uvicorn
+- valuation
+- variant-analysis
 - vault
 - vector-search
 - vehicle
+- vendor-risk
 - vercel
+- verification
 - version-control
 - vessel
 - veterinary
@@ -977,8 +1138,6 @@ tags:
 - vue
 - vue3
 - vulnerability
-- vulnerability-assessment
-- vulnerability-detection
 - vulnerability-management
 - waf
 - warehouse
@@ -995,6 +1154,7 @@ tags:
 - web3
 - web3js
 - webassembly
+- webauthn
 - webdriver
 - webrtc
 - widgets
@@ -1006,13 +1166,17 @@ tags:
 - workers
 - workflow
 - workflows
+- workload-identity
+- wstg
 - xcode
 - xlsx
 - xpath
 - xr
+- xss
 - zero-trust
 - zig
 - zio
+- ztna
 categories:
   ai:
   - &id005
@@ -1047,11 +1211,11 @@ categories:
     references:
     - references/ORCHESTRATION.md
     - references/SECURITY.md
-    file_size: 29921
-    total_lines: 764
+    file_size: 29650
+    total_lines: 765
     code_examples: 24
     code_lines: 311
-  - &id007
+  - &id008
     name: ai-architect-expert
     version: 1.1.0
     category: ai
@@ -1071,11 +1235,11 @@ categories:
     - Edit
     path: ai/ai-architect-expert/SKILL.md
     references: []
-    file_size: 11553
-    total_lines: 393
+    file_size: 11181
+    total_lines: 394
     code_examples: 4
     code_lines: 285
-  - &id008
+  - &id009
     name: ai-engineer-expert
     version: 1.1.0
     category: ai
@@ -1096,11 +1260,11 @@ categories:
     - Bash(python:*)
     path: ai/ai-engineer-expert/SKILL.md
     references: []
-    file_size: 13686
-    total_lines: 459
+    file_size: 13248
+    total_lines: 460
     code_examples: 5
     code_lines: 347
-  - &id043
+  - &id046
     name: data-science-expert
     version: 1.1.0
     category: ai
@@ -1122,11 +1286,11 @@ categories:
     - Bash(python:*)
     path: ai/data-science-expert/SKILL.md
     references: []
-    file_size: 13073
-    total_lines: 408
+    file_size: 12686
+    total_lines: 409
     code_examples: 4
     code_lines: 299
-  - &id099
+  - &id103
     name: llm-engineering-expert
     version: 1.0.0
     category: ai
@@ -1157,11 +1321,11 @@ categories:
     references:
     - references/EVALUATION.md
     - references/PROMPT_PATTERNS.md
-    file_size: 24833
-    total_lines: 677
+    file_size: 24576
+    total_lines: 678
     code_examples: 18
     code_lines: 262
-  - &id110
+  - &id114
     name: ml-expert
     version: 1.1.0
     category: ai
@@ -1182,11 +1346,11 @@ categories:
     - Bash(python:*)
     path: ai/ml-expert/SKILL.md
     references: []
-    file_size: 11242
-    total_lines: 371
+    file_size: 10892
+    total_lines: 372
     code_examples: 4
     code_lines: 262
-  - &id137
+  - &id142
     name: rag-expert
     version: 1.0.0
     category: ai
@@ -1218,12 +1382,12 @@ categories:
     references:
     - references/ADVANCED_RETRIEVAL.md
     - references/VECTOR_STORES.md
-    file_size: 25444
-    total_lines: 623
+    file_size: 25175
+    total_lines: 624
     code_examples: 18
     code_lines: 175
   api:
-  - &id014
+  - &id015
     name: api-design-expert
     version: 1.1.0
     category: api
@@ -1243,37 +1407,11 @@ categories:
     - Edit
     path: api/api-design-expert/SKILL.md
     references: []
-    file_size: 13987
-    total_lines: 492
+    file_size: 13516
+    total_lines: 493
     code_examples: 6
     code_lines: 368
-  - &id063
-    name: fastapi-expert
-    version: 1.1.0
-    category: api
-    description: Expert-level FastAPI development for high-performance Python APIs
-      with async support. Use when the user mentions Python, API, async, REST, OpenAPI,
-      or Pydantic, or when the task involves FastAPI Features.
-    tags:
-    - fastapi
-    - python
-    - api
-    - async
-    - rest
-    - openapi
-    - pydantic
-    allowed_tools:
-    - Read
-    - Write
-    - Edit
-    - Bash(python:*, pip:*, uvicorn:*)
-    path: api/fastapi-expert/SKILL.md
-    references: []
-    file_size: 8332
-    total_lines: 299
-    code_examples: 7
-    code_lines: 220
-  - &id075
+  - &id079
     name: graphql-expert
     version: 1.1.0
     category: api
@@ -1299,11 +1437,11 @@ categories:
     - references/BEST_PRACTICES.md
     - references/MODERN_GRAPHQL_DEVELOPMENT.md
     - references/PATTERNS.md
-    file_size: 22448
-    total_lines: 969
+    file_size: 22243
+    total_lines: 970
     code_examples: 14
     code_lines: 800
-  - &id076
+  - &id080
     name: grpc-expert
     version: 1.1.0
     category: api
@@ -1323,11 +1461,11 @@ categories:
     - Edit
     path: api/grpc-expert/SKILL.md
     references: []
-    file_size: 10760
-    total_lines: 434
+    file_size: 10347
+    total_lines: 435
     code_examples: 4
     code_lines: 328
-  - &id108
+  - &id112
     name: microservices-expert
     version: 1.1.0
     category: api
@@ -1346,11 +1484,11 @@ categories:
     - Edit
     path: api/microservices-expert/SKILL.md
     references: []
-    file_size: 14776
-    total_lines: 498
+    file_size: 14299
+    total_lines: 499
     code_examples: 5
     code_lines: 386
-  - &id119
+  - &id123
     name: openapi-expert
     version: 1.1.0
     category: api
@@ -1373,12 +1511,12 @@ categories:
     path: api/openapi-expert/SKILL.md
     references:
     - references/BASIC_OPENAPI_SPECIFICATION.md
-    file_size: 11770
-    total_lines: 522
+    file_size: 13716
+    total_lines: 555
     code_examples: 6
     code_lines: 430
   cloud:
-  - &id018
+  - &id020
     name: aws-expert
     version: 1.1.0
     category: cloud
@@ -1402,11 +1540,11 @@ categories:
     path: cloud/aws-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 18493
-    total_lines: 735
+    file_size: 21735
+    total_lines: 786
     code_examples: 22
     code_lines: 559
-  - &id019
+  - &id021
     name: azure-expert
     version: 1.1.0
     category: cloud
@@ -1425,12 +1563,13 @@ categories:
     - Edit
     - Bash(az:*)
     path: cloud/azure-expert/SKILL.md
-    references: []
-    file_size: 4199
-    total_lines: 177
-    code_examples: 4
-    code_lines: 111
-  - &id030
+    references:
+    - references/PLATFORM_MODEL.md
+    file_size: 19236
+    total_lines: 461
+    code_examples: 7
+    code_lines: 170
+  - &id033
     name: cloudflare-expert
     version: 1.1.0
     category: cloud
@@ -1452,11 +1591,11 @@ categories:
     references:
     - references/DURABLE_OBJECTS.md
     - references/REQUEST_RESPONSE_HANDLING.md
-    file_size: 15067
-    total_lines: 638
+    file_size: 14662
+    total_lines: 639
     code_examples: 8
     code_lines: 501
-  - &id070
+  - &id074
     name: gcp-expert
     version: 1.1.0
     category: cloud
@@ -1474,13 +1613,14 @@ categories:
     - Edit
     - Bash(gcloud:*)
     path: cloud/gcp-expert/SKILL.md
-    references: []
-    file_size: 4272
-    total_lines: 190
-    code_examples: 5
-    code_lines: 122
+    references:
+    - references/PLATFORM_MODEL.md
+    file_size: 19131
+    total_lines: 461
+    code_examples: 8
+    code_lines: 171
   data:
-  - &id009
+  - &id010
     name: airflow-expert
     version: 1.1.0
     category: data
@@ -1510,7 +1650,7 @@ categories:
     total_lines: 917
     code_examples: 17
     code_lines: 751
-  - &id010
+  - &id011
     name: analytical-databases-expert
     version: 1.0.0
     category: data
@@ -1540,11 +1680,11 @@ categories:
     path: data/analytical-databases-expert/SKILL.md
     references:
     - references/MODELLING.md
-    file_size: 19903
-    total_lines: 496
+    file_size: 19650
+    total_lines: 497
     code_examples: 14
     code_lines: 174
-  - &id042
+  - &id045
     name: data-mesh-expert
     version: 1.1.0
     category: data
@@ -1574,7 +1714,7 @@ categories:
     total_lines: 1055
     code_examples: 12
     code_lines: 901
-  - &id044
+  - &id047
     name: databricks-expert
     version: 1.1.0
     category: data
@@ -1604,7 +1744,7 @@ categories:
     total_lines: 779
     code_examples: 18
     code_lines: 613
-  - &id045
+  - &id048
     name: dbt-expert
     version: 1.1.0
     category: data
@@ -1634,7 +1774,7 @@ categories:
     total_lines: 989
     code_examples: 22
     code_lines: 805
-  - &id058
+  - &id061
     name: elasticsearch-expert
     version: 2.0.0
     category: data
@@ -1653,12 +1793,13 @@ categories:
     - Edit
     - Bash(python:*, python3:*, pip:*, pytest:*)
     path: data/elasticsearch-expert/SKILL.md
-    references: []
-    file_size: 4168
-    total_lines: 189
-    code_examples: 3
-    code_lines: 128
-  - &id093
+    references:
+    - references/INDEXING_AND_QUERYING.md
+    file_size: 18403
+    total_lines: 481
+    code_examples: 8
+    code_lines: 208
+  - &id097
     name: kafka-expert
     version: 1.1.0
     category: data
@@ -1677,12 +1818,13 @@ categories:
     - Edit
     - Bash(kafka:*)
     path: data/kafka-expert/SKILL.md
-    references: []
-    file_size: 2971
-    total_lines: 127
-    code_examples: 3
-    code_lines: 65
-  - &id102
+    references:
+    - references/STREAMING_MODEL.md
+    file_size: 18430
+    total_lines: 409
+    code_examples: 7
+    code_lines: 135
+  - &id106
     name: looker-expert
     version: 1.1.0
     category: data
@@ -1711,7 +1853,7 @@ categories:
     total_lines: 966
     code_examples: 18
     code_lines: 795
-  - &id111
+  - &id115
     name: mongodb-expert
     version: 1.1.0
     category: data
@@ -1735,11 +1877,11 @@ categories:
     path: data/mongodb-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 14351
-    total_lines: 706
+    file_size: 17783
+    total_lines: 761
     code_examples: 29
     code_lines: 542
-  - &id113
+  - &id117
     name: mysql-expert
     version: 1.0.0
     category: data
@@ -1769,11 +1911,11 @@ categories:
     path: data/mysql-expert/SKILL.md
     references:
     - references/OPERATIONS.md
-    file_size: 20586
-    total_lines: 535
+    file_size: 20314
+    total_lines: 536
     code_examples: 26
     code_lines: 209
-  - &id127
+  - &id132
     name: postgresql-expert
     version: 1.1.0
     category: data
@@ -1797,11 +1939,11 @@ categories:
     path: data/postgresql-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 19551
-    total_lines: 814
+    file_size: 22448
+    total_lines: 864
     code_examples: 24
     code_lines: 667
-  - &id128
+  - &id133
     name: powerbi-expert
     version: 1.1.0
     category: data
@@ -1831,7 +1973,7 @@ categories:
     total_lines: 907
     code_examples: 24
     code_lines: 719
-  - &id141
+  - &id146
     name: redis-expert
     version: 1.1.0
     category: data
@@ -1855,11 +1997,11 @@ categories:
     references:
     - references/BEST_PRACTICES.md
     - references/NODE_JS_CLIENT_IOREDIS.md
-    file_size: 18230
-    total_lines: 773
+    file_size: 17967
+    total_lines: 774
     code_examples: 21
     code_lines: 585
-  - &id163
+  - &id171
     name: snowflake-expert
     version: 1.1.0
     category: data
@@ -1888,7 +2030,7 @@ categories:
     total_lines: 745
     code_examples: 23
     code_lines: 562
-  - &id167
+  - &id175
     name: sql-expert
     version: 1.1.0
     category: data
@@ -1912,11 +2054,11 @@ categories:
     path: data/sql-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 21932
-    total_lines: 894
+    file_size: 24902
+    total_lines: 946
     code_examples: 22
     code_lines: 759
-  - &id171
+  - &id179
     name: stream-processing-expert
     version: 1.0.0
     category: data
@@ -1946,11 +2088,11 @@ categories:
     path: data/stream-processing-expert/SKILL.md
     references:
     - references/OPERATIONS.md
-    file_size: 21253
-    total_lines: 535
+    file_size: 20964
+    total_lines: 536
     code_examples: 19
     code_lines: 196
-  - &id176
+  - &id184
     name: tableau-expert
     version: 1.1.0
     category: data
@@ -2011,11 +2153,79 @@ categories:
     path: design/accessibility-expert/SKILL.md
     references:
     - references/COMPONENTS.md
-    file_size: 22157
-    total_lines: 694
+    file_size: 21821
+    total_lines: 695
     code_examples: 30
     code_lines: 339
-  - &id047
+  - &id016
+    name: architecture-diagram-expert
+    version: 1.0.0
+    category: design
+    description: Designs, generates, converts and audits architecture diagrams of
+      every kind — C4, cloud and multi-cloud topologies with official AWS/Azure/GCP/Kubernetes
+      icons, network diagrams (subnets, CIDR, zones, firewall flows), sequence, DFD/threat
+      models, ER, event-driven, RAG and agentic systems, BPMN, ArchiMate, Wardley
+      — in draw.io, Excalidraw, tldraw, Mermaid, D2, PlantUML/C4-PlantUML, Structurizr,
+      LikeC4, Graphviz, nwdiag, BPMN 2.0 and ArchiMate exchange. One neutral model
+      renders to all of them with a real layout, every output proven by the real renderer;
+      lossless import back from draw.io, Excalidraw, tldraw and Mermaid; verified
+      icon catalogue; audit harness. Use whenever someone asks for an architecture,
+      infrastructure, network, cloud, deployment, sequence or data-flow diagram or
+      schema, wants one converted, reviewed, reproduced from a screenshot or kept
+      in sync with the code — even if they only say "draw", "schéma", "diagramme",
+      "draw.io", "Excalidraw", "tldraw", "Mermaid" or paste an image of a diagram.
+    tags:
+    - architecture-diagrams
+    - c4-model
+    - drawio
+    - excalidraw
+    - tldraw
+    - mermaid
+    - d2
+    - plantuml
+    - structurizr
+    - likec4
+    - graphviz
+    - network-diagrams
+    - cloud-icons
+    - aws
+    - azure
+    - gcp
+    - kubernetes
+    - threat-modeling
+    - docs-as-code
+    - accessibility
+    allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Grep
+    - Glob
+    - Bash(python:*, python3:*, pip:*, npm:*, npx:*, node:*, mmdc:*, d2:*, java:*,
+      plantuml:*, dot:*, drawio:*, xvfb-run:*, likec4:*, docker:*, git:*)
+    path: design/architecture-diagram-expert/SKILL.md
+    references:
+    - references/ai-generation.md
+    - references/c4-model.md
+    - references/d2-graphviz-and-others.md
+    - references/diagram-catalog.md
+    - references/docs-as-code.md
+    - references/drawio.md
+    - references/excalidraw.md
+    - references/fundamentals.md
+    - references/icons.md
+    - references/mermaid.md
+    - references/network-diagrams.md
+    - references/plantuml-c4.md
+    - references/structurizr-likec4.md
+    - references/tldraw.md
+    - references/tool-selection.md
+    - references/visual-language.md
+    file_size: 347960
+    total_lines: 3892
+    code_examples: 46
+    code_lines: 2008
+  - &id050
     name: design-expert
     version: 1.1.0
     category: design
@@ -2035,12 +2245,234 @@ categories:
     - Edit
     path: design/design-expert/SKILL.md
     references: []
-    file_size: 9242
-    total_lines: 352
+    file_size: 8911
+    total_lines: 353
     code_examples: 5
     code_lines: 240
+  - &id130
+    name: piccia-expert
+    version: 1.0.0
+    category: design
+    description: 'Conduit et audite un travail avec PICCIA (Plan, Implement, Control,
+      Correct, Improve, Add) : critères vérifiables et oracle indépendant avant toute
+      réalisation, Control permanent avant / pendant / après (y compris sur tests
+      et métriques), routage de chaque écart vers la plus petite boucle compétente,
+      séparation Correct / Improve / Add, recontrôle après tout changement, sortie
+      explicite. Mode léger ou complet selon le risque, dossier de preuve audité par
+      un harnais exécutable, protocole anti-preuve-synthétique et hooks pour agents
+      IA, intégrations SDD, BDD, TDD, ADR, Lean/PDCA, CI/CD, SRE, ISO 9001. Logiciel
+      comme projets de vie (budget, apprentissage, déménagement, travaux). Use when
+      the user says PICCIA or PICIA, wants to structure a project, a bug fix, a refactor,
+      an optimization, a feature addition, a delivery or a Definition of Done with
+      acceptance criteria and evidence, or when an agent must prove a task is finished
+      without scope creep.'
+    tags:
+    - piccia
+    - methodology
+    - verification
+    - acceptance-criteria
+    - evidence
+    - test-oracle
+    - continuous-control
+    - corrective-action
+    - continuous-improvement
+    - scope-control
+    - definition-of-done
+    - pdca
+    - ai-agents
+    - project-management
+    allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Grep
+    - Glob
+    - Bash(python:*, python3:*, pytest:*, git:*)
+    path: design/piccia-expert/SKILL.md
+    references:
+    - references/agents.md
+    - references/anti-motifs.md
+    - references/control-preuves.md
+    - references/exemples.md
+    - references/fondamentaux.md
+    - references/hors-logiciel.md
+    - references/integrations.md
+    - references/plan-criteres.md
+    - references/referentiel.md
+    - references/risque.md
+    - references/routage-ecarts.md
+    file_size: 142117
+    total_lines: 1896
+    code_examples: 4
+    code_lines: 41
+  - &id159
+    name: sdd-expert
+    version: 1.0.0
+    category: design
+    description: Runs Spec-Driven Development end to end — an executable specification,
+      not a chat transcript, is the source of truth a coding agent builds from. Covers
+      the six-gate loop (constitution → spec → clarify → plan → tasks → implement
+      → converge), EARS requirement syntax, the ISO/IEC/IEEE 29148 quality characteristics,
+      acceptance criteria that become the test list, file-disjoint parallel task waves,
+      ID-based traceability from user story to commit, agent guardrails enforced by
+      hooks, and an executable audit harness. Use when the user mentions a spec.md,
+      a PRD, requirements, acceptance criteria, EARS, traceability, a constitution,
+      GitHub Spec Kit or AWS Kiro, or when the task involves writing, reviewing, clarifying,
+      planning, decomposing, tracing or auditing a specification, reconciling code
+      that has drifted from its spec, or handing a capability to agents to build.
+    tags:
+    - spec-driven-development
+    - sdd
+    - requirements
+    - ears
+    - acceptance-criteria
+    - traceability
+    - spec-kit
+    - kiro
+    - agent-orchestration
+    - governance
+    allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Grep
+    - Glob
+    - Bash(python:*, python3:*, git:*)
+    path: design/sdd-expert/SKILL.md
+    references:
+    - references/acceptance.md
+    - references/agent-loop.md
+    - references/anti-patterns.md
+    - references/design-plan.md
+    - references/discovery.md
+    - references/fundamentals.md
+    - references/governance.md
+    - references/requirements.md
+    - references/tasks.md
+    - references/toolchain.md
+    - references/traceability.md
+    - references/workflow.md
+    file_size: 334262
+    total_lines: 3954
+    code_examples: 60
+    code_lines: 749
+  - &id160
+    name: sdlc-expert
+    version: 1.0.0
+    category: design
+    description: Designs, runs and audits the software development life cycle end
+      to end — the system that carries a demand from intake to disposal and leaves
+      evidence behind it. Covers nine phases with named exit gates, an R0–R4 risk
+      dial that sets ceremony proportionally, ISO/IEC/IEEE 12207 and ISO/IEC 25010:2023
+      as the normative vocabulary, trunk-based CI with reproducible builds, release
+      engineering (deploy ≠ release, progressive delivery, expand/contract migrations,
+      rehearsed rollback), supply-chain assurance (SLSA provenance, SBOM, signing,
+      admission verification), security placed phase by phase, compliance as a pipeline
+      by-product, SRE operation and the DORA metrics. Use when the user mentions CI/CD,
+      a branching model, a release, rollback or deployment strategy, feature flags,
+      environments, SBOM or provenance, security gates, an SLO or on-call rotation,
+      an incident or post-mortem, DORA metrics, a definition of done or a phase gate,
+      or when the task involves how software gets built, shipped, operated or audited.
+    tags:
+    - sdlc
+    - devops
+    - ci-cd
+    - release-engineering
+    - supply-chain-security
+    - slsa
+    - sbom
+    - compliance
+    - cyber-resilience-act
+    - sre
+    - dora-metrics
+    - governance
+    - iso-12207
+    - iso-25010
+    allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Grep
+    - Glob
+    - Bash(python:*, python3:*, git:*)
+    path: design/sdlc-expert/SKILL.md
+    references:
+    - references/ai-in-sdlc.md
+    - references/anti-patterns.md
+    - references/build-pipeline.md
+    - references/compliance.md
+    - references/fundamentals.md
+    - references/govern.md
+    - references/lifecycle-models.md
+    - references/metrics.md
+    - references/operate-learn.md
+    - references/quality-model.md
+    - references/release-deploy.md
+    - references/security.md
+    - references/supply-chain.md
+    file_size: 349255
+    total_lines: 3420
+    code_examples: 18
+    code_lines: 290
+  - &id186
+    name: tdd-expert
+    version: 1.0.0
+    category: design
+    description: Drives, rescues and audits test suites with real test-driven development
+      — Kent Beck's canonical loop (test list → one test → make it pass → refactor),
+      not the ritual version. Covers the red- green-refactor state machine with per-phase
+      forbidden actions, the classicist/mockist decision, test naming and structure,
+      the test-double taxonomy and a mocking policy that stops at process boundaries,
+      boundary-value and failure-mode analysis, property-based and mutation testing,
+      approval and characterization tests for legacy code, determinism rules that
+      make flakiness impossible rather than tolerable, suite-shape and runtime budgets,
+      and the ways a coding agent makes a test pass without making the code right.
+      Use when the user mentions a unit test, a failing or flaky test, a mock, a fixture,
+      a snapshot, coverage, red-green-refactor, mutation testing or a characterization
+      test, or when the task involves adding tests, diagnosing a broken suite or covering
+      legacy code.
+    tags:
+    - tdd
+    - testing
+    - red-green-refactor
+    - unit-tests
+    - mocking
+    - test-doubles
+    - property-based-testing
+    - mutation-testing
+    - flaky-tests
+    - legacy-code
+    - pytest
+    - vitest
+    - junit
+    allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Grep
+    - Glob
+    - Bash(python:*, python3:*, pip:*, pytest:*, npm:*, npx:*, pnpm:*, vitest:*, go:*,
+      gradle:*, mvn:*, git:*)
+    path: design/tdd-expert/SKILL.md
+    references:
+    - references/agent-loop.md
+    - references/beyond-examples.md
+    - references/canon-tdd.md
+    - references/doubles.md
+    - references/flakiness.md
+    - references/fundamentals.md
+    - references/legacy.md
+    - references/schools.md
+    - references/scope-strategy.md
+    - references/test-design.md
+    - references/test-list.md
+    - references/toolchain.md
+    file_size: 273050
+    total_lines: 4017
+    code_examples: 72
+    code_lines: 973
   devops:
-  - &id013
+  - &id014
     name: ansible-expert
     version: 1.1.0
     category: devops
@@ -2065,11 +2497,11 @@ categories:
     - references/BEST_PRACTICES.md
     - references/PLAYBOOKS.md
     - references/ROLES.md
-    file_size: 19999
-    total_lines: 861
+    file_size: 19575
+    total_lines: 862
     code_examples: 21
     code_lines: 667
-  - &id015
+  - &id017
     name: argocd-expert
     version: 1.1.0
     category: devops
@@ -2098,7 +2530,7 @@ categories:
     total_lines: 782
     code_examples: 29
     code_lines: 605
-  - &id027
+  - &id029
     name: cicd-expert
     version: 1.1.0
     category: devops
@@ -2123,11 +2555,11 @@ categories:
     references:
     - references/GITHUB_ACTIONS.md
     - references/JENKINS.md
-    file_size: 21902
-    total_lines: 885
+    file_size: 21610
+    total_lines: 886
     code_examples: 11
     code_lines: 721
-  - &id048
+  - &id051
     name: devops-expert
     version: 2.0.0
     category: devops
@@ -2147,11 +2579,11 @@ categories:
     - Bash(python:*, python3:*, pip:*, pytest:*)
     path: devops/devops-expert/SKILL.md
     references: []
-    file_size: 14014
-    total_lines: 497
+    file_size: 13538
+    total_lines: 498
     code_examples: 5
     code_lines: 383
-  - &id051
+  - &id054
     name: docker-expert
     version: 1.1.0
     category: devops
@@ -2174,7 +2606,7 @@ categories:
     total_lines: 625
     code_examples: 22
     code_lines: 451
-  - &id074
+  - &id078
     name: grafana-expert
     version: 1.1.0
     category: devops
@@ -2203,7 +2635,7 @@ categories:
     total_lines: 918
     code_examples: 29
     code_lines: 743
-  - &id080
+  - &id084
     name: helm-expert
     version: 1.1.0
     category: devops
@@ -2232,7 +2664,7 @@ categories:
     total_lines: 770
     code_examples: 24
     code_lines: 615
-  - &id088
+  - &id092
     name: istio-expert
     version: 1.1.0
     category: devops
@@ -2262,7 +2694,7 @@ categories:
     total_lines: 768
     code_examples: 24
     code_lines: 609
-  - &id095
+  - &id099
     name: kubernetes-expert
     version: 1.1.0
     category: devops
@@ -2287,11 +2719,11 @@ categories:
     path: devops/kubernetes-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 21368
-    total_lines: 1032
+    file_size: 24544
+    total_lines: 1088
     code_examples: 33
     code_lines: 845
-  - &id098
+  - &id102
     name: linkerd-expert
     version: 1.1.0
     category: devops
@@ -2320,7 +2752,7 @@ categories:
     total_lines: 746
     code_examples: 36
     code_lines: 548
-  - &id112
+  - &id116
     name: monitoring-expert
     version: 1.1.0
     category: devops
@@ -2347,11 +2779,11 @@ categories:
     references:
     - references/APPLICATION_INSTRUMENTATION.md
     - references/PROMETHEUS.md
-    file_size: 22386
-    total_lines: 910
+    file_size: 21952
+    total_lines: 911
     code_examples: 15
     code_lines: 728
-  - &id116
+  - &id120
     name: nginx-expert
     version: 1.1.0
     category: devops
@@ -2375,11 +2807,11 @@ categories:
     path: devops/nginx-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 17802
-    total_lines: 801
+    file_size: 21117
+    total_lines: 855
     code_examples: 32
     code_lines: 630
-  - &id123
+  - &id127
     name: performance-expert
     version: 2.0.0
     category: devops
@@ -2400,11 +2832,11 @@ categories:
     - Bash(python:*, python3:*, pip:*, pytest:*)
     path: devops/performance-expert/SKILL.md
     references: []
-    file_size: 12406
-    total_lines: 474
+    file_size: 11953
+    total_lines: 475
     code_examples: 5
     code_lines: 352
-  - &id129
+  - &id134
     name: prometheus-expert
     version: 1.1.0
     category: devops
@@ -2433,7 +2865,7 @@ categories:
     total_lines: 758
     code_examples: 21
     code_lines: 608
-  - &id168
+  - &id176
     name: sre-expert
     version: 2.0.0
     category: devops
@@ -2455,11 +2887,11 @@ categories:
     - Bash(python:*, python3:*, pip:*, pytest:*)
     path: devops/sre-expert/SKILL.md
     references: []
-    file_size: 14482
-    total_lines: 482
+    file_size: 14021
+    total_lines: 483
     code_examples: 4
     code_lines: 370
-  - &id181
+  - &id190
     name: terraform-expert
     version: 1.1.0
     category: devops
@@ -2483,8 +2915,8 @@ categories:
     path: devops/terraform-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 22302
-    total_lines: 1047
+    file_size: 25344
+    total_lines: 1101
     code_examples: 27
     code_lines: 895
   domains:
@@ -2516,8 +2948,8 @@ categories:
     path: domains/5g-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 25800
-    total_lines: 747
+    file_size: 25646
+    total_lines: 748
     code_examples: 2
     code_lines: 560
   - &id004
@@ -2543,8 +2975,8 @@ categories:
     path: domains/aerospace-expert/SKILL.md
     references:
     - references/FLIGHT_MANAGEMENT_SYSTEM.md
-    file_size: 27102
-    total_lines: 781
+    file_size: 26700
+    total_lines: 782
     code_examples: 3
     code_lines: 646
   - &id006
@@ -2575,11 +3007,11 @@ categories:
     path: domains/agtech-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 27280
-    total_lines: 832
-    code_examples: 1
-    code_lines: 609
-  - &id017
+    file_size: 29966
+    total_lines: 919
+    code_examples: 2
+    code_lines: 689
+  - &id019
     name: automotive-expert
     version: 1.1.0
     category: domains
@@ -2601,11 +3033,11 @@ categories:
     path: domains/automotive-expert/SKILL.md
     references:
     - references/FLEET_MANAGEMENT_SYSTEM.md
-    file_size: 26911
-    total_lines: 781
+    file_size: 26510
+    total_lines: 782
     code_examples: 3
     code_lines: 646
-  - &id022
+  - &id024
     name: biotech-expert
     version: 1.1.0
     category: domains
@@ -2632,11 +3064,11 @@ categories:
     path: domains/biotech-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 20607
+    file_size: 20438
     total_lines: 652
     code_examples: 2
     code_lines: 444
-  - &id023
+  - &id025
     name: blockchain-expert
     version: 1.1.0
     category: domains
@@ -2657,11 +3089,11 @@ categories:
     - Edit
     path: domains/blockchain-expert/SKILL.md
     references: []
-    file_size: 12124
-    total_lines: 419
+    file_size: 11726
+    total_lines: 420
     code_examples: 3
     code_lines: 313
-  - &id025
+  - &id027
     name: business-intelligence-expert
     version: 1.1.0
     category: domains
@@ -2686,11 +3118,11 @@ categories:
     path: domains/business-intelligence-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 29746
-    total_lines: 906
+    file_size: 29576
+    total_lines: 907
     code_examples: 3
     code_lines: 700
-  - &id028
+  - &id030
     name: cleantech-expert
     version: 1.1.0
     category: domains
@@ -2718,11 +3150,11 @@ categories:
     path: domains/cleantech-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 29598
-    total_lines: 842
-    code_examples: 1
-    code_lines: 611
-  - &id034
+    file_size: 31898
+    total_lines: 921
+    code_examples: 2
+    code_lines: 683
+  - &id037
     name: construction-expert
     version: 1.1.0
     category: domains
@@ -2743,11 +3175,11 @@ categories:
     path: domains/construction-expert/SKILL.md
     references:
     - references/PROJECT_MANAGEMENT_SYSTEM.md
-    file_size: 21859
-    total_lines: 639
+    file_size: 21531
+    total_lines: 640
     code_examples: 3
     code_lines: 504
-  - &id038
+  - &id041
     name: customer-support-expert
     version: 1.1.0
     category: domains
@@ -2771,11 +3203,11 @@ categories:
     path: domains/customer-support-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 24330
-    total_lines: 709
+    file_size: 24180
+    total_lines: 710
     code_examples: 3
     code_lines: 523
-  - &id039
+  - &id042
     name: cybersecurity-expert
     version: 1.1.0
     category: domains
@@ -2802,11 +3234,11 @@ categories:
     path: domains/cybersecurity-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 29439
-    total_lines: 843
+    file_size: 29275
+    total_lines: 844
     code_examples: 3
     code_lines: 643
-  - &id053
+  - &id056
     name: dynamics365-expert
     version: 1.1.0
     category: domains
@@ -2836,11 +3268,11 @@ categories:
     path: domains/dynamics365-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 23803
-    total_lines: 718
+    file_size: 23653
+    total_lines: 719
     code_examples: 3
     code_lines: 532
-  - &id054
+  - &id057
     name: e-learning-expert
     version: 1.1.0
     category: domains
@@ -2864,11 +3296,11 @@ categories:
     path: domains/e-learning-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 28180
-    total_lines: 821
+    file_size: 28022
+    total_lines: 822
     code_examples: 3
     code_lines: 627
-  - &id055
+  - &id058
     name: edge-computing-expert
     version: 1.1.0
     category: domains
@@ -2893,11 +3325,11 @@ categories:
     path: domains/edge-computing-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 29702
-    total_lines: 889
+    file_size: 29538
+    total_lines: 890
     code_examples: 2
     code_lines: 692
-  - &id056
+  - &id059
     name: edtech-expert
     version: 1.1.0
     category: domains
@@ -2923,11 +3355,11 @@ categories:
     path: domains/edtech-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 27012
-    total_lines: 813
-    code_examples: 1
-    code_lines: 543
-  - &id057
+    file_size: 30106
+    total_lines: 908
+    code_examples: 2
+    code_lines: 631
+  - &id060
     name: education-expert
     version: 2.0.0
     category: domains
@@ -2946,11 +3378,11 @@ categories:
     - Edit
     path: domains/education-expert/SKILL.md
     references: []
-    file_size: 12867
-    total_lines: 414
+    file_size: 12474
+    total_lines: 415
     code_examples: 4
     code_lines: 321
-  - &id061
+  - &id064
     name: energy-expert
     version: 1.1.0
     category: domains
@@ -2972,11 +3404,11 @@ categories:
     path: domains/energy-expert/SKILL.md
     references:
     - references/SMART_GRID_MONITORING_SYSTEM.md
-    file_size: 20943
-    total_lines: 630
+    file_size: 20480
+    total_lines: 631
     code_examples: 4
     code_lines: 497
-  - &id062
+  - &id066
     name: farming-expert
     version: 2.0.0
     category: domains
@@ -2996,36 +3428,73 @@ categories:
     - Edit
     path: domains/farming-expert/SKILL.md
     references: []
-    file_size: 14000
-    total_lines: 411
+    file_size: 13610
+    total_lines: 412
     code_examples: 4
     code_lines: 319
-  - &id064
+  - &id068
     name: finance-expert
-    version: 2.0.0
+    version: 3.0.0
     category: domains
-    description: Expert-level financial systems, FinTech, banking, payments, and financial
-      technology. Use when the user mentions fintech, banking, payments, trading,
-      or accounting, or when the task involves Financial Systems, FinTech Stack, Key
-      Challenges, or Data Handling.
+    description: Designs, operates and audits systems that hold, move, account for
+      and report money — ledgers, payments, banking and open finance, reconciliation
+      and close, risk, fraud, AML, markets and portfolio accounting, and corporate
+      finance/FP&A. Brings a normative money model (minor units, rounding and allocation
+      policy, FX, ISO 4217), a double-entry ledger contract (chart of accounts, posting
+      rules, immutability, corrections by reversal), delivery semantics for money
+      events (idempotency keys, at-least-once webhooks, holds and settlement finality),
+      reconciliation and period close, controls (limits, separation of duties, approvals,
+      audit trail), the regulatory map (PCI DSS, PSD2/PSD3, SOX, IFRS 15/9, Basel,
+      MiCA, DORA, AML/KYC), and two audit harnesses. Use when a task touches an amount
+      of money — a balance, a charge, a refund, a payout, a transfer, an invoice,
+      a fee, a tax, an FX conversion, an interest accrual, a journal entry, a trial
+      balance, a settlement file, a chargeback, a P&L, an ARR number, a valuation
+      model.
     tags:
     - finance
-    - fintech
-    - banking
-    - payments
-    - trading
+    - ledger
+    - double-entry
     - accounting
+    - payments
+    - banking
+    - open-banking
+    - reconciliation
+    - fx
+    - risk
+    - fraud
+    - aml
+    - kyc
+    - compliance
+    - fpa
+    - valuation
+    - trading
     allowed_tools:
     - Read
     - Write
     - Edit
+    - Bash
+    - Grep
+    - Glob
+    - WebSearch
     path: domains/finance-expert/SKILL.md
-    references: []
-    file_size: 15045
-    total_lines: 423
-    code_examples: 5
-    code_lines: 252
-  - &id066
+    references:
+    - references/architecture-ops.md
+    - references/banking-open-finance.md
+    - references/compliance-regulatory.md
+    - references/corporate-finance.md
+    - references/financial-crime-model-governance.md
+    - references/foundations.md
+    - references/ledger.md
+    - references/markets-trading.md
+    - references/money-arithmetic.md
+    - references/payments.md
+    - references/reconciliation-close.md
+    - references/risk-fraud-credit.md
+    file_size: 974599
+    total_lines: 9512
+    code_examples: 117
+    code_lines: 1909
+  - &id070
     name: fintech-expert
     version: 1.1.0
     category: domains
@@ -3053,11 +3522,11 @@ categories:
     path: domains/fintech-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 23443
-    total_lines: 724
-    code_examples: 1
-    code_lines: 522
-  - &id069
+    file_size: 26439
+    total_lines: 817
+    code_examples: 2
+    code_lines: 608
+  - &id073
     name: gaming-expert
     version: 1.1.0
     category: domains
@@ -3083,11 +3552,11 @@ categories:
     path: domains/gaming-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 25938
-    total_lines: 796
+    file_size: 25780
+    total_lines: 797
     code_examples: 4
     code_lines: 599
-  - &id078
+  - &id082
     name: healthcare-expert
     version: 2.0.0
     category: domains
@@ -3109,11 +3578,11 @@ categories:
     path: domains/healthcare-expert/SKILL.md
     references:
     - references/ELECTRONIC_HEALTH_RECORD_SYSTEM.md
-    file_size: 15127
-    total_lines: 516
+    file_size: 14775
+    total_lines: 517
     code_examples: 4
     code_lines: 397
-  - &id079
+  - &id083
     name: healthtech-expert
     version: 1.1.0
     category: domains
@@ -3138,11 +3607,11 @@ categories:
     path: domains/healthtech-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 30244
-    total_lines: 896
-    code_examples: 1
-    code_lines: 620
-  - &id081
+    file_size: 34060
+    total_lines: 1037
+    code_examples: 3
+    code_lines: 749
+  - &id085
     name: hospitality-expert
     version: 1.1.0
     category: domains
@@ -3163,11 +3632,11 @@ categories:
     path: domains/hospitality-expert/SKILL.md
     references:
     - references/PROPERTY_MANAGEMENT_SYSTEM.md
-    file_size: 23367
-    total_lines: 706
+    file_size: 23022
+    total_lines: 707
     code_examples: 3
     code_lines: 572
-  - &id082
+  - &id086
     name: hr-tech-expert
     version: 1.1.0
     category: domains
@@ -3191,11 +3660,11 @@ categories:
     path: domains/hr-tech-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 22350
-    total_lines: 661
+    file_size: 22203
+    total_lines: 662
     code_examples: 3
     code_lines: 478
-  - &id085
+  - &id089
     name: insurance-expert
     version: 1.1.0
     category: domains
@@ -3218,11 +3687,11 @@ categories:
     path: domains/insurance-expert/SKILL.md
     references:
     - references/POLICY_ADMINISTRATION_SYSTEM.md
-    file_size: 24027
-    total_lines: 728
+    file_size: 23623
+    total_lines: 729
     code_examples: 3
     code_lines: 594
-  - &id087
+  - &id091
     name: iot-expert
     version: 1.1.0
     category: domains
@@ -3243,11 +3712,11 @@ categories:
     - Edit
     path: domains/iot-expert/SKILL.md
     references: []
-    file_size: 12891
-    total_lines: 441
+    file_size: 12471
+    total_lines: 442
     code_examples: 4
     code_lines: 334
-  - &id097
+  - &id101
     name: legaltech-expert
     version: 1.1.0
     category: domains
@@ -3275,11 +3744,11 @@ categories:
     path: domains/legaltech-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 32984
-    total_lines: 989
-    code_examples: 1
-    code_lines: 594
-  - &id101
+    file_size: 36491
+    total_lines: 1100
+    code_examples: 2
+    code_lines: 698
+  - &id105
     name: logistics-expert
     version: 2.0.0
     category: domains
@@ -3299,11 +3768,11 @@ categories:
     - Edit
     path: domains/logistics-expert/SKILL.md
     references: []
-    file_size: 14465
-    total_lines: 483
+    file_size: 14003
+    total_lines: 484
     code_examples: 4
     code_lines: 392
-  - &id103
+  - &id107
     name: manufacturing-expert
     version: 1.1.0
     category: domains
@@ -3325,11 +3794,11 @@ categories:
     path: domains/manufacturing-expert/SKILL.md
     references:
     - references/MANUFACTURING_EXECUTION_SYSTEM_MES.md
-    file_size: 25522
-    total_lines: 752
+    file_size: 25055
+    total_lines: 753
     code_examples: 4
     code_lines: 619
-  - &id104
+  - &id108
     name: maritime-expert
     version: 1.1.0
     category: domains
@@ -3351,11 +3820,11 @@ categories:
     path: domains/maritime-expert/SKILL.md
     references:
     - references/VESSEL_TRACKING_SYSTEM.md
-    file_size: 20248
-    total_lines: 588
+    file_size: 19992
+    total_lines: 589
     code_examples: 3
     code_lines: 453
-  - &id105
+  - &id109
     name: marketing-expert
     version: 1.1.0
     category: domains
@@ -3379,11 +3848,11 @@ categories:
     path: domains/marketing-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 23556
-    total_lines: 695
+    file_size: 23403
+    total_lines: 696
     code_examples: 3
     code_lines: 506
-  - &id106
+  - &id110
     name: media-expert
     version: 1.1.0
     category: domains
@@ -3405,11 +3874,11 @@ categories:
     path: domains/media-expert/SKILL.md
     references:
     - references/CONTENT_MANAGEMENT_SYSTEM.md
-    file_size: 19367
-    total_lines: 608
+    file_size: 19020
+    total_lines: 609
     code_examples: 3
     code_lines: 463
-  - &id107
+  - &id111
     name: metaverse-expert
     version: 1.1.0
     category: domains
@@ -3436,11 +3905,11 @@ categories:
     path: domains/metaverse-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 33421
-    total_lines: 980
+    file_size: 33254
+    total_lines: 981
     code_examples: 3
     code_lines: 777
-  - &id109
+  - &id113
     name: microsoft365-expert
     version: 1.1.0
     category: domains
@@ -3470,11 +3939,11 @@ categories:
     path: domains/microsoft365-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 19239
-    total_lines: 658
+    file_size: 19091
+    total_lines: 659
     code_examples: 4
     code_lines: 471
-  - &id120
+  - &id124
     name: oracle-expert
     version: 1.1.0
     category: domains
@@ -3504,11 +3973,11 @@ categories:
     path: domains/oracle-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 16771
-    total_lines: 576
+    file_size: 16623
+    total_lines: 577
     code_examples: 4
     code_lines: 389
-  - &id124
+  - &id128
     name: pharmaceutical-expert
     version: 1.1.0
     category: domains
@@ -3533,11 +4002,11 @@ categories:
     path: domains/pharmaceutical-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 18868
+    file_size: 18720
     total_lines: 550
     code_examples: 2
     code_lines: 354
-  - &id130
+  - &id135
     name: proptech-expert
     version: 1.1.0
     category: domains
@@ -3563,11 +4032,11 @@ categories:
     path: domains/proptech-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 24840
-    total_lines: 766
-    code_examples: 1
-    code_lines: 569
-  - &id133
+    file_size: 27737
+    total_lines: 864
+    code_examples: 2
+    code_lines: 660
+  - &id138
     name: quality-management-expert
     version: 1.1.0
     category: domains
@@ -3591,11 +4060,11 @@ categories:
     path: domains/quality-management-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 25505
-    total_lines: 757
+    file_size: 25344
+    total_lines: 758
     code_examples: 3
     code_lines: 560
-  - &id134
+  - &id139
     name: quantum-algorithms-expert
     version: 1.1.0
     category: domains
@@ -3621,11 +4090,11 @@ categories:
     path: domains/quantum-algorithms-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 23233
-    total_lines: 739
-    code_examples: 1
-    code_lines: 543
-  - &id140
+    file_size: 25737
+    total_lines: 818
+    code_examples: 2
+    code_lines: 614
+  - &id145
     name: real-estate-expert
     version: 1.1.0
     category: domains
@@ -3647,11 +4116,11 @@ categories:
     path: domains/real-estate-expert/SKILL.md
     references:
     - references/PROPERTY_LISTING_SYSTEM.md
-    file_size: 27052
-    total_lines: 803
+    file_size: 26645
+    total_lines: 804
     code_examples: 3
     code_lines: 669
-  - &id143
+  - &id148
     name: regtech-expert
     version: 1.1.0
     category: domains
@@ -3676,11 +4145,11 @@ categories:
     path: domains/regtech-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 26801
-    total_lines: 806
-    code_examples: 1
-    code_lines: 606
-  - &id146
+    file_size: 29642
+    total_lines: 890
+    code_examples: 2
+    code_lines: 683
+  - &id151
     name: retail-expert
     version: 1.1.0
     category: domains
@@ -3702,11 +4171,11 @@ categories:
     path: domains/retail-expert/SKILL.md
     references:
     - references/POINT_OF_SALE_SYSTEM.md
-    file_size: 24819
-    total_lines: 744
+    file_size: 24406
+    total_lines: 745
     code_examples: 3
     code_lines: 609
-  - &id147
+  - &id152
     name: robotics-expert
     version: 1.1.0
     category: domains
@@ -3733,11 +4202,11 @@ categories:
     path: domains/robotics-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 29733
-    total_lines: 927
+    file_size: 29569
+    total_lines: 928
     code_examples: 3
     code_lines: 727
-  - &id150
+  - &id155
     name: sales-expert
     version: 1.1.0
     category: domains
@@ -3761,11 +4230,11 @@ categories:
     path: domains/sales-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 26133
-    total_lines: 739
+    file_size: 25974
+    total_lines: 740
     code_examples: 3
     code_lines: 544
-  - &id151
+  - &id156
     name: salesforce-expert
     version: 1.1.0
     category: domains
@@ -3796,11 +4265,11 @@ categories:
     path: domains/salesforce-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 15393
-    total_lines: 512
+    file_size: 15244
+    total_lines: 513
     code_examples: 6
     code_lines: 322
-  - &id152
+  - &id157
     name: sap-expert
     version: 1.1.0
     category: domains
@@ -3830,11 +4299,11 @@ categories:
     - WebSearch
     path: domains/sap-expert/SKILL.md
     references: []
-    file_size: 12691
-    total_lines: 448
+    file_size: 12264
+    total_lines: 449
     code_examples: 5
     code_lines: 270
-  - &id157
+  - &id165
     name: serverless-expert
     version: 1.1.0
     category: domains
@@ -3860,11 +4329,11 @@ categories:
     path: domains/serverless-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 23617
-    total_lines: 820
+    file_size: 23451
+    total_lines: 821
     code_examples: 2
     code_lines: 621
-  - &id158
+  - &id166
     name: servicenow-expert
     version: 1.1.0
     category: domains
@@ -3891,11 +4360,11 @@ categories:
     - WebSearch
     path: domains/servicenow-expert/SKILL.md
     references: []
-    file_size: 14097
-    total_lines: 483
+    file_size: 13635
+    total_lines: 484
     code_examples: 8
     code_lines: 303
-  - &id159
+  - &id167
     name: sharepoint-expert
     version: 1.1.0
     category: domains
@@ -3925,11 +4394,11 @@ categories:
     path: domains/sharepoint-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 18764
-    total_lines: 631
+    file_size: 18616
+    total_lines: 632
     code_examples: 4
     code_lines: 446
-  - &id165
+  - &id173
     name: social-media-expert
     version: 1.1.0
     category: domains
@@ -3952,11 +4421,11 @@ categories:
     path: domains/social-media-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 26428
-    total_lines: 774
+    file_size: 26272
+    total_lines: 775
     code_examples: 3
     code_lines: 582
-  - &id170
+  - &id178
     name: stockbreeder-expert
     version: 2.0.0
     category: domains
@@ -3976,11 +4445,11 @@ categories:
     - Edit
     path: domains/stockbreeder-expert/SKILL.md
     references: []
-    file_size: 15528
-    total_lines: 466
+    file_size: 15083
+    total_lines: 467
     code_examples: 4
     code_lines: 373
-  - &id172
+  - &id180
     name: supply-chain-expert
     version: 1.1.0
     category: domains
@@ -4006,11 +4475,11 @@ categories:
     path: domains/supply-chain-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 24914
-    total_lines: 740
+    file_size: 24755
+    total_lines: 741
     code_examples: 3
     code_lines: 545
-  - &id180
+  - &id189
     name: telecommunications-expert
     version: 1.1.0
     category: domains
@@ -4032,11 +4501,11 @@ categories:
     path: domains/telecommunications-expert/SKILL.md
     references:
     - references/NETWORK_MANAGEMENT_SYSTEM.md
-    file_size: 23668
-    total_lines: 730
+    file_size: 23247
+    total_lines: 731
     code_examples: 3
     code_lines: 595
-  - &id183
+  - &id193
     name: trading-expert
     version: 1.1.0
     category: domains
@@ -4058,11 +4527,11 @@ categories:
     - Bash(python:*)
     path: domains/trading-expert/SKILL.md
     references: []
-    file_size: 16134
-    total_lines: 437
+    file_size: 15718
+    total_lines: 438
     code_examples: 4
     code_lines: 316
-  - &id188
+  - &id198
     name: web3-expert
     version: 1.1.0
     category: domains
@@ -4090,11 +4559,11 @@ categories:
     path: domains/web3-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 28241
-    total_lines: 850
+    file_size: 28073
+    total_lines: 851
     code_examples: 3
     code_lines: 646
-  - &id189
+  - &id199
     name: webassembly-expert
     version: 1.1.0
     category: domains
@@ -4121,11 +4590,11 @@ categories:
     path: domains/webassembly-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 22184
-    total_lines: 764
+    file_size: 22019
+    total_lines: 765
     code_examples: 3
     code_lines: 563
-  - &id191
+  - &id201
     name: workday-expert
     version: 1.1.0
     category: domains
@@ -4155,12 +4624,12 @@ categories:
     path: domains/workday-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 18855
-    total_lines: 525
+    file_size: 18705
+    total_lines: 526
     code_examples: 4
     code_lines: 336
   frameworks:
-  - &id011
+  - &id012
     name: android-expert
     version: 1.1.0
     category: frameworks
@@ -4186,11 +4655,11 @@ categories:
     path: frameworks/android-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 21477
-    total_lines: 750
+    file_size: 21292
+    total_lines: 751
     code_examples: 7
     code_lines: 553
-  - &id012
+  - &id013
     name: angular-expert
     version: 1.1.0
     category: frameworks
@@ -4217,11 +4686,11 @@ categories:
     path: frameworks/angular-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 25572
-    total_lines: 996
+    file_size: 25398
+    total_lines: 997
     code_examples: 6
     code_lines: 777
-  - &id050
+  - &id053
     name: django-expert
     version: 1.1.0
     category: frameworks
@@ -4242,11 +4711,11 @@ categories:
     - Bash(python:*, django-admin:*, manage.py:*)
     path: frameworks/django-expert/SKILL.md
     references: []
-    file_size: 11759
-    total_lines: 421
-    code_examples: 9
-    code_lines: 336
-  - &id059
+    file_size: 14494
+    total_lines: 499
+    code_examples: 13
+    code_lines: 373
+  - &id062
     name: electron-expert
     version: 1.1.0
     category: frameworks
@@ -4272,11 +4741,65 @@ categories:
     path: frameworks/electron-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 20389
-    total_lines: 767
+    file_size: 20200
+    total_lines: 768
     code_examples: 6
     code_lines: 560
   - &id067
+    name: fastapi-expert
+    version: 2.0.0
+    category: frameworks
+    description: Builds, reviews, hardens, tests, operates and upgrades production
+      FastAPI services on the current stack (FastAPI 0.14x, Starlette 1.x, Pydantic
+      v2, SQLAlchemy 2 async, Python 3.10+). Brings the execution model and its blocking-call
+      traps, a layering contract (storage never on the wire), dependency lifecycles
+      (lifespan, yield scopes, commit before the response), RFC 9457 errors, PyJWT/pwdlib
+      auth with object-level authorization, bounded pagination, streaming (SSE, JSON
+      Lines, WebSockets), ASGI-level testing, deployment behind proxies, a legacy
+      upgrade path, a runnable service starter and a 58-check audit harness. Use when
+      someone writes, scaffolds, extends, reviews, debugs, tests, secures, deploys
+      or upgrades a FastAPI or Starlette app — a path operation, a Pydantic model,
+      a Depends, a lifespan, an APIRouter, a background task, an SSE or WebSocket
+      endpoint, an async SQLAlchemy session, a TestClient test, uvicorn or `fastapi
+      run` settings — or asks for a new async Python HTTP API.
+    tags:
+    - fastapi
+    - python
+    - api
+    - async
+    - rest
+    - openapi
+    - pydantic
+    - starlette
+    - uvicorn
+    - sqlalchemy
+    - asgi
+    - sse
+    allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Grep
+    - Glob
+    - Bash(python:*, python3:*, pip:*, uv:*, pytest:*, ruff:*, mypy:*, uvicorn:*,
+      fastapi:*)
+    path: frameworks/fastapi-expert/SKILL.md
+    references:
+    - references/architecture.md
+    - references/async-concurrency.md
+    - references/data-sqlalchemy.md
+    - references/dependencies.md
+    - references/deployment-ops.md
+    - references/http-contract.md
+    - references/pydantic.md
+    - references/security.md
+    - references/testing.md
+    - references/upgrade.md
+    file_size: 164160
+    total_lines: 2424
+    code_examples: 58
+    code_lines: 638
+  - &id071
     name: flask-expert
     version: 1.1.0
     category: frameworks
@@ -4297,11 +4820,11 @@ categories:
     path: frameworks/flask-expert/SKILL.md
     references:
     - references/REST_API_WITH_FLASK_RESTFUL.md
-    file_size: 15915
-    total_lines: 593
+    file_size: 15459
+    total_lines: 594
     code_examples: 9
     code_lines: 476
-  - &id068
+  - &id072
     name: flutter-expert
     version: 1.1.0
     category: frameworks
@@ -4326,11 +4849,11 @@ categories:
     path: frameworks/flutter-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 14960
-    total_lines: 530
+    file_size: 14776
+    total_lines: 531
     code_examples: 7
     code_lines: 331
-  - &id086
+  - &id090
     name: ios-expert
     version: 1.1.0
     category: frameworks
@@ -4356,11 +4879,11 @@ categories:
     path: frameworks/ios-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 20248
-    total_lines: 681
+    file_size: 20047
+    total_lines: 682
     code_examples: 7
     code_lines: 475
-  - &id114
+  - &id118
     name: nestjs-expert
     version: 1.0.0
     category: frameworks
@@ -4389,11 +4912,11 @@ categories:
     path: frameworks/nestjs-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 24921
-    total_lines: 843
+    file_size: 25495
+    total_lines: 891
     code_examples: 30
-    code_lines: 587
-  - &id115
+    code_lines: 634
+  - &id119
     name: nextjs-expert
     version: 1.1.0
     category: frameworks
@@ -4421,11 +4944,11 @@ categories:
     path: frameworks/nextjs-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 22605
-    total_lines: 923
+    file_size: 22441
+    total_lines: 924
     code_examples: 7
     code_lines: 711
-  - &id138
+  - &id143
     name: react-expert
     version: 1.1.0
     category: frameworks
@@ -4450,11 +4973,11 @@ categories:
     path: frameworks/react-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 22692
-    total_lines: 949
-    code_examples: 18
-    code_lines: 820
-  - &id139
+    file_size: 26306
+    total_lines: 1050
+    code_examples: 22
+    code_lines: 872
+  - &id144
     name: react-native-expert
     version: 1.1.0
     category: frameworks
@@ -4480,11 +5003,11 @@ categories:
     path: frameworks/react-native-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 18412
-    total_lines: 668
+    file_size: 18208
+    total_lines: 669
     code_examples: 7
     code_lines: 452
-  - &id144
+  - &id149
     name: remix-expert
     version: 1.1.0
     category: frameworks
@@ -4512,11 +5035,11 @@ categories:
     path: frameworks/remix-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 25052
-    total_lines: 985
+    file_size: 24878
+    total_lines: 986
     code_examples: 7
     code_lines: 763
-  - &id166
+  - &id174
     name: spring-boot-expert
     version: 1.1.0
     category: frameworks
@@ -4538,11 +5061,11 @@ categories:
     references:
     - references/SPRING_SECURITY_WITH_JWT.md
     - references/TESTING.md
-    file_size: 19103
-    total_lines: 664
+    file_size: 18700
+    total_lines: 665
     code_examples: 7
     code_lines: 547
-  - &id174
+  - &id182
     name: svelte-expert
     version: 1.1.0
     category: frameworks
@@ -4569,11 +5092,11 @@ categories:
     path: frameworks/svelte-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 19909
-    total_lines: 897
+    file_size: 19743
+    total_lines: 898
     code_examples: 7
     code_lines: 685
-  - &id177
+  - &id185
     name: tauri-expert
     version: 1.1.0
     category: frameworks
@@ -4598,11 +5121,11 @@ categories:
     path: frameworks/tauri-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 20976
-    total_lines: 760
+    file_size: 20784
+    total_lines: 761
     code_examples: 11
     code_lines: 543
-  - &id186
+  - &id196
     name: vitejs-expert
     version: 1.0.0
     category: frameworks
@@ -4632,11 +5155,11 @@ categories:
     path: frameworks/vitejs-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 15960
+    file_size: 16337
     total_lines: 524
     code_examples: 23
     code_lines: 305
-  - &id187
+  - &id197
     name: vue-expert
     version: 1.1.0
     category: frameworks
@@ -4664,12 +5187,12 @@ categories:
     path: frameworks/vue-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 20886
-    total_lines: 913
+    file_size: 20723
+    total_lines: 914
     code_examples: 6
     code_lines: 705
   languages:
-  - &id029
+  - &id031
     name: clojure-expert
     version: 1.1.0
     category: languages
@@ -4697,11 +5220,11 @@ categories:
     path: languages/clojure-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 18107
-    total_lines: 776
+    file_size: 17924
+    total_lines: 777
     code_examples: 6
     code_lines: 548
-  - &id035
+  - &id038
     name: cpp-expert
     version: 1.1.0
     category: languages
@@ -4727,11 +5250,11 @@ categories:
     references:
     - references/BEST_PRACTICES.md
     - references/MODERN_C_SYNTAX.md
-    file_size: 17019
-    total_lines: 703
+    file_size: 16767
+    total_lines: 704
     code_examples: 14
     code_lines: 562
-  - &id037
+  - &id040
     name: csharp-expert
     version: 1.1.0
     category: languages
@@ -4755,11 +5278,11 @@ categories:
     path: languages/csharp-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 26394
-    total_lines: 1030
+    file_size: 29369
+    total_lines: 1081
     code_examples: 23
     code_lines: 887
-  - &id041
+  - &id044
     name: dart-expert
     version: 1.1.0
     category: languages
@@ -4779,11 +5302,11 @@ categories:
     - Bash(dart:*, flutter:*)
     path: languages/dart-expert/SKILL.md
     references: []
-    file_size: 10806
-    total_lines: 500
+    file_size: 10327
+    total_lines: 501
     code_examples: 6
     code_lines: 393
-  - &id060
+  - &id063
     name: elixir-expert
     version: 1.1.0
     category: languages
@@ -4805,11 +5328,11 @@ categories:
     path: languages/elixir-expert/SKILL.md
     references:
     - references/PHOENIX_FRAMEWORK.md
-    file_size: 11357
-    total_lines: 549
+    file_size: 10933
+    total_lines: 550
     code_examples: 7
     code_lines: 419
-  - &id073
+  - &id077
     name: go-expert
     version: 1.1.0
     category: languages
@@ -4834,11 +5357,11 @@ categories:
     path: languages/go-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 19925
-    total_lines: 953
+    file_size: 20266
+    total_lines: 968
     code_examples: 26
     code_lines: 798
-  - &id077
+  - &id081
     name: haskell-expert
     version: 1.1.0
     category: languages
@@ -4866,11 +5389,11 @@ categories:
     path: languages/haskell-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 18060
-    total_lines: 746
+    file_size: 17881
+    total_lines: 747
     code_examples: 6
     code_lines: 522
-  - &id089
+  - &id093
     name: java-expert
     version: 1.1.0
     category: languages
@@ -4895,11 +5418,11 @@ categories:
     path: languages/java-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 24047
-    total_lines: 944
+    file_size: 24493
+    total_lines: 960
     code_examples: 27
     code_lines: 787
-  - &id090
+  - &id094
     name: javascript-expert
     version: 1.1.0
     category: languages
@@ -4926,11 +5449,11 @@ categories:
     references:
     - references/CORE_CONCEPTS.md
     - references/PATTERNS.md
-    file_size: 18692
-    total_lines: 875
+    file_size: 18775
+    total_lines: 887
     code_examples: 32
     code_lines: 686
-  - &id092
+  - &id096
     name: julia-expert
     version: 1.1.0
     category: languages
@@ -4957,11 +5480,11 @@ categories:
     path: languages/julia-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 16404
-    total_lines: 703
+    file_size: 16246
+    total_lines: 704
     code_examples: 6
     code_lines: 500
-  - &id094
+  - &id098
     name: kotlin-expert
     version: 1.1.0
     category: languages
@@ -4982,11 +5505,11 @@ categories:
     - Bash(kotlin:*, gradle:*)
     path: languages/kotlin-expert/SKILL.md
     references: []
-    file_size: 9885
-    total_lines: 401
+    file_size: 9505
+    total_lines: 402
     code_examples: 6
     code_lines: 290
-  - &id117
+  - &id121
     name: nim-expert
     version: 1.1.0
     category: languages
@@ -5012,11 +5535,11 @@ categories:
     path: languages/nim-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 14019
-    total_lines: 558
+    file_size: 13867
+    total_lines: 559
     code_examples: 6
     code_lines: 361
-  - &id118
+  - &id122
     name: nodejs-expert
     version: 1.1.0
     category: languages
@@ -5042,13 +5565,13 @@ categories:
     path: languages/nodejs-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 18801
-    total_lines: 858
+    file_size: 21627
+    total_lines: 907
     code_examples: 23
     code_lines: 713
-  - &id121
+  - &id125
     name: pcl-expert
-    version: 1.1.0
+    version: 1.2.1
     category: languages
     description: Expert in Persona Control Language (PCL) - language design, compiler
       architecture, runtime systems, and ecosystem development. Use when the user
@@ -5081,11 +5604,12 @@ categories:
     references:
     - references/BEST_PRACTICES.md
     - references/CORE_CONCEPTS.md
-    file_size: 22952
-    total_lines: 924
+    - references/EXAMPLES.md
+    file_size: 29053
+    total_lines: 970
     code_examples: 27
-    code_lines: 681
-  - &id125
+    code_lines: 610
+  - &id129
     name: php-expert
     version: 1.1.0
     category: languages
@@ -5109,11 +5633,11 @@ categories:
     references:
     - references/LARAVEL_FRAMEWORK.md
     - references/MODERN_PHP_8_SYNTAX.md
-    file_size: 23565
-    total_lines: 999
+    file_size: 23280
+    total_lines: 1000
     code_examples: 21
     code_lines: 834
-  - &id131
+  - &id136
     name: python-expert
     version: 1.1.0
     category: languages
@@ -5138,11 +5662,11 @@ categories:
     path: languages/python-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 20669
-    total_lines: 843
+    file_size: 21077
+    total_lines: 859
     code_examples: 24
     code_lines: 695
-  - &id136
+  - &id141
     name: r-expert
     version: 1.1.0
     category: languages
@@ -5163,11 +5687,11 @@ categories:
     - Bash(R:*, Rscript:*)
     path: languages/r-expert/SKILL.md
     references: []
-    file_size: 8873
-    total_lines: 437
+    file_size: 8457
+    total_lines: 438
     code_examples: 11
     code_lines: 311
-  - &id148
+  - &id153
     name: ruby-expert
     version: 1.1.0
     category: languages
@@ -5190,11 +5714,11 @@ categories:
     path: languages/ruby-expert/SKILL.md
     references:
     - references/RUBY_ON_RAILS.md
-    file_size: 18313
-    total_lines: 758
+    file_size: 18139
+    total_lines: 762
     code_examples: 15
-    code_lines: 602
-  - &id149
+    code_lines: 605
+  - &id154
     name: rust-expert
     version: 1.1.0
     category: languages
@@ -5218,11 +5742,11 @@ categories:
     path: languages/rust-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 21982
-    total_lines: 1037
+    file_size: 22497
+    total_lines: 1054
     code_examples: 27
     code_lines: 880
-  - &id153
+  - &id158
     name: scala-expert
     version: 1.1.0
     category: languages
@@ -5242,11 +5766,11 @@ categories:
     - Bash(scala:*, sbt:*)
     path: languages/scala-expert/SKILL.md
     references: []
-    file_size: 9664
-    total_lines: 425
+    file_size: 9260
+    total_lines: 426
     code_examples: 6
     code_lines: 309
-  - &id175
+  - &id183
     name: swift-expert
     version: 1.1.0
     category: languages
@@ -5270,11 +5794,11 @@ categories:
     path: languages/swift-expert/SKILL.md
     references:
     - references/SWIFT_SYNTAX.md
-    file_size: 15444
-    total_lines: 655
+    file_size: 15026
+    total_lines: 656
     code_examples: 13
     code_lines: 504
-  - &id184
+  - &id194
     name: typescript-expert
     version: 1.1.0
     category: languages
@@ -5301,7 +5825,7 @@ categories:
     total_lines: 521
     code_examples: 23
     code_lines: 352
-  - &id193
+  - &id203
     name: zig-expert
     version: 1.1.0
     category: languages
@@ -5327,8 +5851,8 @@ categories:
     - Grep
     path: languages/zig-expert/SKILL.md
     references: []
-    file_size: 12857
-    total_lines: 479
+    file_size: 12399
+    total_lines: 480
     code_examples: 6
     code_lines: 286
   professional:
@@ -5352,34 +5876,73 @@ categories:
     - Edit
     path: professional/accountant-expert/SKILL.md
     references: []
-    file_size: 12165
-    total_lines: 352
+    file_size: 11834
+    total_lines: 353
     code_examples: 4
     code_lines: 245
-  - &id020
+  - &id022
     name: banking-expert
-    version: 1.1.0
+    version: 2.0.0
     category: professional
-    description: Expert-level banking systems, core banking, regulations, and banking
-      technology. Use when the user mentions finance, core banking, regulations, or
-      payments, or when the task involves Banking Systems or Key Technologies.
+    description: 'Designs, reviews, migrates and operates the systems of a bank or
+      bank-like institution — core platform and products, deposits and lending, correspondent
+      and instant payments, the balance sheet (ALM, IRRBB, liquidity), capital and
+      the Basel framework, regulatory reporting, the financial- crime programme, operational
+      resilience and bank-fintech partnerships. Invariants: the bank is the system
+      of record for its own liabilities and must reconstruct them unaided; every regulatory
+      parameter is date-versioned reference data, never a constant; every reported
+      figure has lineage to a source system and reconciles to the statements. Includes
+      a prudential ratio harness and an ISO 20022 linter. Use when the subject is
+      a bank as an institution — a core banking migration, a product definition, an
+      interest accrual, a capital or liquidity ratio, COREP/FINREP, an ICAAP/ILAAP,
+      ECL staging, a correspondent payment, a nostro break, a sponsor-bank or BaaS
+      arrangement, deposit insurance, a DORA obligation, a supervisory exam.'
     tags:
     - banking
-    - finance
     - core-banking
-    - regulations
-    - payments
+    - deposits
+    - lending
+    - alm
+    - irrbb
+    - liquidity
+    - basel
+    - capital
+    - regulatory-reporting
+    - aml
+    - resilience
+    - dora
+    - iso20022
+    - correspondent-banking
+    - baas
     allowed_tools:
     - Read
     - Write
     - Edit
+    - Bash
+    - Grep
+    - Glob
+    - WebSearch
+    - WebFetch
     path: professional/banking-expert/SKILL.md
-    references: []
-    file_size: 9205
-    total_lines: 301
-    code_examples: 4
-    code_lines: 211
-  - &id065
+    references:
+    - references/balance-sheet-alm.md
+    - references/bank-partnership-baas.md
+    - references/capital-and-regulation.md
+    - references/core-banking.md
+    - references/credit-impairment-and-problem-exposures.md
+    - references/financial-crime-programme.md
+    - references/lending-credit.md
+    - references/payment-operations-and-controls.md
+    - references/payments-and-messaging.md
+    - references/products-and-servicing.md
+    - references/regulatory-reporting.md
+    - references/reporting-controls-and-frameworks.md
+    - references/resilience-and-operations.md
+    file_size: 1195354
+    total_lines: 10001
+    code_examples: 75
+    code_lines: 1485
+  - &id069
     name: finops-expert
     version: 2.0.0
     category: professional
@@ -5400,11 +5963,11 @@ categories:
     - Bash(python:*, python3:*, pip:*, pytest:*)
     path: professional/finops-expert/SKILL.md
     references: []
-    file_size: 13554
-    total_lines: 410
+    file_size: 13165
+    total_lines: 411
     code_examples: 3
     code_lines: 306
-  - &id096
+  - &id100
     name: lawyer-expert
     version: 1.1.0
     category: professional
@@ -5424,11 +5987,11 @@ categories:
     - Edit
     path: professional/lawyer-expert/SKILL.md
     references: []
-    file_size: 9979
-    total_lines: 327
+    file_size: 9673
+    total_lines: 328
     code_examples: 3
     code_lines: 223
-  - &id169
+  - &id177
     name: standards-expert
     version: 1.1.0
     category: professional
@@ -5448,12 +6011,12 @@ categories:
     - Edit
     path: professional/standards-expert/SKILL.md
     references: []
-    file_size: 14258
-    total_lines: 468
+    file_size: 13811
+    total_lines: 469
     code_examples: 4
     code_lines: 358
   qa:
-  - &id026
+  - &id028
     name: chaos-engineering-expert
     version: 1.1.0
     category: qa
@@ -5483,11 +6046,11 @@ categories:
     path: qa/chaos-engineering-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 15771
-    total_lines: 555
+    file_size: 15623
+    total_lines: 556
     code_examples: 4
     code_lines: 368
-  - &id040
+  - &id043
     name: cypress-expert
     version: 1.1.0
     category: qa
@@ -5518,11 +6081,11 @@ categories:
     path: qa/cypress-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 16872
-    total_lines: 632
+    file_size: 16724
+    total_lines: 633
     code_examples: 7
     code_lines: 436
-  - &id091
+  - &id095
     name: jest-expert
     version: 1.1.0
     category: qa
@@ -5551,11 +6114,11 @@ categories:
     path: qa/jest-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 19772
-    total_lines: 775
+    file_size: 19337
+    total_lines: 782
     code_examples: 8
-    code_lines: 577
-  - &id100
+    code_lines: 583
+  - &id104
     name: load-testing-expert
     version: 1.1.0
     category: qa
@@ -5585,11 +6148,11 @@ categories:
     path: qa/load-testing-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 16793
-    total_lines: 532
+    file_size: 16646
+    total_lines: 533
     code_examples: 4
     code_lines: 346
-  - &id126
+  - &id131
     name: playwright-expert
     version: 1.1.0
     category: qa
@@ -5620,11 +6183,11 @@ categories:
     path: qa/playwright-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 17105
-    total_lines: 593
+    file_size: 16957
+    total_lines: 594
     code_examples: 6
     code_lines: 400
-  - &id132
+  - &id137
     name: qa-expert
     version: 2.0.0
     category: qa
@@ -5645,11 +6208,11 @@ categories:
     - Bash(python:*, python3:*, pip:*, pytest:*)
     path: qa/qa-expert/SKILL.md
     references: []
-    file_size: 12757
-    total_lines: 445
+    file_size: 12333
+    total_lines: 446
     code_examples: 4
     code_lines: 333
-  - &id156
+  - &id164
     name: selenium-expert
     version: 1.1.0
     category: qa
@@ -5680,12 +6243,12 @@ categories:
     path: qa/selenium-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 17071
-    total_lines: 587
+    file_size: 16923
+    total_lines: 588
     code_examples: 6
     code_lines: 396
   scientific:
-  - &id021
+  - &id023
     name: biological-expert
     version: 1.1.0
     category: scientific
@@ -5706,11 +6269,11 @@ categories:
     - Bash(python:*)
     path: scientific/biological-expert/SKILL.md
     references: []
-    file_size: 11709
-    total_lines: 375
+    file_size: 11355
+    total_lines: 376
     code_examples: 4
     code_lines: 266
-  - &id135
+  - &id140
     name: quantum-expert
     version: 1.1.0
     category: scientific
@@ -5730,11 +6293,11 @@ categories:
     - Bash(python:*)
     path: scientific/quantum-expert/SKILL.md
     references: []
-    file_size: 9497
-    total_lines: 343
+    file_size: 9175
+    total_lines: 344
     code_examples: 3
     code_lines: 238
-  - &id145
+  - &id150
     name: research-expert
     version: 1.1.0
     category: scientific
@@ -5754,325 +6317,621 @@ categories:
     - Edit
     path: scientific/research-expert/SKILL.md
     references: []
-    file_size: 11829
-    total_lines: 390
+    file_size: 11460
+    total_lines: 391
     code_examples: 3
     code_lines: 281
   security:
-  - &id016
-    name: audit-expert
-    version: 1.1.0
+  - &id007
+    name: ai-agent-security-expert
+    version: 1.0.0
     category: security
-    description: Expert-level security auditing, compliance, code review, and vulnerability
-      assessment. Use when the user mentions compliance, security review, code review,
-      vulnerability assessment, SOC 2, or GDPR, or when the task involves Audit Types,
-      Audit Frameworks, Audit Process, or Authentication Review.
+    description: 'Secure LLM applications and autonomous agents by architecture rather
+      than by prompt: agent threat models, prompt-injection containment, tool gating,
+      sandboxed code execution, agent identity and delegation, MCP security, RAG and
+      memory poisoning, output handling, cost limits, tracing and AI red teaming.
+      Use when the user mentions LLM security, prompt injection, jailbreak, OWASP
+      LLM or Agentic Top 10, ASI01-ASI10, excessive agency, MCP, tool poisoning, rug
+      pull, lethal trifecta, dual LLM, CaMeL, guardrails, vector store security, agent
+      sandbox, gVisor, Firecracker, token exchange, MITRE ATLAS, garak, PyRIT, promptfoo,
+      NIST AI 600-1 or ISO/IEC 42001, or when the task involves building, reviewing
+      or red-teaming a chatbot, copilot, coding agent, multi-agent system or MCP server.
+      Use it even when security is not mentioned but an LLM can call tools or read
+      untrusted content.'
     tags:
-    - audit
-    - compliance
-    - security-review
-    - code-review
-    - vulnerability-assessment
-    - soc2
-    - gdpr
+    - llm-security
+    - ai-agents
+    - prompt-injection
+    - mcp
+    - owasp-llm-top-10
+    - owasp-agentic-top-10
+    - sandboxing
+    - agent-identity
+    - rag-security
+    - ai-red-teaming
+    - mitre-atlas
     allowed_tools:
     - Read
     - Write
     - Edit
-    - Bash(git:*, grep:*, find:*)
+    - Bash(python3:*, python:*, pip:*, uv:*, docker:*, npx:*, garak:*, promptfoo:*)
+    - Grep
+    - Glob
+    path: security/ai-agent-security-expert/SKILL.md
+    references:
+    - references/AGENTIC_THREATS.md
+    - references/MCP_SECURITY.md
+    - references/RED_TEAM_PLAYBOOK.md
+    - references/SANDBOXING.md
+    file_size: 96665
+    total_lines: 1610
+    code_examples: 16
+    code_lines: 501
+  - &id018
+    name: audit-expert
+    version: 2.0.0
+    category: security
+    description: 'Run security audits and secure code reviews as an evidence-based
+      method: scoping and rules of engagement, evidence standard, risk-based sampling,
+      OWASP ASVS 5.0 verification, severity from CVSS 4.0 plus business context, EPSS
+      and CISA KEV, a finding template with JSON schema, report structure, remediation
+      tracking and retest. Use when the user mentions security audit, code audit,
+      secure code review, security review, ASVS verification, findings, audit report,
+      audit evidence, sampling, CVSS 4.0, EPSS, KEV, SSVC, severity rating, risk acceptance,
+      remediation tracking, retest, SARIF, Semgrep, scope, or rules of engagement,
+      or when the task involves reviewing a codebase or pull request for vulnerabilities,
+      writing up or prioritising findings, or preparing technical evidence for ISO
+      27001, SOC 2, PCI DSS or NIS2 assessors. Use it even when the user only says
+      review this for security.'
+    tags:
+    - audit
+    - secure-code-review
+    - asvs
+    - cvss
+    - epss
+    - kev
+    - findings
+    - evidence
+    - sampling
+    - remediation
+    - sarif
+    - reporting
+    allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Bash(git:*, rg:*, semgrep:*, codeql:*, python3:*, jq:*, sha256sum:*)
+    - Grep
+    - Glob
     path: security/audit-expert/SKILL.md
     references:
     - references/COMPLIANCE_AUDITING.md
     - references/SECURITY_CODE_REVIEW.md
-    file_size: 23391
-    total_lines: 895
-    code_examples: 8
-    code_lines: 743
-  - &id033
-    name: codeql-expert
-    version: 1.1.0
+    file_size: 61646
+    total_lines: 898
+    code_examples: 21
+    code_lines: 221
+  - &id032
+    name: cloud-native-security-expert
+    version: 1.0.0
     category: security
-    description: Expert-level CodeQL for static analysis, vulnerability detection,
-      and security code scanning. Use when the user mentions static analysis, SAST,
-      vulnerability detection, or github security, or when the task involves writing
-      CodeQL queries, building a CodeQL database, taint tracking, or scanning for
-      injection and hardcoded credentials.
+    description: 'Secure cloud accounts, containers and Kubernetes end to end: org-level
+      IAM guardrails, workload identity federation, CSPM and CNAPP, IaC scanning,
+      image and pod hardening, Pod Security Admission, RBAC, admission policy, audit
+      logging, runtime detection and cloud logging baselines. Use when the user mentions
+      AWS, Azure, GCP, SCP, RCP, permission boundary, Entra PIM, org policy, IRSA,
+      EKS Pod Identity, workload identity, CSPM, CNAPP, CIEM, Checkov, Trivy, tfsec,
+      Terraform security, distroless, non-root, seccomp, capabilities, Kubernetes,
+      PSA, PSS, RBAC, NetworkPolicy, ValidatingAdmissionPolicy, CEL, Kyverno, Gatekeeper,
+      etcd encryption, audit policy, CIS benchmark, kube-bench, Falco, Tetragon, eBPF,
+      CloudTrail, IMDSv2 or shared responsibility, or when the task involves hardening
+      a cluster, reviewing a manifest or Terraform, or tracing a cloud attack path.'
+    tags:
+    - cloud-security
+    - kubernetes
+    - containers
+    - iam
+    - cspm
+    - cnapp
+    - iac-scanning
+    - pod-security
+    - admission-control
+    - runtime-security
+    - cis-benchmark
+    allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Bash(kubectl:*, aws:*, az:*, gcloud:*, trivy:*, checkov:*, kube-bench:*, falco:*,
+      terraform:*, tofu:*, python3:*)
+    - Grep
+    - Glob
+    path: security/cloud-native-security-expert/SKILL.md
+    references:
+    - references/CLOUD_BASELINES.md
+    - references/KUBERNETES_HARDENING.md
+    file_size: 94829
+    total_lines: 1551
+    code_examples: 37
+    code_lines: 776
+  - &id036
+    name: codeql-expert
+    version: 2.0.0
+    category: security
+    description: 'Author, run and operationalise CodeQL: build databases (including
+      build-mode none), write path queries with the modern data-flow API, package
+      queries as packs, wire up code scanning in Actions, triage SARIF alerts and
+      run variant analysis. Use when the user mentions CodeQL, QL, code scanning,
+      SAST, taint tracking, data flow, a .ql or .qll or qlpack.yml file, codeql-action,
+      query suites, models-as-data, MRVA, SARIF, Copilot Autofix, or when the task
+      involves finding injection, SSRF or hardcoded-credential flows in source.'
     tags:
     - codeql
-    - static-analysis
     - sast
-    - vulnerability-detection
-    - github-security
+    - static-analysis
+    - code-scanning
+    - taint-tracking
+    - data-flow
+    - ql
+    - variant-analysis
+    - sarif
     allowed_tools:
     - Read
     - Write
     - Edit
-    - Bash(codeql:*, gh:*)
+    - Bash(codeql:*, gh:*, git:*)
+    - Grep
+    - Glob
     path: security/codeql-expert/SKILL.md
-    references: []
-    file_size: 6148
-    total_lines: 251
-    code_examples: 8
-    code_lines: 163
-  - &id036
+    references:
+    - references/CI_INTEGRATION.md
+    - references/QUERY_COOKBOOK.md
+    file_size: 33598
+    total_lines: 844
+    code_examples: 22
+    code_lines: 457
+  - &id039
     name: cryptography-expert
-    version: 1.1.0
+    version: 2.0.0
     category: security
-    description: Expert in cryptographic algorithms, PKI, TLS/SSL, encryption standards,
-      key management, and secure communication protocols. Use when the user mentions
-      encryption, PKI, TLS, SSL, key management, or security, or when the task involves
-      Cryptographic Fundamentals, Public Key Infrastructure, TLS/SSL Protocol, or
-      Modern Cryptography.
+    description: 'Selects, configures and reviews cryptography that survives production:
+      an opinionated algorithm table, AEAD and nonce discipline, KDFs and password
+      hashing, signatures, TLS 1.3 with hybrid post-quantum key exchange, certificate
+      lifecycle automation and a post-quantum migration programme with a CBOM. Use
+      when the user mentions encryption, AES-GCM, ChaCha20, XChaCha20, GCM-SIV, nonce
+      or IV, HKDF, Argon2id, bcrypt, PBKDF2, Ed25519, ECDSA, RSA, TLS, cipher suites,
+      OpenSSL, mTLS, X.509, PKI, ACME, Let''s Encrypt, ARI, OCSP, CRL, pinning, SC-081,
+      47-day certificates, PQC, ML-KEM, ML-DSA, SLH-DSA, X25519MLKEM768, HPKE, CNSA
+      2.0, NIST IR 8547, crypto agility, CBOM, FIPS 140-3, or when the task involves
+      choosing an algorithm, reviewing crypto code, hardening a TLS endpoint, fixing
+      an expiring certificate or planning quantum readiness. Use it even when only
+      "encrypt this" is said.'
     tags:
     - cryptography
-    - encryption
-    - pki
+    - aead
     - tls
-    - ssl
-    - key-management
-    - security
+    - pki
     - certificates
+    - acme
+    - post-quantum
+    - ml-kem
+    - ml-dsa
+    - crypto-agility
+    - cbom
+    - fips-140-3
     allowed_tools:
     - Read
     - Write
     - Edit
-    - Bash
-    - Glob
+    - Bash(openssl:*, python:*, python3:*, go:*, node:*, step:*, certbot:*, lego:*,
+      curl:*)
     - Grep
+    - Glob
     path: security/cryptography-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 20901
-    total_lines: 655
-    code_examples: 5
-    code_lines: 439
-  - &id071
-    name: gdpr-expert
-    version: 1.1.0
+    - references/PQC_MIGRATION.md
+    - references/TLS_PKI.md
+    file_size: 87440
+    total_lines: 1616
+    code_examples: 34
+    code_lines: 738
+  - &id065
+    name: eu-cyber-regulation-expert
+    version: 1.0.0
     category: security
-    description: Expert in GDPR compliance, data protection, privacy by design, consent
-      management, DPO responsibilities, and EU data regulations. Use when the user
-      mentions privacy, data protection, compliance, consent, a DPO, or eu regulation,
-      or when the task involves GDPR Fundamentals, Key Principles, Data Subject Rights,
-      or Privacy by Design.
+    description: 'Turn EU and French cyber regulation into engineering work: applicability
+      decision trees, obligations matrices, incident reporting clocks and control
+      mappings for NIS2, the Cyber Resilience Act, DORA and the AI Act as amended
+      in 2026, with GDPR interplay and ISO 27001 mapping. Use when the user mentions
+      NIS2, NIS 2, loi Résilience, ANSSI, ReCyF, MesServicesCyber, CERT-FR, CRA, Cyber
+      Resilience Act, CE marking, SBOM obligation, vulnerability disclosure, ENISA
+      reporting platform, DORA, TLPT, TIBER-EU, register of information, CTPP, AI
+      Act, AI Omnibus, essential or important entity, management body liability, or
+      24h/72h reporting, or when the task involves deciding whether a company or product
+      is in scope, building a compliance roadmap, writing a CVD policy or security.txt,
+      or computing notification deadlines after an incident. Use it even when only
+      "are we concerned by NIS2" is asked.'
     tags:
-    - gdpr
-    - privacy
-    - data-protection
+    - nis2
+    - cra
+    - dora
+    - ai-act
     - compliance
-    - consent
-    - dpo
-    - eu-regulation
+    - anssi
+    - incident-reporting
+    - sbom
+    - cvd
+    - iso27001
     allowed_tools:
     - Read
     - Write
     - Edit
-    - Bash
-    - Glob
+    - Bash(python3:*, jq:*, curl:*, syft:*, cyclonedx-py:*)
     - Grep
-    path: security/gdpr-expert/SKILL.md
-    references: []
-    file_size: 12872
-    total_lines: 392
-    code_examples: 4
-    code_lines: 199
-  - &id083
-    name: identity-access-expert
-    version: 1.0.0
+    - Glob
+    path: security/eu-cyber-regulation-expert/SKILL.md
+    references:
+    - references/CRA_ENGINEERING.md
+    - references/FRANCE.md
+    - references/OBLIGATIONS_MATRIX.md
+    file_size: 100844
+    total_lines: 1092
+    code_examples: 12
+    code_lines: 253
+  - &id075
+    name: gdpr-expert
+    version: 2.0.0
     category: security
-    description: 'Design authentication and authorisation: OAuth 2.1 and OpenID Connect,
-      session and token handling, RBAC and ABAC, and multi-tenant access control.
-      Use when the user mentions OAuth, OIDC, SAML, SSO, JWT, refresh tokens, PKCE,
-      login flows, sessions, roles and permissions, RBAC or ABAC, or when the task
-      involves securing an API, implementing sign-in, or fixing a broken access control
-      finding.'
+    description: 'Applies the GDPR (RGPD) and French CNIL practice to real systems:
+      lawful bases, ROPA, DPIA, data subject requests, breach notification, processors,
+      transfers, retention, cookies, and privacy-by-design engineering (purpose binding,
+      pseudonymisation, consent ledger, DSAR automation), including AI and personal
+      data. Use when the user mentions GDPR, RGPD, CNIL, EDPB, DPO, personal data,
+      consent, cookie banner, trackers, legitimate interest, ROPA, DPIA, AIPD, DSAR,
+      right to erasure, data breach 72 hours, DPA, Art. 28, sub-processor, SCC, Data
+      Privacy Framework, TIA, retention, pseudonymisation, anonymisation, AI training
+      data, Digital Omnibus, Data Act or DSA overlap, or when the task involves designing,
+      reviewing or documenting processing of personal data. Use it even when privacy
+      is not named but user data is collected, shared, profiled or kept.'
     tags:
+    - gdpr
+    - rgpd
+    - cnil
+    - edpb
+    - privacy
+    - data-protection
+    - consent
+    - cookies
+    - dpia
+    - dsar
+    - international-transfers
+    - privacy-by-design
+    - ai-privacy
+    allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Bash(python3:*, pip:*, sqlite3:*, psql:*, jq:*, curl:*, git:*)
+    - Grep
+    - Glob
+    path: security/gdpr-expert/SKILL.md
+    references:
+    - references/ENGINEERING_PATTERNS.md
+    - references/TEMPLATES.md
+    file_size: 82479
+    total_lines: 1339
+    code_examples: 20
+    code_lines: 767
+  - &id087
+    name: identity-access-expert
+    version: 1.1.0
+    category: security
+    description: 'Designs authentication and authorisation: passkeys and WebAuthn,
+      NIST SP 800-63-4 assurance levels, OAuth 2.1 and OpenID Connect per RFC 9700,
+      sender-constrained tokens (DPoP, mTLS), token exchange and delegation including
+      AI agents acting for users, sessions and continuous access evaluation, RBAC,
+      ABAC, ReBAC and multi-tenant isolation. Use when the user mentions login, sign-in,
+      MFA, passkeys, WebAuthn, FIDO2, passwords, OAuth, OIDC, SAML, SSO, JWT, refresh
+      tokens, PKCE, PAR, DPoP, RFC 9700, RFC 9728, RFC 8693, token exchange, on-behalf-of,
+      agent identity, CAEP, Shared Signals, sessions, roles and permissions, RBAC,
+      ABAC, ReBAC, OPA, Cedar, AuthZEN, tenant isolation, BOLA or IDOR, or when the
+      task involves securing an API, implementing sign-in, delegating access to an
+      agent, or fixing a broken access control finding.'
+    tags:
+    - authentication
+    - passkeys
+    - webauthn
     - oauth
     - oidc
-    - saml
+    - dpop
+    - token-exchange
     - jwt
-    - sso
+    - sessions
     - rbac
     - abac
     - authorisation
-    - sessions
     - multi-tenancy
     allowed_tools:
     - Read
     - Write
     - Edit
-    - Bash(python:*, python3:*, pip:*, npm:*, npx:*, openssl:*, curl:*)
+    - Bash(python:*, python3:*, pip:*, npm:*, npx:*, node:*, openssl:*, curl:*, opa:*)
     - Grep
     - Glob
     path: security/identity-access-expert/SKILL.md
     references:
     - references/PATTERNS.md
-    file_size: 22638
-    total_lines: 601
-    code_examples: 18
-    code_lines: 316
-  - &id084
+    file_size: 63607
+    total_lines: 1366
+    code_examples: 29
+    code_lines: 764
+  - &id088
     name: incident-response-expert
-    version: 1.1.0
+    version: 2.0.0
     category: security
-    description: Expert in security incident response, NIST framework, digital forensics,
-      containment strategies, and recovery procedures. Use when the user mentions
-      forensics, NIST, containment, recovery, or cybersecurity, or when the task involves
-      NIST Incident Response Lifecycle, Incident Classification, Incident Response
-      Workflow, or Forensic Collection.
+    description: 'Runs and prepares security incident response: NIST SP 800-61r3 on
+      CSF 2.0, severity and roles, first-hour triage, containment decisions, evidence
+      collection in order of volatility, cloud and identity incidents, ransomware,
+      crisis communications, regulatory clocks and blameless post-incident review.
+      Use when the user mentions an incident, breach, compromise, ransomware, BEC,
+      token theft, OAuth consent phishing, leaked keys, IR plan, playbook, CSIRT,
+      incident commander, war room, forensics, memory dump, AVML, LiME, Velociraptor,
+      KAPE, UAC, chain of custody, CloudTrail, Entra sign-in logs, NIST 800-61, RFC
+      3227, CERT-FR, ANSSI, GDPR 72h, NIS2 24h, DORA major incident, CRA reporting,
+      MTTD or MTTR, or when the task involves writing an IR plan, triaging an alert,
+      containing an attack or drafting a post-mortem. Use it even when the word incident
+      is not said but something looks compromised.'
     tags:
     - incident-response
     - forensics
-    - nist
-    - containment
-    - recovery
-    - cybersecurity
+    - dfir
+    - nist-800-61r3
+    - csf-2
+    - ransomware
+    - bec
+    - cloud-forensics
+    - chain-of-custody
+    - breach-notification
+    - nis2
+    - dora
+    - postmortem
     allowed_tools:
     - Read
     - Write
     - Edit
-    - Bash
-    - Glob
+    - Bash(python3:*, sha256sum:*, aws:*, az:*, gcloud:*, kubectl:*, jq:*, avml:*,
+      velociraptor:*, log2timeline.py:*, psort.py:*, hayabusa:*, chainsaw:*, vol:*,
+      git:*)
     - Grep
+    - Glob
     path: security/incident-response-expert/SKILL.md
-    references: []
-    file_size: 3119
-    total_lines: 108
-    code_examples: 2
-    code_lines: 38
-  - &id122
+    references:
+    - references/COMMS_TEMPLATES.md
+    - references/FORENSICS.md
+    - references/PLAYBOOKS.md
+    file_size: 77265
+    total_lines: 1252
+    code_examples: 28
+    code_lines: 387
+  - &id126
     name: penetration-testing-expert
-    version: 1.1.0
+    version: 2.0.0
     category: security
-    description: Expert in ethical hacking, penetration testing, OWASP Top 10, vulnerability
-      assessment, exploitation techniques, and security reporting. Use when the user
-      mentions pentesting, ethical hacking, OWASP, vulnerability assessment, exploitation,
-      or security testing, or when the task involves Penetration Testing Fundamentals,
-      OWASP Top 10, Testing Methodologies, or Tools and Frameworks.
+    description: 'Plan and run authorised penetration tests to a recognised methodology
+      and report them so findings get fixed: rules of engagement and scope, OWASP
+      WSTG, PTES, NIST SP 800-115, web and API testing (OWASP API Top 10 2023), network/AD
+      and cloud testing at a methodology level, evidence handling, CVSS v4.0 scoring,
+      reporting and retest. Use when the user mentions a pentest, penetration test,
+      security assessment, rules of engagement, scope, WSTG, PTES, Burp, ZAP, nuclei,
+      ffuf, httpx, nmap, BloodHound, a findings report or CVSS scoring. Offensive
+      work here is always gated by written authorisation and scope.'
     tags:
-    - pentesting
-    - ethical-hacking
-    - owasp
-    - vulnerability-assessment
-    - exploitation
-    - security-testing
-    - metasploit
+    - pentest
+    - penetration-testing
+    - wstg
+    - ptes
+    - owasp-api
+    - cvss
+    - rules-of-engagement
+    - reporting
+    - security-assessment
     allowed_tools:
     - Read
     - Write
     - Edit
-    - Bash
-    - Glob
+    - Bash(nmap:*, httpx:*, ffuf:*, nuclei:*, curl:*, python3:*, jq:*)
     - Grep
+    - Glob
     path: security/penetration-testing-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 17993
-    total_lines: 575
-    code_examples: 6
-    code_lines: 348
-  - &id154
+    - references/REPORT_TEMPLATE.md
+    - references/ROE_TEMPLATE.md
+    file_size: 37906
+    total_lines: 797
+    code_examples: 9
+    code_lines: 272
+  - &id161
     name: secrets-management-expert
-    version: 1.0.0
+    version: 1.1.0
     category: security
-    description: 'Store, distribute, rotate and revoke credentials without ever placing
-      them in source: vaults, cloud secret managers, KMS envelope encryption and dynamic
-      credentials. Use when the user mentions secrets, API keys, credentials, HashiCorp
-      Vault, KMS, key rotation, a leaked or committed secret, .env files, sealed secrets,
-      or when the task involves getting a password out of code, encrypting data at
-      rest, or responding to an exposure.'
+    description: 'Stores, distributes, rotates and revokes credentials without ever
+      placing them in source: workload identity, vaults, cloud secret managers, KMS
+      envelope encryption, dynamic credentials, non-human identity governance and
+      leak response. Use when the user mentions secrets, API keys, tokens, credentials,
+      service accounts, HashiCorp Vault, OpenBao, KMS, AWS Secrets Manager, Azure
+      Key Vault, GCP Secret Manager, External Secrets Operator, Sealed Secrets, SOPS,
+      age, key rotation, .env files, gitleaks, trufflehog, push protection, a leaked
+      or committed secret, OIDC federation in CI, npm or PyPI tokens, non-human identities
+      (NHI), OWASP NHI Top 10, or credentials for AI agents and MCP servers, or when
+      the task involves getting a password out of code, encrypting data at rest, or
+      responding to an exposure.'
     tags:
     - secrets
     - vault
+    - openbao
     - kms
     - credentials
     - rotation
-    - encryption
-    - least-privilege
+    - workload-identity
+    - non-human-identity
+    - leak-response
     - key-management
     allowed_tools:
     - Read
     - Write
     - Edit
-    - Bash(vault:*, aws:*, az:*, gcloud:*, kubectl:*, sops:*, gitleaks:*, git:*, openssl:*)
+    - Bash(vault:*, bao:*, aws:*, az:*, gcloud:*, kubectl:*, sops:*, age:*, gitleaks:*,
+      trufflehog:*, git:*, openssl:*)
     - Grep
     - Glob
     path: security/secrets-management-expert/SKILL.md
     references:
     - references/ENCRYPTION.md
-    file_size: 20708
-    total_lines: 533
-    code_examples: 18
-    code_lines: 196
-  - &id155
+    file_size: 38350
+    total_lines: 720
+    code_examples: 19
+    code_lines: 215
+  - &id162
     name: security-expert
-    version: 1.1.0
+    version: 2.0.0
     category: security
-    description: Expert-level application security, OWASP Top 10, penetration testing,
-      and security best practices. Use when the user mentions OWASP, pentesting, appsec,
-      vulnerability, encryption, or authentication, or when the task involves Security
-      Principles, OWASP Top 10, Security Domains, or Broken Access Control.
+    description: 'Application security hub aligned to OWASP Top 10:2025 and ASVS 5.0:
+      secure coding in TypeScript/Node and Python, access control and SSRF, misconfiguration
+      and security headers, injection and context-aware output encoding, safe file
+      upload, fail-closed error handling, and the secure development lifecycle, routing
+      deep work to specialist skills. Use when the user mentions OWASP, Top 10, ASVS,
+      AppSec, secure coding, XSS, SQL injection, SSRF, CSRF, CSP, nonce, strict-dynamic,
+      Trusted Types, helmet, security headers, HSTS, CORS, file upload, path traversal,
+      deserialisation, error handling, fail open, SSDLC, SAST, DAST, or a vulnerability
+      in their code, or when the task involves hardening a web app or API, fixing
+      a security finding, or deciding which security control applies. Use it even
+      when security is not named but the code handles untrusted input.'
     tags:
-    - security
-    - owasp
-    - pentest
     - appsec
-    - vulnerability
-    - encryption
-    - authentication
+    - owasp-top-10
+    - asvs
+    - secure-coding
+    - xss
+    - injection
+    - ssrf
+    - csp
+    - security-headers
+    - file-upload
+    - error-handling
+    - ssdlc
     allowed_tools:
     - Read
     - Write
     - Edit
-    - Bash(nmap:*, burpsuite:*, zap:*)
+    - Bash(python3:*, node:*, npm:*, npx:*, pip:*, curl:*, semgrep:*, zap:*)
+    - Grep
+    - Glob
     path: security/security-expert/SKILL.md
     references:
     - references/AUTHENTICATION_AUTHORIZATION.md
-    - references/OWASP_TOP_10_VULNERABILITIES.md
-    file_size: 21132
-    total_lines: 815
-    code_examples: 13
-    code_lines: 647
-  - &id164
-    name: soc2-expert
-    version: 1.1.0
+    - references/FILE_UPLOAD_AND_ERROR_HANDLING.md
+    - references/OWASP_TOP_10_2025.md
+    file_size: 77695
+    total_lines: 1515
+    code_examples: 34
+    code_lines: 678
+  - &id163
+    name: security-monitoring-expert
+    version: 1.0.0
     category: security
-    description: Expert in SOC 2 compliance, trust service criteria, audit preparation,
-      controls implementation, and security frameworks. Use when the user mentions
-      compliance, audit, trust services, AICPA, controls, or security framework, or
-      when the task involves Trust Service Criteria, SOC 2 Types, Security Common
-      Criteria, or Control Implementation Framework.
+    description: 'Design security logging and detection engineering end to end: what
+      to log and never log, OCSF-aligned event schemas, log integrity and retention,
+      Sigma detection-as-code with CI tests, MITRE ATT&CK v19 coverage, alert quality
+      metrics, tiered alerting and runbooks, and SIEM, XDR or security data lake architecture.
+      Use when the user mentions SIEM, SOC, Sigma, pySigma, sigma-cli, detection rules,
+      detection engineering, ATT&CK coverage, OCSF, audit logs, CloudTrail, Entra
+      sign-in logs, Kubernetes audit logs, alert fatigue, false positives, MTTD, honeytokens,
+      canary tokens, UEBA, XDR, Splunk, KQL, ES|QL, or OWASP A09, or when the task
+      involves adding security logging to an application, writing or tuning an alert,
+      building a detection pipeline, or proving what the SOC can actually see. Use
+      it even when only "we need monitoring" or "add audit logging" is said.'
     tags:
-    - soc2
-    - compliance
-    - audit
-    - trust-services
-    - aicpa
-    - controls
-    - security-framework
+    - detection-engineering
+    - sigma
+    - siem
+    - logging
+    - ocsf
+    - mitre-attack
+    - alerting
+    - soc
+    - honeytokens
+    - owasp-a09
     allowed_tools:
     - Read
     - Write
     - Edit
-    - Bash
-    - Glob
+    - Bash(python3:*, pip:*, pytest:*, sigma:*, jq:*, aws:*, az:*, gcloud:*, kubectl:*)
     - Grep
+    - Glob
+    path: security/security-monitoring-expert/SKILL.md
+    references:
+    - references/EVENT_CATALOGUE.md
+    - references/SIGMA_COOKBOOK.md
+    file_size: 98670
+    total_lines: 1722
+    code_examples: 31
+    code_lines: 893
+  - &id172
+    name: soc2-expert
+    version: 2.0.0
+    category: security
+    description: 'Plans, scopes, designs and evidences a SOC 2 programme: AICPA Trust
+      Services Criteria (2017, revised points of focus 2022), Type I versus Type II,
+      system description, CUECs and subservice carve-outs, control design for CC1
+      to CC9, real evidence automation with boto3 and the GitHub API, sampling, exceptions
+      and mapping to ISO 27001:2022. Use when the user mentions SOC 2, SOC 1, SOC
+      3, SSAE 18, AT-C 205, AICPA, Trust Services Criteria, TSC, common criteria,
+      CC6, CC7, CC8, Type 1, Type 2, observation window, readiness assessment, system
+      description, DC 200, CUEC, CSOC, carve-out, bridge letter, gap letter, audit
+      evidence, control owner, control matrix, exceptions, qualified opinion, Vanta
+      or Drata style automation, or customer security questionnaires asking for a
+      SOC 2 report, or when the task involves preparing for, scoping, running or remediating
+      a SOC 2 examination.'
+    tags:
+    - soc2
+    - aicpa
+    - trust-services-criteria
+    - attestation
+    - controls
+    - audit-evidence
+    - compliance-automation
+    - iso27001
+    - grc
+    - vendor-risk
+    allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Bash(python3:*, pip:*, aws:*, gh:*, jq:*, git:*)
+    - Grep
+    - Glob
     path: security/soc2-expert/SKILL.md
-    references: []
-    file_size: 12854
-    total_lines: 400
-    code_examples: 2
-    code_lines: 231
-  - &id173
+    references:
+    - references/CONTROL_LIBRARY.md
+    - references/EVIDENCE_AUTOMATION.md
+    file_size: 91009
+    total_lines: 1120
+    code_examples: 9
+    code_lines: 505
+  - &id181
     name: supply-chain-security-expert
-    version: 1.0.0
+    version: 1.1.0
     category: security
     description: 'Secure the path from dependency to deployed artefact: SBOMs, dependency
-      scanning, build provenance, artefact signing and CI/CD integrity. Use when the
-      user mentions supply chain security, SBOM, CycloneDX or SPDX, SCA or dependency
-      scanning, Sigstore or cosign, SLSA, provenance and attestation, a compromised
-      or typosquatted package, or when the task involves hardening a build pipeline
-      or answering a vendor security questionnaire about dependencies.'
+      scanning, build provenance, artefact signing, package-manager hygiene and CI/CD
+      integrity. Use when the user mentions supply chain security, SBOM, CycloneDX
+      or SPDX, SCA or dependency scanning, Sigstore or cosign, SLSA, provenance and
+      attestation, trusted publishing, a compromised or typosquatted package, the
+      Shai-Hulud worm, dependency cooldowns, pinning GitHub Actions by SHA, zizmor,
+      or when the task involves hardening a build pipeline or answering a vendor security
+      questionnaire.'
     tags:
     - supply-chain
     - sbom
@@ -6087,49 +6946,106 @@ categories:
     - Read
     - Write
     - Edit
-    - Bash(npm:*, pip:*, syft:*, grype:*, cosign:*, docker:*, git:*, osv-scanner:*,
-      trivy:*)
+    - Bash(npm:*, pnpm:*, pip:*, uv:*, syft:*, grype:*, cosign:*, docker:*, git:*,
+      gh:*, osv-scanner:*, trivy:*, zizmor:*)
     - Grep
     - Glob
     path: security/supply-chain-security-expert/SKILL.md
     references:
     - references/RESPONSE.md
-    file_size: 19878
-    total_lines: 539
-    code_examples: 21
-    code_lines: 192
+    file_size: 31266
+    total_lines: 728
+    code_examples: 32
+    code_lines: 276
   - &id192
-    name: zero-trust-expert
-    version: 1.1.0
+    name: threat-modeling-expert
+    version: 1.0.0
     category: security
-    description: Expert in zero-trust security architecture, identity verification,
-      micro-segmentation, continuous authentication, and least-privilege access. Use
-      when the user mentions identity, authentication, micro segmentation, least privilege,
-      or security architecture, or when the task involves Zero Trust Principles, Identity
-      and Access Management, Network Segmentation, or Continuous Verification.
+    description: 'Run threat modelling as a design activity ending in owned decisions:
+      DFDs with trust boundaries, STRIDE per element, LINDDUN, PASTA, attack trees,
+      abuse cases, ATT&CK mapping, risk rating, mitigations mapped to ASVS 5.0, and
+      threat-model-as-code gated in CI. Use when the user mentions threat model, STRIDE,
+      LINDDUN, PASTA, DREAD, attack tree, abuse or misuse case, DFD, data flow diagram,
+      trust boundary, Threat Modeling Manifesto, Threat Dragon, pytm, Threagile, OWASP
+      Risk Rating, residual risk, risk acceptance, security design review or architecture
+      risk analysis, or when the task involves designing a new system, feature, integration
+      or AI agent, reviewing a design doc or RFC, scoping a pentest, or deciding which
+      controls a change needs. Use it even when nobody says threat model but a new
+      trust boundary is being created.'
     tags:
-    - zero-trust
-    - identity
-    - authentication
-    - micro-segmentation
-    - least-privilege
-    - security-architecture
+    - threat-modeling
+    - stride
+    - linddun
+    - pasta
+    - attack-trees
+    - dfd
+    - trust-boundaries
+    - risk-rating
+    - asvs
+    - secure-design
+    - threat-model-as-code
     allowed_tools:
     - Read
     - Write
     - Edit
-    - Bash
-    - Glob
+    - Bash(python3:*, python:*, pip:*, dot:*, docker:*, npx:*, threagile:*)
     - Grep
+    - Glob
+    path: security/threat-modeling-expert/SKILL.md
+    references:
+    - references/METHODS.md
+    - references/STRIDE_CATALOGUE.md
+    - references/TEMPLATE.md
+    file_size: 71114
+    total_lines: 1112
+    code_examples: 14
+    code_lines: 264
+  - &id202
+    name: zero-trust-expert
+    version: 2.0.0
+    category: security
+    description: 'Design, migrate to and measure zero trust architectures: NIST SP
+      800-207 policy engine, administrator and enforcement points, CISA ZTMM 2.0 pillars
+      and stages, ZTNA and identity-aware proxies, device posture, microsegmentation,
+      workload identity, continuous evaluation and policy as code. Use when the user
+      mentions zero trust, ZTA, ZTNA, SP 800-207, SP 1800-35, CISA ZTMM, DoD ZT, BeyondCorp,
+      PDP, PEP, VPN replacement, identity-aware proxy, oauth2-proxy, Envoy ext_authz,
+      device posture, conditional access, microsegmentation, east-west traffic, NetworkPolicy,
+      Cilium, service mesh mTLS, SPIFFE, SPIRE, CAEP, Shared Signals, OPA, Rego, Cedar,
+      AuthZEN, or maturity assessment, or when the task involves replacing a VPN,
+      segmenting a flat network, or planning a zero trust roadmap. Use it even when
+      zero trust is not named but lateral movement or implicit network trust is the
+      problem.'
+    tags:
+    - zero-trust
+    - nist-800-207
+    - cisa-ztmm
+    - ztna
+    - microsegmentation
+    - spiffe
+    - policy-as-code
+    - opa
+    - cedar
+    - caep
+    - device-trust
+    allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Bash(opa:*, regal:*, cedar:*, kubectl:*, cilium:*, istioctl:*, spire-server:*,
+      envoy:*, curl:*)
+    - Grep
+    - Glob
     path: security/zero-trust-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 23558
-    total_lines: 779
-    code_examples: 4
-    code_lines: 570
+    - references/MATURITY_ASSESSMENT.md
+    file_size: 93050
+    total_lines: 1797
+    code_examples: 33
+    code_lines: 985
   tools:
-  - &id024
+  - &id026
     name: browser-automation-expert
     version: 1.0.0
     category: tools
@@ -6159,11 +7075,11 @@ categories:
     path: tools/browser-automation-expert/SKILL.md
     references:
     - references/RECIPES.md
-    file_size: 19272
-    total_lines: 552
+    file_size: 18984
+    total_lines: 553
     code_examples: 23
     code_lines: 267
-  - &id031
+  - &id034
     name: code-review-expert
     version: 1.1.0
     category: tools
@@ -6182,11 +7098,11 @@ categories:
     path: tools/code-review-expert/SKILL.md
     references:
     - references/REVIEW_GUIDELINES.md
-    file_size: 13444
-    total_lines: 525
+    file_size: 17650
+    total_lines: 599
     code_examples: 20
-    code_lines: 173
-  - &id049
+    code_lines: 155
+  - &id052
     name: discord-expert
     version: 1.1.0
     category: tools
@@ -6218,11 +7134,11 @@ categories:
     path: tools/discord-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 17245
-    total_lines: 597
+    file_size: 17096
+    total_lines: 598
     code_examples: 2
     code_lines: 415
-  - &id052
+  - &id055
     name: document-processing-expert
     version: 1.0.0
     category: tools
@@ -6254,11 +7170,11 @@ categories:
     path: tools/document-processing-expert/SKILL.md
     references:
     - references/LIBRARIES.md
-    file_size: 19949
-    total_lines: 539
+    file_size: 19674
+    total_lines: 540
     code_examples: 19
     code_lines: 252
-  - &id072
+  - &id076
     name: git-expert
     version: 1.1.0
     category: tools
@@ -6281,11 +7197,11 @@ categories:
     path: tools/git-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 16781
-    total_lines: 751
+    file_size: 19533
+    total_lines: 801
     code_examples: 31
     code_lines: 580
-  - &id160
+  - &id168
     name: skill-creator-expert
     version: 1.1.0
     category: tools
@@ -6308,11 +7224,11 @@ categories:
     path: tools/skill-creator-expert/SKILL.md
     references:
     - references/SKILL_CREATION_FRAMEWORK.md
-    file_size: 23380
-    total_lines: 877
+    file_size: 25709
+    total_lines: 918
     code_examples: 9
     code_lines: 708
-  - &id161
+  - &id169
     name: skill-router
     version: 1.0.0
     category: tools
@@ -6335,11 +7251,11 @@ categories:
     - Bash(python:*, jq:*)
     path: tools/skill-router/SKILL.md
     references: []
-    file_size: 10709
-    total_lines: 202
+    file_size: 10528
+    total_lines: 203
     code_examples: 2
     code_lines: 17
-  - &id162
+  - &id170
     name: slack-expert
     version: 1.1.0
     category: tools
@@ -6369,11 +7285,11 @@ categories:
     path: tools/slack-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 17199
-    total_lines: 617
+    file_size: 17051
+    total_lines: 618
     code_examples: 3
     code_lines: 433
-  - &id179
+  - &id188
     name: teams-expert
     version: 1.1.0
     category: tools
@@ -6402,11 +7318,11 @@ categories:
     path: tools/teams-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 14647
-    total_lines: 538
+    file_size: 14500
+    total_lines: 539
     code_examples: 3
     code_lines: 355
-  - &id182
+  - &id191
     name: testing-expert
     version: 1.1.0
     category: tools
@@ -6431,11 +7347,11 @@ categories:
     path: tools/testing-expert/SKILL.md
     references:
     - references/CORE_CONCEPTS.md
-    file_size: 29683
-    total_lines: 1093
+    file_size: 33008
+    total_lines: 1150
     code_examples: 22
     code_lines: 938
-  - &id185
+  - &id195
     name: video-streaming-expert
     version: 1.1.0
     category: tools
@@ -6468,11 +7384,11 @@ categories:
     path: tools/video-streaming-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 19526
-    total_lines: 709
+    file_size: 19375
+    total_lines: 710
     code_examples: 5
     code_lines: 516
-  - &id190
+  - &id200
     name: webrtc-expert
     version: 1.1.0
     category: tools
@@ -6503,12 +7419,12 @@ categories:
     path: tools/webrtc-expert/SKILL.md
     references:
     - references/EXAMPLES.md
-    file_size: 18332
-    total_lines: 709
+    file_size: 18184
+    total_lines: 710
     code_examples: 7
     code_lines: 517
   workflows:
-  - &id032
+  - &id035
     name: code-review-workflow
     version: 1.0.0
     category: workflows
@@ -6534,11 +7450,11 @@ categories:
     path: workflows/code-review-workflow/SKILL.md
     references:
     - references/CHECKLISTS.md
-    file_size: 15417
-    total_lines: 376
+    file_size: 15209
+    total_lines: 377
     code_examples: 5
     code_lines: 41
-  - &id046
+  - &id049
     name: debugging-workflow
     version: 1.0.0
     category: workflows
@@ -6569,11 +7485,11 @@ categories:
     references:
     - references/PRODUCTION.md
     - references/TOOLKIT.md
-    file_size: 25063
-    total_lines: 700
+    file_size: 24805
+    total_lines: 701
     code_examples: 26
     code_lines: 228
-  - &id142
+  - &id147
     name: refactoring-workflow
     version: 1.0.0
     category: workflows
@@ -6603,11 +7519,11 @@ categories:
     references:
     - references/LARGE_SCALE.md
     - references/TRANSFORMATIONS.md
-    file_size: 23315
-    total_lines: 658
+    file_size: 23096
+    total_lines: 659
     code_examples: 16
     code_lines: 165
-  - &id178
+  - &id187
     name: tdd-workflow
     version: 1.0.0
     category: workflows
@@ -6638,8 +7554,8 @@ categories:
     references:
     - references/EXAMPLES.md
     - references/LEGACY_CODE.md
-    file_size: 23040
-    total_lines: 691
+    file_size: 22824
+    total_lines: 692
     code_examples: 30
     code_lines: 253
 skills:
@@ -6836,3 +7752,13 @@ skills:
 - *id191
 - *id192
 - *id193
+- *id194
+- *id195
+- *id196
+- *id197
+- *id198
+- *id199
+- *id200
+- *id201
+- *id202
+- *id203

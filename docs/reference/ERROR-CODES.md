@@ -7,6 +7,7 @@ This document provides a comprehensive reference for all error and warning codes
 - [Parse Errors (`E_PARSE_*`)](#parse-errors)
 - [Type Errors (`E_TYPE_*`)](#type-errors)
 - [Semantic Errors (`E_SEMANTIC_*`)](#semantic-errors)
+- [Code Generation Errors (`E_CODEGEN_*`)](#code-generation-errors)
 - [Runtime Errors (`E_RUNTIME_*`)](#runtime-errors)
 - [Workflow Errors (`E_WORKFLOW_*`)](#workflow-errors)
 - [Validation Errors (`E_VALIDATION_*`)](#validation-errors)
@@ -66,6 +67,47 @@ rest of the block, the declaration around it and the declarations after it
 are still read and reported. The declaration's own `}` is never reported as an
 unexpected token, and a declaration that failed before its body opened is
 skipped to its own closing `}`, not to the first `}` inside it.
+
+**A declaration read past an error is not loaded.** Recovery keeps the
+declaration and drops the item that failed — which is not the declaration the
+file wrote. A router rule whose predicate failed used to keep its `route:`,
+match every request, and receive every request from a host that called
+`parse()` then `Runtime.load()` without reading the errors. The parser now
+marks such a declaration (`recovered` on the statement, carried through
+`export` and onto the module holding it), and `Runtime.load`, every swap and
+save entry, every target and the document writers refuse a marked declaration
+whole: `Runtime.load refuses a program the reader resumed past an error
+(ADR-076 C1)`, naming each marked node's kind and place — no name, no text of
+the source. The JSON, YAML and Markdown reader marks a declaration it built
+over a refused field the same way.
+
+An error can also take its statement with it — `persona D extends A with B`,
+`context X { }`, stray tokens at the head of a file, a document constant or
+router whose name is refused: no declaration is left to mark. So `parse()` and
+the document reader also mark the **program** whenever they report an error
+(a warning marks nothing), every rebuild of a program — the import merge
+included — carries the mark, and the same consumers refuse it, naming
+`Program` and its place. Fix the errors `parse()` returned — `pcl check` lists
+them.
+
+**Forms older documents taught** (ADR-076). Each is refused at the place it
+is written, with the form that works; neither text copies anything written
+in the file:
+
+| Written                                                | Message                                                 | Suggestion                                                                                                                   |
+| ------------------------------------------------------ | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `steps: [A, (B \|\| C), merge(consensus)]`             | `` `steps` is an expression of steps, not a list ``     | ``Write `steps: A -> (B \|\| C) -> merge(consensus)` — `->` runs in order, `( \|\| )` in parallel``                          |
+| `workflow W { A -> B -> C }`                           | `` A workflow's steps go after `steps:` ``              | `` Write `steps: A -> B -> C` ``                                                                                             |
+| `fallback_chain: [B, C]` in a router                   | `` `fallback_chain` is not a router member ``           | ``A router names one `fallback:`. A chain of backups is a workflow's `fallback:`, or `providers { }` for models``            |
+| `quorum 2` in a team                                   | `` `quorum` takes ":" and a share of the team ``        | `` quorum is required/total: `quorum: 2/3` ``                                                                                |
+| `quorum: 2` in a team                                  | `` `quorum` is a share of the team, not a count ``      | `` quorum is required/total: `quorum: 2/3` ``                                                                                |
+| `context Session { … }` at the top of a file or module | `` `context` is a persona setting, not a declaration `` | `` Write `context: standard` in the persona; what a persona sees of a session is `memory { }`, what it shares `share { }` `` |
+| `persona D extends A with B`, `persona D with B`       | `PCL has no mixins`                                     | ``Compose skill fragments with `requires(A, B)`, check a shape with `implements I`; `extends` takes one parent (ADR-010)``   |
+
+A router rule's `condition:` and `confidence_threshold:` and a team's
+`config { }` are no longer parse errors: they are read so that the analyzer
+can name them — [E_SEMANTIC_051](#e_semantic_051-unknown-routing-field-or-value)
+and [E_SEMANTIC_139](#e_semantic_139-unknown-team-property).
 
 ---
 
@@ -169,9 +211,11 @@ Postfix iteration bound "(20)" on "<->" is deprecated because it is ambiguous wi
 
 **Severity**: Error · **Emitted by**: the lexer
 
-**Description**: A string or template literal contains an escape the lexer does not know (`\q`) or a malformed one (`\x` without two hex digits). The diagnostic starts at the opening quote. The literal is still read to its closing quote, so one bad escape is one diagnostic — it is not followed by an [E_PARSE_005](#e_parse_005-unterminated-string) for a string that is closed — and every bad escape of the literal is reported.
+**Description**: A string or template literal contains an escape the lexer does not know (`\q`, `\p` in `"C:\path"`) or a malformed one (`\x` without two hex digits). The diagnostic spans the escape, from its backslash. Its message names the form — `Unknown escape sequence. Valid escapes are …`, `Invalid hex escape sequence: \x takes exactly two hexadecimal digits` — and never copies a character of the string: a string may hold what should not reach a log. The literal is still read to its closing quote, so one bad escape is one diagnostic — it is not followed by an [E_PARSE_005](#e_parse_005-unterminated-string) for a string that is closed — and every bad escape of the literal is reported.
 
-**Quick Fix**: Use one of `\n`, `\t`, `\r`, `\b`, `\f`, `\v`, `\0`, `\\`, `\'`, `\"`, `` \` ``, `\$`, `\xHH`, `\uHHHH` or `\u{H…}`.
+**PCL has no raw strings.** `r"C:\path"` — an `r` touching the quote — is one diagnostic, `PCL has no raw strings`, spanning the `r` and the string; nothing inside it is reported as an escape. `r "x"`, with a space, is a name followed by a string, and is not this diagnostic. A third string syntax would express nothing `"…"` with `\\` and a file read verbatim do not (ADR-076 D4).
+
+**Quick Fix**: Both diagnostics suggest the two ways to keep a backslash: escape it as `\\` (`"C:\\path"`), or keep a backslash-heavy text in a file — `const X from "./x.md"` reads it verbatim, with no escape processed ([LANGUAGE.md](LANGUAGE.md)). The escapes a string may hold are `\n`, `\t`, `\r`, `\b`, `\f`, `\v`, `\0`, `\\`, `\'`, `\"`, `` \` ``, `\$`, `\xHH`, `\uHHHH` and `\u{H…}`.
 
 ---
 
@@ -301,7 +345,11 @@ Type errors occur when type checking fails during semantic analysis.
 **Description**: A value, or a declaration, of the wrong type where its position requires another:
 
 - a constraint operator that does not apply to the field's type — `<`, `<=`, `>`, `>=` on a non-numeric field or against a non-numeric value, `matches` on a field that is not a `String`;
-- a team member or workflow step naming something that is not a persona, a team (or, for a step, a workflow) — a `type`, for instance;
+- a team member naming something that is not a persona — a `type`, for instance (a team is [E_SEMANTIC_232](#e_semantic_232-nested-team)); a workflow step naming something that is not a persona, a team or a workflow;
+- a team's `primary:` naming something that is not a persona — a team listed as a member included (`Inner is a team, not a persona`): the primary is the one persona whose answer `merge: primary` keeps;
+- a string compared, in a condition, with an enum-typed value when it spells a member's name — `input.channel == "Sms"`: in a condition a member is written as itself, `Channel.Sms`, the one spelling, which follows the member if it is renamed (ADR-043 D7). The message never repeats the string;
+- a `String`-typed value — a field declared `String` or `Option<String>`, an input that is a `String` — compared, by `==` or `!=`, with an enum member or an enum-typed value, on either side: `input.c == Channel.Sms` with `input: { c: String }`. A run carries a member's name, while a `String` may carry any text — the member's value among them, which never matches. Reported on the comparison; the fix types the value by the enum (`input: { c: Channel }`, or `Review::Channel` for an imported one, its path as written). The message repeats no value. Checked where the compared value's type is declared — a workflow `when:`; a step's `if … then` or `loop … until` condition reads a value no declaration types, and is not checked;
+- a typed constant whose value, written out as JSON, does not conform to its declared type (ADR-072 D1) — checked by the verifier a workflow input is, so nothing is coerced: `null` outside `Option<T>` (`const X: String = null`), a field the type does not declare (`const X: { a: Int } = { a: 1, b: 2 }`), a `Set` item repeated (the message names its index), a key outside a `Map`'s literal or enum keys, a `Result` whose `ok` does not match its fields;
 - the iterable of `loop Step for item in e`, where the loop receives the workflow's own input (the first step, a branch, the body of a counted loop…), when `e` — `input`, `result` or a field chain of either — has a declared type that admits no list: `input: String`, an alias of one, `{ items: String }` read as `input.items`. A non-list fails the loop at run time and a list fails the run's input check, so no input can run the workflow. Reported at the iterable. A loop fed by a previous step's output is not checked: that value's type is declared nowhere. A field the type does not declare is [E_TYPE_004](#e_type_004-missing-property) instead;
 - in a PQL query (the `query` command family, reported in the result's `data.code` with its `span`): a literal of the wrong type (`tokens == "3"`), two compared columns of different types (`tokens < name`), an order comparison on a boolean, `matches` on a non-text column, `SUM`/`AVG` of a non-number, `MIN`/`MAX` of a boolean.
 
@@ -339,7 +387,7 @@ workflow Filter {
 
 **Description**: A name nothing in scope declares:
 
-- a type — `Unknown type: Map`. `Map`, `Set`, `Tuple`, `Option` and `Result` are reserved words, not types; a type parameter is in scope only inside its own `type` alias;
+- a type — `Unknown type: Mapping`. The built-in types are `String`, `Int`, `Float`, `Bool`, `Array<T>`, `Set<T>`, `Map<K, V>`, `Tuple<A, B, …>`, `Option<T>` and `Result<T, E>` (ADR-072); a type parameter is in scope only inside its own `type` alias;
 - a persona or team — a team member, a team's `primary`, a workflow step (`Unknown persona: Alice`);
 - a name in `export { … }` — `Cannot export 'Nope': symbol not found`;
 - an identifier in a computed value — `Unknown identifier: base` — including the value of a typed property (`value: String = base`) and a member access (`helper: nothere.Helper`);
@@ -373,6 +421,7 @@ team MyTeam {
 
 - a property value that does not have the property's declared type — `y: Int = "nope"`, `y: Int = 3.14`, `y: String = 3`, or `y: Int = x` where the sibling `x` is a `Float`. Nothing is converted: an `Int` widens to `Float`, and that is the only widening;
 - an argument to a built-in function of a workflow condition — `length` takes a `String` or an `Array`. The runtime evaluates `length` of anything else to `0`, so `length(input.count) > 2` would be a condition that is silently never true;
+- a literal or a constant compared, in a condition, with an enum-typed value when it is no member's name — a member's value (`input.channel == "text"` for `Sms = "text"`) included: a run carries the member's name (ADR-043 D7), so the comparison never holds. Write the member, `Channel.Sms`. (A string that _is_ a member's name is [E_TYPE_001](#e_type_001-type-mismatch));
 - a type argument outside the constraint of a generic `type` alias's parameter — `Labelled<Int>` for `type Labelled<T extends String>`;
 - a literal compared, with `==` or `!=`, to a value whose type is a set of literals that does not admit it — `when: input.status == "succes"` against `input: { status: "success" | "failure" }`. The comparison never holds (and `!=` always does), so the condition would be decided by the typo. Reported on the literal. It is not `E_TYPE_004`: the property exists, the compared value does not fit its type.
 
@@ -471,6 +520,12 @@ Suggestion: Remove the duplicate occurrence of 'Alice' from the members list
 
 **Description**: The primary persona is not a member of the team.
 
+Membership is decided on the persona each name resolves to, not on its
+spelling, and whatever the line order: a persona declared below the team is a
+member, and `primary: Review::Critic` is a member of `members: [Review::Critic]`.
+A `primary:` naming a team rather than a persona is
+[E_TYPE_001](#e_type_001-type-mismatch).
+
 **Example**:
 
 ```pcl
@@ -540,27 +595,20 @@ Suggestion: Change quorum to at most 2/3, or add more team members
 
 ---
 
-### E_SEMANTIC_004: Circular Team Reference
+### E_SEMANTIC_004: Circular Reference
 
 **Severity**: Error
 
-**Description**: A circular dependency:
+**Description**: A circular dependency in workflow composition by name (`::`): a workflow that composes itself, directly (`Self :: P` in `Self`) or through other workflows (`B :: P` in A, `A :: P` in B). The runtime refuses such a run before its first call; the analyzer refuses the file. Reported once per cycle, at the reference that closes it, with the chain — `Workflow composition cycle: A :: B :: C :: A`.
 
-- in team composition (team-in-team cycles);
-- in workflow composition by name (`::`): a workflow that composes itself, directly (`Self :: P` in `Self`) or through other workflows (`B :: P` in A, `A :: P` in B). The runtime refuses such a run before its first call; the analyzer refuses the file. Reported once per cycle, at the reference that closes it, with the chain — `Workflow composition cycle: A :: B :: C :: A`.
+A cycle of teams (`team A { members: [B] }`, `team B { members: [A] }`) is no
+longer this code: a team member that is a team is refused where it is written,
+[E_SEMANTIC_232](#e_semantic_232-nested-team), which refuses every such cycle.
 
 **Example**:
 
 ```pcl
 // ⛔ this block demonstrates the problem; it is not meant to compile
-team TeamA {
-  members: [TeamB]
-}
-
-team TeamB {
-  members: [TeamA] // Circular reference: A → B → A
-}
-
 persona P { intent: "x" }
 
 workflow A {
@@ -572,7 +620,7 @@ workflow B {
 }
 ```
 
-**Quick Fix**: Restructure team composition to avoid circular dependencies. For workflows, remove the reference that closes the cycle, or move the shared steps into a workflow both compose.
+**Quick Fix**: Remove the reference that closes the cycle, or move the shared steps into a workflow both compose.
 
 ---
 
@@ -651,6 +699,10 @@ Suggestion: Use a dynamic condition that can become false, or use 'loop N times'
 **Severity**: Error
 
 **Description**: Type mismatch detected during semantic analysis (e.g., non-persona in team members).
+
+It is also the code of a skill's [`frontmatter: { … }`](LANGUAGE.md#skill-frontmatter) holding a value of the wrong shape — `version: 3`, `"user-invocable": "false"`, `complexity: "hard"`, a name or an expression where plain data belongs, metadata that is not text — reported on the key (on the value for a non-literal); `"3"` is not `3`, and nothing is coerced.
+
+It is also the code of an **unknown merge mode**: `Unknown merge mode 'Consensus'`. The modes are lower-case, and when the lower-case spelling is one — `merge: Consensus`, `merge: Debate(rounds: 2)` — the suggestion names it: ``Modes are lower-case: `merge: consensus` `` (ADR-076 D3). Otherwise it lists the modes.
 
 It is also the code of a persona property the runtime or the registry reads, written with a **type and no value** — `temperature: Float`, `maxTokens: Int`, `version: String`. After a colon a type declares what the property could hold, and the key is read only from a value, so the setting would be dropped in silence. Write `temperature: 0.2`. Any other key written that way is [E_SEMANTIC_021](#e_semantic_021-property-not-applied): nothing reads it.
 
@@ -1528,7 +1580,7 @@ persona Researcher { intent: "x" capabilities: [Ghost] }   // ⛔ nothing declar
 - a `capability` with no `output` block, or a `fn` with no `-> …`;
 - a field declared twice, at the top of a shape or inside a nested object;
 - a field whose type is **declared** but has no place in a tool schema, at any depth: a declared non-type such as a persona name (`who: Reviewer`, `meta: { by: Reviewer }`, `Array<Reviewer>`);
-- a resource type (`Path<read>`, `Url`, …) inside a nested object or an array, or in a result: the access policy decides an argument by its field name at the top of the input, and one below it would reach the handler undecided;
+- a resource type (`Path<read>`, `Url`, …) inside a nested object, an array or one of `Option`, `Map`, `Set`, `Tuple`, `Result`, or in a result: the access policy decides an argument by its field name at the top of the input, and one below it would reach the handler undecided. `Option<Path<read>>` is refused too: `null` is no path for a policy to decide;
 - inside a nested object, a method, an index signature, a quoted field name or `readonly`;
 - in an `input { }` / `output { }` block, a `type` or `enum` alias that resolves outside the vocabulary — through a generic alias (`Box<String>`), to a shape with a field that is not carried, or round a cycle (a recursive shape `type Node = { next?: Node }` included). The message names the alias written. The same alias in a `fn` signature is [E_SEMANTIC_065](#e_semantic_065-fn-signature-not-a-shape): one resolution, the code of the spelling.
 - a **workflow `input:`** no value can be checked against (ADR-043 D7) — a run's input is checked whole against its declared type before step 1, so the type must be one the check carries: it names a declaration that is not a type (`input: Reviewer`, `{ by: Reviewer }`). The workflow vocabulary is wider than a tool schema's: scalars, literals, enums, unions, intersections, `T[]` / `Array<T>`, tuples, object types with optional, quoted or readonly fields and an index signature, and `type` aliases — generic and recursive — of those. A name nothing declares is [E_TYPE_002](#e_type_002-unknown-type) instead, and a method in an object type is refused by the parser; neither is reported twice.
@@ -1537,6 +1589,8 @@ persona Researcher { intent: "x" capabilities: [Ghost] }   // ⛔ nothing declar
 Every refusal inside a nested shape names the exact path of the part at fault — `"meta.by"`, `"labels[].color"` — and, for one written inline, points at that part.
 
 A field carries `String`, `Int`, `Float`, `Bool`, a set of literals (`"fast" | "deep"`, `0 | 1`, `true`) offered as a JSON Schema `enum`/`const`, a resource type as an argument, `Array<T>` of a carried type, or a nested object `{ name: T, other?: U }` of carried fields to any depth (ADR-013 D2, amendment A1), optional with `?` — or a `type` / `enum` that resolves to one of those, declared in the file or imported, through any number of aliases, at any depth. A union that mixes literals with an open type (`"auto" | Int`) has no schema and is refused. A shape that is "mostly" checked is a check that silently does not happen, so an approximation is refused instead.
+
+The five built-in forms are carried too, each with one JSON Schema (ADR-072 D2), at any depth and over carried types: `Option<T>` (`anyOf: [T, null]`), `Map<K, V>` with `K` a `String` (`additionalProperties`) or string literals / an enum (each key an optional property, every other key refused), `Set<T>` of `String`, `Int`, `Bool` or literals (`uniqueItems`; a duplicate is refused, never dropped), `Tuple<A, B, …>` or `[A, B, …]` of 2 to 16 (`prefixItems`, exact length) and `Result<T, E>` (`{ ok: true, value }` or `{ ok: false, error }`, nothing else). A form that breaks its own rule is not this code: it is the rule's own — [E_SEMANTIC_210](#e_semantic_210-map-key-not-a-string) to [E_SEMANTIC_214](#e_semantic_214-absent-type-as-an-argument), or [E_SEMANTIC_103](#e_semantic_103-wrong-number-of-arguments) for its arity. A part of a form that is not carried is refused here with its path: `"labels.<key>"` for a Map value, `"pair[1]"` for a tuple position.
 
 A field naming something **nothing declares**, at any depth, is not this code: it is [E_TYPE_002](#e_type_002-unknown-type).
 
@@ -1665,6 +1719,10 @@ A router selects **who answers**, never **what they may use**: a capability, a s
 | a rule with no `route:`              | it names no target                                                                                                                                  |
 | `rules` or `fallback` declared twice | the second would silently win                                                                                                                       |
 
+A predicate with an empty list (`topic: []`) is this code too: it matches nothing.
+
+`Runtime.load` refuses a router with a rule that has no predicate, no `route:` or an empty list even when the program skipped `analyze()` — a `.pcl` read by `parse()` alone, a JSON or YAML document, an AST built by hand — before anything of the program is installed: `Router "R" rule 1 has no predicate, so it would match every request (E_SEMANTIC_049)`. The analyzer and the runtime read a rule through the same function (`src/compose/router-rules.ts`), so they cannot disagree on what a usable rule is (ADR-076 C2).
+
 **Quick Fix**: The message names which of the four it is, and the fix.
 
 ---
@@ -1707,6 +1765,20 @@ router R {
 A rule may constrain `topic`, `tags` and `priority` — the fields `MessageMetadata` carries and a caller supplies. `complexity` and `confidence` are **produced by nothing in PCL**, so a predicate reading them would read nothing; `metadata.context` is excluded because it is `Record<string, unknown>`, so a predicate over it could be neither typed nor checked.
 
 The priority vocabulary is `low`, `normal`, `high`, `urgent`.
+
+A rule reads **any** key and **any** value, so that the refusal is this diagnostic rather than a parse error that dropped the rule's predicate (ADR-076 D2). Checked in this order — the field first, so `confidence_threshold: 0.8` reads "not a routing field", never "no value":
+
+| Written                                                    | Reported at   | Message                                                                                                                                                    | Suggestion                                                                                                                                                 |
+| ---------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `condition: "complexity > 0.8"`                            | the key       | `"condition" is not a routing field`                                                                                                                       | `` A router decides before any model call: nothing it could read has a complexity or a confidence yet (ADR-018). Route on `topic`, `tags` or `priority` `` |
+| `confidence_threshold: 0.8`                                | the key       | `"confidence_threshold" is not a routing field`                                                                                                            | the same                                                                                                                                                   |
+| `topic: 0.8`, `tags: 3`, `topic: { a: 1 }`, `topic: x > 1` | the value     | `Rule 1 of router "R" gives "topic" a number: a routing field holds words or strings` (a number, a boolean, null, a mapping, a nested list, an expression) | `Write topic: "billing", or a list of them: topic: ["billing", "refund"]`                                                                                  |
+| `priority: 3`                                              | the value     | `Rule 1 of router "R" gives "priority" a number: …`                                                                                                        | `Rules are read in order: the order is the priority. A request's priority is one of low, normal, high, urgent`                                             |
+| `priority: critical`                                       | the predicate | `Rule 1 of router "R" constrains priority with a value that is not a priority`                                                                             | `The vocabulary is low, normal, high, urgent`                                                                                                              |
+
+A value is kept by its **nature**, never converted to the text it prints as: `topic: 0.8` is not the topic `"0.8"`. No target writes such a value — `generateJSON` and `generateYAML` refuse the router rather than export a document that would read back as valid. A routing field is named in a message as the identifier it was written as; a value never is — the span shows it.
+
+`Runtime.load` refuses an unknown field, a value of another nature and a priority outside the vocabulary even when the program skipped `analyze()`, before anything is installed, in fixed words that name neither the field nor the value: `Router "R" rule 1 constrains a field the router does not read (E_SEMANTIC_051)`. A request handed to the runtime with a key that is not `topic`, `tags` or `priority` is refused with this code too, and the key is not copied either.
 
 **Quick Fix**: Constrain a field a request carries, or correct the value.
 
@@ -2508,18 +2580,25 @@ The workflow `merge(…)` step's own refusals — no block before it, a mode a s
 
 **Description**: A persona's `memory { }` declares something PCL cannot apply (ADR-020). The one reading, `readSessionSettings` (`src/compose/session-settings.ts`), is shared by the analyzer, the runtime and the four targets, so a shape it refuses here never reaches any of them:
 
-| Written                                                                                         | Why                                                                                                                                           |
-| ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory { }` twice on one persona                                                               | a second block would silently replace the first                                                                                               |
-| `see: other` (not `own` or `session`)                                                           | `see` is `own` (default) or `session`                                                                                                         |
-| `exclude: []`, or `exclude` with no `see: session`                                              | `exclude` only narrows a `session` view; an `own` view holds no other persona's entries                                                       |
-| `dedupe: other`, `dedupe: similar(t)` with `t` outside `(0, 1]`                                 | `dedupe` is `exact` or `similar(t)`, `t` above 0 and at most 1                                                                                |
-| `prioritize: other`, `prioritize: keywords()` or with an empty string                           | `prioritize` is `keywords("…")` (one or more non-empty strings) or `recency`                                                                  |
-| `compress: other`, or `compress: summary(…)` with `at` outside `(0, 1]` or `keep` outside 1–100 | `compress` is `summary(at: x, keep: n)` within those bounds                                                                                   |
-| `threads: other`                                                                                | `threads` is `topic`                                                                                                                          |
-| `store: other`, `store: disk()` with no `retain`, or `retain` outside 1 minute – 3650 days      | `store` is `disk(retain: d[, plaintext])`; a declaration with no retention would keep data PCL can never be told to erase (GDPR art. 5(1)(e)) |
-| any other key                                                                                   | `memory` reads only `see`, `exclude`, `dedupe`, `prioritize`, `compress`, `threads` and `store`                                               |
-| a child's `memory { }` widens what its parent sees                                              | a child sees and shares at most what its parent does (ADR-010 D5) — reported on the child, naming the parent                                  |
+| Written                                                                                          | Why                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory { }` twice on one persona                                                                | a second block would silently replace the first                                                                                               |
+| `see: other` (not `own` or `session`)                                                            | `see` is `own` (default) or `session`                                                                                                         |
+| `exclude: []`, or `exclude` with no `see: session`                                               | `exclude` only narrows a `session` view; an `own` view holds no other persona's entries                                                       |
+| `dedupe: other`, `dedupe: similar(t)` with `t` outside `(0, 1]`                                  | `dedupe` is `exact` or `similar(t)`, `t` above 0 and at most 1                                                                                |
+| `prioritize: other`, `prioritize: keywords()` or with an empty string                            | `prioritize` is `keywords("…")` (one or more non-empty strings) or `recency`                                                                  |
+| `compress: other`, or `compress: summary(…)` with `at` outside `(0, 1]` or `keep` outside 1–100  | `compress` is `summary(at: x, keep: n)` within those bounds                                                                                   |
+| `threads: other`                                                                                 | `threads` is `topic`                                                                                                                          |
+| `store: other`, `store: disk()` with no `retain`, or `retain` outside 1 minute – 3650 days       | `store` is `disk(retain: d[, plaintext])`; a declaration with no retention would keep data PCL can never be told to erase (GDPR art. 5(1)(e)) |
+| `manage: []`, a right other than `merge`, `split`, `rules`, or one written twice                 | `manage` lists the rights the persona has over its own view (ADR-020 A1)                                                                      |
+| `manage: [merge]` or `[split]` without `threads: topic`                                          | merge and split act on the threads of the view                                                                                                |
+| `manage: [rules]` without `prioritize: keywords("…")`, or under `prioritize: recency`            | a rule weighs the declared ranking; under the wall clock the view would not be reproducible                                                   |
+| `manage` with `compress: summary(…)`                                                             | a fabricated summary could replace an entry the floor keeps                                                                                   |
+| `manage` on a persona at `risk: high` or `critical` (its own or inherited)                       | a governed persona does not reshape its own view (user decision, 2026-12-19)                                                                  |
+| `manage` while the tool policy refuses all three memory tools                                    | the declaration would grant nothing                                                                                                           |
+| a capability named `memory_merge_threads`, `memory_split_thread` or `memory_add_priority`        | the three names are reserved for the governed memory tools, whatever the persona declares                                                     |
+| any other key                                                                                    | `memory` reads only `see`, `exclude`, `dedupe`, `prioritize`, `compress`, `threads`, `store` and `manage`                                     |
+| a child's `memory { }` widens what its parent sees, or manages a right its parent does not grant | a child sees, shares and manages at most what its parent does (ADR-010 D5) — reported on the child, naming the parent                         |
 
 **Example**:
 
@@ -2895,8 +2974,9 @@ persona Child extends Base {
 
 ```pcl
 // ⛔ this block demonstrates the problem; it is not meant to compile
+persona Build { intent: "build" }
 workflow Release {
-  steps: [approval("", 30m, role("release-manager"))]   // ⛔ E_SEMANTIC_097: empty reason
+  steps: Build -> approval("", 30m, role("release-manager"))   // ⛔ E_SEMANTIC_097: empty reason
 }
 ```
 
@@ -2973,6 +3053,7 @@ workflow W {
 - the type arguments of a generic `type` alias — `Box` or `Box<String, Int>` for `type Box<T>`; parameters with a default may be omitted from the end, so the message states a range;
 - type arguments on a type that has no parameters — `String<Int>`;
 - `Array` with other than one element type;
+- `Option`, `Set` with other than one type argument, `Map` with other than two, `Result` with other than two — `Result<T>` is refused: the error type is written (`Result<T, E>`), there is no default;
 - a type parameter without a default after one with a default (`type P<A = String, B>`): no reference could supply `B` while omitting `A`, so the default could never apply;
 - the arguments of a built-in function in a workflow condition — `length(a, b)`. The runtime reads the arguments it knows and drops the others, so the extra one would be ignored in silence.
 
@@ -3005,7 +3086,9 @@ persona Review { intent: "Review" }
 module Review { }                   // ⛔ E_SEMANTIC_104: module Review shares its name with persona Review
 ```
 
-**Quick Fix**: Rename one of the two declarations. For a module declared twice, merge the two bodies into one.
+A `type`, `enum` or `interface` named `Array`, `Map`, `Set`, `Tuple`, `Option` or `Result` is refused the same way (ADR-072 D10): the name is a built-in type, which every reference resolves to before any declaration — `type Result = String` was accepted and read by nothing.
+
+**Quick Fix**: Rename one of the two declarations. For a module declared twice, merge the two bodies into one. For a built-in name, rename the declaration (`type SearchResult = String`).
 
 ---
 
@@ -3227,8 +3310,9 @@ persona Deployer {
 
 ```pcl
 // ⛔ this block demonstrates the problem; it is not meant to compile
+persona Build { intent: "build" }
 workflow Release {
-  steps: [approval("release to production", 30m)]   // ⛔ E_SEMANTIC_119: no decider
+  steps: Build -> approval("release to production", 30m)   // ⛔ E_SEMANTIC_119: no decider
 }
 ```
 
@@ -3435,9 +3519,9 @@ team Review { members: [#Analyst] }   // ⛔ `#Analyst`: a persona is referenced
 
 ### E_SEMANTIC_128: Skill Reference Refused
 
-**Severity**: Error · **Emitted by**: the parser (ADR-039 D5, ADR-053 D8); the semantic analyzer for a document persona's `skills:` list
+**Severity**: Error · **Emitted by**: the parser (ADR-039 D5, ADR-053 D8, ADR-081 D2); the semantic analyzer for a document persona's `skills:` list
 
-**Description**: `@lib::review` inside a `skills { }` block, or a quoted item spelled like a skill reference — `"@claude-code/code-review"`, `"@org/package/skill@1.0"`. The first named a library nothing resolves, and every consumer skipped it; the second reached the prompt as the literal string while its author believed a skill was composed. A skill a persona composes comes from `requires(…)`, which resolves it; a `skills { }` item is prose. A SKILL.md is composed with `skill X from "name"` (see [E_SEMANTIC_165](#e_semantic_165-skill-source-unresolved)).
+**Description**: Three refused forms. **In the reference list `skills: [ … ]`** (ADR-081): a bare item that is no skill name — `PythonBasics` (a bare item names a skill; a declared skill is composed with `requires(PythonBasics)`), `python_basics` (write `python-basics`), `python - basics` (a skill name contains no space), `a--b`, a name over 64 characters. The correction is the one the shape calls for. **In the description block `skills { }`**: `@lib::review`, or a quoted item spelled like a skill reference — `"@claude-code/code-review"`, `"@org/package/skill@1.0"` (an explicit registry reference is accepted in the brackets only, under `pcl.json` `skillSources`, ADR-081 D6). The first named a library nothing resolves, and every consumer skipped it; the second reached the prompt as the literal string while its author believed a skill was composed. A skill a persona composes comes from `requires(…)`, which resolves it; a `skills { }` item is prose, or a path to a SKILL.md the loader reads ([E_SEMANTIC_201](#e_semantic_201-skill-path-unresolved) when it cannot). A SKILL.md is composed with `skill X from "name"` (see [E_SEMANTIC_165](#e_semantic_165-skill-source-unresolved)).
 
 **Example**:
 
@@ -3663,6 +3747,8 @@ workflow Notify {
 - an **ARAL section** or **discriminator** ([LANGUAGE.md](LANGUAGE.md#aral-manifest-sections));
 - a property an **interface** the persona — or one of its ancestors — implements declares, directly or through the interface's `extends`.
 
+`meta` written as a value (`meta: "…"`) and a flat `created:` or `modified:` are refused here with the form to write: [`meta { }`](LANGUAGE.md#metadata-meta), whose own refusals are [E_SEMANTIC_231](#e_semantic_231-metadata-invalid).
+
 Anything else used to compile with at most a warning ([E_SEMANTIC_021](#e_semantic_021-property-not-applied)) and reached no target: `y: Int = 3` or `channel: Channel.Email` vanished from the JSON, YAML, TypeScript and Markdown exports alike. A property named only by an expression constraint (`budget: 5` with `constraints { budget <= 10 }`) is refused too: the constraint compared a literal with a literal and checked a value nothing reads. Whether a property is accepted depends on its **name** alone — an enum member, a type annotation or any other value changes nothing.
 
 Three names get their own fix: `memory`, `share`, `cache` written as a value (each is applied only in its block or call form). `model` was a fourth until ADR-048: it is a setting now ([E_SEMANTIC_161](#e_semantic_161-model-id-malformed), [E_SEMANTIC_162](#e_semantic_162-model-tier-conflict)), and `instructions` is the second spelling of `intent`. A member written as a property — `verify: "…"`, `skills: "…"` — is named as the member it is.
@@ -3704,6 +3790,10 @@ persona Reviewer implements Staffed {
 
 The message names the clause an older spelling meant (`personas:` → `members: [A, B]`, `coordinator:` → `primary: A`, `mergeMode:` → `merge: debate`, `conflictOrder:` → `conflict: A > B`, `delegates:` → `delegate { }`, `weights:` → `weights { }`, `rounds:` → `merge: debate(rounds: 3)`, `retries:` / `max_retries:` / `retry_count:` → `retry: 2`, with the difference from `providers { retries }` and a workflow `retry:`), or the nearest clause when one is close. A clause's own name written as a property — `retry 2` without its `:` — is told the clause's form rather than offered back as a "did you mean". A JSON or YAML team document is held to the same rule at read: a key outside its schema is [E_PARSE_011](#e_parse_011-unknown-field).
 
+**`config { … }`**, the block older documents wrapped a team's settings in, is passed over by the parser — braces balanced, so the rest of the body is still read — and kept as the property `config`: `Team "T" declares "config", which nothing reads`, suggestion `A team has no config block: write its clauses directly — members, primary, merge, quorum, conflict, delegate, weights, topic, timeout, retry` (ADR-076 D3). `config { quorum: 2/3 }` becomes `quorum: 2/3`.
+
+`Runtime.load` refuses a team carrying any property even when the program skipped `analyze()`, before anything is installed: `Team "T" carries a property, and a team has none: nothing would apply it (E_SEMANTIC_139)`. A team that loaded with its `config { quorum: 2/2 }` dropped used to run with no quorum at all (ADR-076 C3).
+
 **Example**:
 
 ```pcl
@@ -3738,9 +3828,9 @@ team Review {
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
 
-**Description**: A skill declares a property other than `description`. Reported on the property name, with the nearest member when one is close. A skill is its members — `instructions`, `items`, `category`, `tools`, `dependencies`, `examples`, `constraints { }`, `verify { }` — and **one** property, `description`: the text `pcl skill export` and every document target carry. Anything else compiled with no diagnostic at all; the JSON and YAML targets wrote it as a key the skill document reader refuses ([E_PARSE_011](#e_parse_011-unknown-field)), so the export did not re-import, and the runtime, the prompt and `pcl skill export` dropped it.
+**Description**: A skill declares a property other than `description` and `frontmatter`, or its `frontmatter: { … }` holds a key no SKILL.md field is. Reported on the property name (or the frontmatter key), with the nearest member when one is close. A skill is its members — `instructions`, `items`, `category`, `tools`, `dependencies`, `examples`, `constraints { }`, `verify { }` — and **two** properties: `description`, the text `pcl skill export` and every document target carry, and [`frontmatter`](LANGUAGE.md#skill-frontmatter), the SKILL.md fields carried and never applied. Anything else compiled with no diagnostic at all; the JSON and YAML targets wrote it as a key the skill document reader refuses ([E_PARSE_011](#e_parse_011-unknown-field)), so the export did not re-import, and the runtime, the prompt and `pcl skill export` dropped it.
 
-`name`, `version`, `author`, `license`, `compatibility`, `complexity`, `conflicts`, `metadata`, `model`, `context` and `agent` are SKILL.md frontmatter, which a `.pcl` skill has no spelling for: the message says so. A skill's name is its identifier (`python_expert` is exported as `python-expert`). A member written as a property — `verify: "…"` — is named as the member it is. `description` itself is a string literal ([E_SEMANTIC_007](#e_semantic_007-type-mismatch-semantic) otherwise), stated once ([E_SEMANTIC_104](#e_semantic_104-duplicate-declaration)), without `?` ([E_SEMANTIC_106](#e_semantic_106-modifier-refused)).
+`name`, `version`, `author`, `license`, `compatibility`, `complexity`, `conflicts`, `metadata`, `model`, `context`, `agent` and `hooks` are SKILL.md frontmatter, written inside `frontmatter: { … }`: the message says so. A skill's name is its identifier (`python_expert` is exported as `python-expert`), or `frontmatter: { name: "…" }` when the identifier cannot say it. A frontmatter value of the wrong shape is [E_SEMANTIC_007](#e_semantic_007-type-mismatch-semantic). A member written as a property — `verify: "…"` — is named as the member it is. `description` itself is a string literal ([E_SEMANTIC_007](#e_semantic_007-type-mismatch-semantic) otherwise), stated once ([E_SEMANTIC_104](#e_semantic_104-duplicate-declaration)), without `?` ([E_SEMANTIC_106](#e_semantic_106-modifier-refused)).
 
 **Example**:
 
@@ -3753,12 +3843,13 @@ skill Careful {
 }
 ```
 
-**Quick Fix**: Keep `description` and the members; put the rest in the SKILL.md that publishes the skill:
+**Quick Fix**: Keep `description` and the members; put a SKILL.md field in `frontmatter`:
 
 ```pcl
 skill Careful {
   description: "Makes a persona state what it verified"
   instructions: "State what you verified."
+  frontmatter: { version: "1.0.0" }
 }
 ```
 
@@ -4250,7 +4341,7 @@ Suggestion: Declare max_tokens with a literal that satisfies 'max_tokens <= 8000
 
 **Severity**: Error · **Emitted by**: the semantic analyzer (on a `.pcl` file and on a JSON or YAML document alike)
 
-**Description**: `model:` pins the model a persona runs on (ADR-048 D2), and its value is not a model id the compiler can vouch for the form of. A model id is a **string known at compile time** — a literal, or a constant or template that folds to one — that starts with a letter or a digit and holds only letters, digits and `. _ : / @ -`, at most 200 characters. That covers `claude-sonnet-4-5`, `gpt-4.1`, `anthropic.claude-3-5-sonnet-20240620-v1:0`, `models/gemini-1.5-pro` and `llama3:8b`. A space, a quote, a control character or a line break is refused: the id reaches a request, the audit trail and `pcl explain`.
+**Description**: `model:` pins the model a persona runs on (ADR-048 D2), and its value is not a model id the compiler can vouch for the form of. A model id is a **string known at compile time** — a literal, or a constant or template that folds to one — that starts with a letter or a digit and holds only letters, digits and `. _ : / @ -`, at most 200 characters. That covers `claude-sonnet-4-5`, `gpt-4.1`, `anthropic.claude-3-5-sonnet-20240620-v1:0`, `models/gemini-1.5-pro` and `llama3:8b`. A space, a quote, a control character or a line break is refused: the id reaches a request, the audit trail and `/persona explain`.
 
 Reported at the value. Refused: a bare word (`model: claude` — quote it), a number, a boolean, an empty string, an id over 200 characters, one outside the form. A parameter read in `model:` is [E_SEMANTIC_150](#e_semantic_150-parameter-read-outside-identity) and a slot read is [E_SEMANTIC_155](#e_semantic_155-slot-read-outside-identity): every variant and every agent of a persona runs on the same model.
 
@@ -4341,14 +4432,14 @@ persona Agent {
 
 **Severity**: Error · **Emitted by**: the semantic analyzer, from what the program loader read (ADR-053)
 
-**Description**: A `skill X from "…"` names nothing that can be read. Refused: a reference that is neither an installed name nor a relative `.md` path — a registry reference (`@org/package/skill`), a URL, an absolute path, a path with `\`; a program analysed with no project around it (an HTTP body, a registry artefact, `pcl sign`, `analyze()` called without a resolver); a SKILL.md that is absent or unreadable. The same declaration reaching `Runtime.load` or a target unread is refused there too: it never composes as an empty fragment.
+**Description**: A `skill X from "…"`, or a `skills: [ … ]` reference (ADR-081), names nothing that can be read. A skill name is looked up in the project (`.claude/skills/<name>/SKILL.md`), then the standard library, then — only when `pcl.json` configures `skillSources.registry` — in the cache `pcl-lock.json` pins; the message lists what was searched and why nothing remote was read (no registry configured; not pinned yet — `pcl check` or `pcl install` fetches it; offline). Refused too: a reference that is neither a name, a relative `.md` path, `stdlib/<category>/<name>` nor an accepted `@org/package/name` — a URL, an absolute path, a path with `\`; a standard library skill this installation does not carry; a program analysed with no project around it (an HTTP body, a registry artefact, `pcl sign`, `analyze()` called without a resolver); a SKILL.md that is absent or unreadable. The same declaration reaching `Runtime.load` or a target unread is refused there too: it never composes as an empty fragment.
 
 **Example**:
 
 ```pcl
 // ⛔ this block demonstrates the error; it is not meant to compile
 skill Ghost from "does-not-exist"          // ⛔ E_SEMANTIC_165: No skill at .claude/skills/does-not-exist/SKILL.md
-skill Remote from "@org/skills/review"     // ⛔ E_SEMANTIC_165: a registry reference
+skill Remote from "https://x.example/SKILL.md"   // ⛔ E_SEMANTIC_165: a URL
 persona Haunted requires(Ghost) { intent: "Review" }
 ```
 
@@ -4377,7 +4468,7 @@ skill Shared from "../../other/review/SKILL.md"   // ⛔ E_SEMANTIC_166: leaves 
 
 **Severity**: Error · **Emitted by**: the semantic analyzer, from what the program loader read (ADR-053)
 
-**Description**: The SKILL.md was found and cannot be composed: it has no YAML frontmatter, no `name` or `description`, a `name` other than the installed name referenced, no text after the frontmatter, `hooks` — commands PCL never runs, whose absence could remove a guard the skill's author relies on — or more than 256 KiB.
+**Description**: The SKILL.md was found and cannot be composed: it has no YAML frontmatter, no `name` or `description`, a `name` other than the installed name referenced, no text after the frontmatter, `hooks` — commands PCL never runs, whose absence could remove a guard the skill's author relies on — or more than 256 KiB. The same code refuses a persona that `requires(...)` a `.pcl` skill whose [`frontmatter`](LANGUAGE.md#skill-frontmatter) declares `hooks` (reported on the reference; `Runtime.load` refuses it too): declaring such a skill, to export it, is accepted — composing it is not. Hooks carried as `claude-code.hooks` in an Agent Skills `metadata` map are hooks too.
 
 **Example**:
 
@@ -4395,7 +4486,7 @@ skill CodeReview from "code-review"   // ⛔ E_SEMANTIC_167: names itself "other
 
 **Severity**: Warning · **Emitted by**: the semantic analyzer, from what the program loader read (ADR-053)
 
-**Description**: The SKILL.md declares what PCL carries and does not apply — `model`, `context`, `agent` (how Claude Code runs the skill), `dependencies` (other skills it needs, which are not composed), `conflicts` (which PCL cannot check) — or sits beside files (`scripts/`, `reference.md`) PCL does not load. Only its text and `allowed-tools` are composed. A warning: the composition is valid, and the author is told what it does not include.
+**Description**: The SKILL.md declares what PCL carries and does not apply — `model`, `context`, `agent` (how Claude Code runs the skill), `dependencies` (other skills it needs, which are not composed), `conflicts` (which PCL cannot check) — or sits beside files (`scripts/`, `reference.md`) PCL does not load. Only its text and `allowed-tools` are composed. The same warning is given on a `.pcl` skill's `frontmatter` for `model`, `context`, `agent` and `conflicts`, and for the PCL members a SKILL.md exported from a `.pcl` carries. A warning: the composition is valid, and the author is told what it does not include.
 
 **Example**:
 
@@ -4599,48 +4690,19 @@ state_machine M {
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 skill Digger {
   instructions: "Look things up."
   tools: ["web.search"]
 }
 
-persona Agent requires(Digger) {   // ⛔ web.search is denied below
+persona Agent requires(Digger) {   // ⛔ E_SEMANTIC_184: web.search is denied below
   intent: "x"
   tools: { denylist: [{ id: "web.search", reason: "no egress" }] }
 }
 ```
 
 **Quick Fix**: Allow the tool in the persona's `tools: { allowlist: [...] }` (or remove it from the denylist) if the persona should have it, or drop the fragment from `requires(...)`.
-
----
-
-### E_SEMANTIC_184: Fragment Tool Outside Policy
-
-**Severity**: Error · **Emitted by**: the semantic analyzer (and `Runtime.load`, which re-checks an AST that never went through analysis)
-
-**Description**: A composed fragment (`requires(...)`) declares a tool (`tools: [...]` on a `skill`, including one read from a `SKILL.md`'s `allowed-tools`) that the composing persona's own tool policy denies or omits from its allowlist. Composition only adds instructions and checks (ADR-009 D4); letting it also widen what the persona may invoke would make `requires(...)` a way to grant a capability the persona's own manifest refuses (ADR-009 D5).
-
-**Example**:
-
-```pcl
-// ⛔ this block demonstrates the problem; it is not meant to compile
-skill NeedsSearch {
-  instructions: "Search the web for facts."
-  tools: ["web.search"]
-}
-
-persona Locked requires(NeedsSearch) {
-  intent: "answer without browsing"
-  tools: {
-    allowlist: []
-    denylist: [{ id: "web.search", reason: "no browsing allowed" }]
-  }
-}
-// ⛔ E_SEMANTIC_184: 'Locked' cannot compose 'NeedsSearch': the fragment
-//    declares tool "web.search", which the persona's tool policy denies.
-```
-
-**Quick Fix**: Allow the tool in the persona's own `tools:` policy if it should have it, or drop the fragment from `requires(...)`.
 
 **See also**: [Composition — the three refusals](../guides/COMPOSITION.md#the-three-refusals).
 
@@ -4988,6 +5050,359 @@ persona Deployer {
 
 ---
 
+### E_SEMANTIC_210: Map Key Not a String
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (ADR-072)
+
+**Description**: The key type of a `Map<K, V>` is not a string. A `Map` denotes a JSON object, and a JSON object key is a string: `K` is `String` (any key), a union of string literals, or an `enum`, whose keys are its member names whatever their values (ADR-043 D7) — each key optional, no other key admitted. Refused: `Int`, `Float`, `Bool`, an object, a union mixing strings and others, and an unconstrained type parameter — `type D<K, V> = Map<K, V>` (write `K extends String`).
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+type ByCode = Map<Int, String>   // ⛔ E_SEMANTIC_210: Map key type Int is not a string
+```
+
+**Quick Fix**: `Map<String, V>`, a union of string literals, or an enum — for other keys, `Array<{ key: K, value: V }>`.
+
+---
+
+### E_SEMANTIC_211: Set Element Not Comparable
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (ADR-072)
+
+**Description**: A `Set<T>` requires its items to be distinct, compared as typed JSON scalars (`1` and `"1"` differ). `T` is `String`, `Int`, `Bool`, a literal, an `enum`, or a union of those. Refused: `Float` (two floats equal once printed may not be once read), `Any`/`Unknown`, an object, an array, a tuple, a `Map`, `Set`, `Option` or `Result`, and an unconstrained type parameter.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+type Scores = Set<Float>   // ⛔ E_SEMANTIC_211: Set element type Float cannot be compared for uniqueness
+```
+
+**Quick Fix**: `Array<T>` when duplicates are allowed; a `Set` holds strings, integers, booleans, literals or enum members.
+
+---
+
+### E_SEMANTIC_212: Tuple Arity
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (ADR-072)
+
+**Description**: A tuple holds 2 to 16 elements, in either spelling — `Tuple<A, B, …>` or `[A, B, …]`. One element is `A`, or `Array<A>` for a list (`[A]` already means `Array<A>`); past sixteen positions an object type names what each one is.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+type One = Tuple<String>   // ⛔ E_SEMANTIC_212: A tuple holds 2 to 16 elements; this Tuple has 1
+```
+
+**Quick Fix**: Write the element type alone or `Array<T>`; past sixteen, an object type with named fields.
+
+---
+
+### E_SEMANTIC_213: Option of a Nullable Type
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (ADR-072)
+
+**Description**: `Option<T>` where `T` already admits `null` — `Option<Option<T>>`, `Option<Any>`, `Option<Unknown>`, a union containing an `Option`. The two would be indistinguishable. Also checked after a generic alias is instantiated: `type Box<T> = { v: Option<T> }` used as `Box<Option<String>>` is refused at the reference.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+type Twice = Option<Option<String>>   // ⛔ E_SEMANTIC_213: Option<Option<String>> wraps a type that already admits null
+```
+
+**Quick Fix**: `Option<T>` once: a value is null or it is not.
+
+---
+
+### E_SEMANTIC_214: Absent Type as an Argument
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (ADR-072)
+
+**Description**: `Void` or `Never` given to `Map`, `Set`, `Tuple`, `Option` or `Result` — directly, or through a generic alias's parameter. They name the absence of a value, so no value could be one of these.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+type Nothing = Option<Void>   // ⛔ E_SEMANTIC_214: Option cannot hold Void: it names the absence of a value
+```
+
+**Quick Fix**: Use `?` on the field for a key that may be absent, and `Option<T>` for a value that may be `null`.
+
+---
+
+### E_SEMANTIC_219: On-Demand Skill Invalid
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, and `Runtime.load` for a program nobody analysed (ADR-053 A3)
+
+**Description**: An `on_demand` skill with a body states no `description` — tier 1, the only text of the skill the prompt holds — or no `instructions` — tier 2, what `load_skill` serves; or a persona composes on-demand skills that could serve, together, more than 4 MiB (their texts and listed files), a worst case checked before anything runs.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+skill Review on_demand {      // ⛔ E_SEMANTIC_219: no description
+  instructions: "Review the diff line by line."
+}
+```
+
+**Quick Fix**: `description: "Reviews a diff line by line"`; compose fewer on-demand skills or shorten them.
+
+---
+
+### E_SEMANTIC_220: On-Demand Skill Tool Refused
+
+**Severity**: Error · **Emitted by**: the semantic analyzer; `Runtime.load` and hot swap refuse the same persona
+
+**Description**: A persona composes an `on_demand` skill, served by `load_skill` (and `load_skill_file` when the skill lists files), and its tool policy denies or does not allow that tool. Composition never widens a tool policy (ADR-009 D5): the tool is not added to the allowlist, the composition is refused.
+
+**Quick Fix**: Allow `load_skill` (and `load_skill_file`) in the persona's tools, or compose the skill without `on_demand`.
+
+---
+
+### E_SEMANTIC_221: Reserved Skill Tool Name
+
+**Severity**: Error · **Emitted by**: the semantic analyzer; the runtime refuses it at load
+
+**Description**: A capability is declared as `load_skill` or `load_skill_file`, the names of the governed tools that serve on-demand skills. Reserved whatever a persona composes: a declared capability must never stand in for the runtime's handler (ADR-053 A3-R1 D7).
+
+**Quick Fix**: Rename the capability.
+
+---
+
+### E_SEMANTIC_222: Description In A Skill Reference List
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, for a `skills: [ … ]` written in a `.pcl` or read from a JSON/YAML document (`{ "skill": "…" }`)
+
+**Description**: The bracket form `skills: [ … ]` lists **references** — skill names, `"stdlib/<category>/<name>"`, relative `"./…/SKILL.md"` paths, `"@org/package/name"` — which the loader resolves and composes (ADR-081 D1). A quoted string that is none of those is words, and words are a description: they belong in the brace form `skills { … }`, which describes. Before ADR-081 the bracket form was the brace form written inline; it is not any more, and a description written there is refused rather than silently read as a label.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+persona Reviewer {
+  intent: "Review pull requests"
+  skills: ["Python expertise"]      // ⛔ E_SEMANTIC_222
+}
+```
+
+**Quick Fix**: Move the string into a description block — `skills { "Python expertise" }` (the editor offers this as a quick fix) — or, if a skill was meant, write its name (`skills: [python-basics]`).
+
+---
+
+### E_SEMANTIC_223: Skill Name Ambiguous
+
+**Severity**: Error · **Emitted by**: the program loader, while it resolves a skill name (ADR-081 D5)
+
+**Description**: A skill name has one meaning in a project, and this one has two: the same name is a skill in two categories of the standard library (`stdlib/languages/x` and `stdlib/tools/x`), or it is found locally — in the project or the standard library — **and** pinned to a remote skill in `pcl-lock.json`. A local copy never silently hides a pin.
+
+**Quick Fix**: For two standard library categories, write the one you mean in full: `skills: ["stdlib/languages/x"]`. For a local copy and a pin, remove one of the two — the project's `.claude/skills/<name>/`, or the entry in the `skills` section of `pcl-lock.json`.
+
+---
+
+### E_SEMANTIC_224: Project Skill Shadows The Standard Library
+
+**Severity**: Warning · **Emitted by**: the program loader (ADR-081 D5, R6b)
+
+**Description**: A skill installed in the project (`.claude/skills/<name>/SKILL.md`) has the name of a standard library skill. The project's wins — it is the one composed — and this says so. No warning is given when the project skill's install pin (`.pcl-install.json`) records the SHA-256 of that very standard library `SKILL.md`: what `pcl skill install <name>` writes. The pin's `source` text is never believed on its own; only the digest of the real file counts.
+
+**Quick Fix**: Rename the project skill, or install the standard library one (`pcl skill install <name>`) so its pin records that text.
+
+---
+
+### E_SEMANTIC_225: Skill Pin Mismatch
+
+**Severity**: Error · **Emitted by**: the program loader; the remote-skill step of `pcl check`, `run`, `install` and the other typed commands
+
+**Description**: A skill's text no longer matches what pins it (ADR-081 D4, R4, R5):
+
+- an installed skill whose `SKILL.md` differs from the SHA-256 its `.pcl-install.json` records — the digest is taken over the canonical text (a leading BOM removed, CRLF turned into LF), so a Windows checkout of an unchanged file still matches;
+- an install pin that is malformed, or is a symbolic link;
+- a cached remote skill (`.pcl/skills/<sha256>.md`) whose text differs from its `pcl-lock.json` entry, or a registry that now serves another text under a pinned version (nothing is written);
+- a `pcl-lock.json` that cannot be read, or whose `skills` section holds a malformed entry. An unreadable lock is never read as "nothing pinned": that would trust the registry on first use again.
+
+The message names the files and the first characters of each digest, never the text.
+
+**Quick Fix**: Reinstall the skill (`pcl skill install <name> --force`), or — if you edited the copy on purpose — delete its `.pcl-install.json`. For a remote skill, delete the cached file and run `pcl install`. For the lock, restore `pcl-lock.json` from version control or correct the entry the message names.
+
+---
+
+### E_SEMANTIC_226: Remote Skill Refused
+
+**Severity**: Error · **Emitted by**: the program loader (configuration checks, re-run at every load), and the remote-skill step of a typed command (registry checks)
+
+**Description**: A remote skill reference is refused (ADR-081 D6, D8). The cause is named:
+
+- `pcl.json` configures no registry (`skillSources.registry`), and the reference is `@org/…`;
+- the organisation is not the scope's and is not in `skillSources.registry.orgs` — a `.pcl` file cannot widen that list, only the project's manifest can, and removing an organisation revokes what it pinned at the next load;
+- a pinned bare name whose slug is no longer under the configured `scope`;
+- the version is a range (`@^1.0.0`): a pin is one exact version;
+- the organisation is not claimed in the registry, or the version is yanked or unpublished, or the artefact's `SKILL.md` names another skill;
+- the registry is unreachable — a fixed message naming the backend only, never what its driver said — or did not answer within the timeout;
+- the organisation has no signature policy (`skillSources.registry.signers`) and the artefact carries a signature that does not cover the text served at the version fetched — a signature present and invalid is refused even when none is required; a policy's own refusals are [E_SEMANTIC_230](#e_semantic_230-remote-skill-signature-refused);
+- `--locked` is given and the reference is not pinned yet, there is no `pcl-lock.json`, or the pin's recorded signer would change.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+persona Reviewer {
+  intent: "Review pull requests"
+  skills: ["@unknown-org/kit/review"]   // ⛔ E_SEMANTIC_226: not in skillSources.registry.orgs
+}
+```
+
+**Quick Fix**: The correction the message names: add `"@org"` to `skillSources.registry.orgs` in `pcl.json`, configure a registry, write an exact version, run once without `--locked` and commit `pcl-lock.json`, or ask the publisher to sign the published text of that version.
+
+---
+
+### E_SEMANTIC_227: Skill Composed Twice
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (ADR-081 D9)
+
+**Description**: One skill — the same file and SHA-256, or the same declared skill — is composed twice into one persona: `requires(A, A)`; a `skills: [python-basics]` reference and a `requires(PythonBasics)` of a `skill PythonBasics from "python-basics"`; a reference repeated in the list; or a child recomposing what an ancestor already composes (a child inherits its parent's composition, ADR-010). Before ADR-081 the second composition was dropped without a word. Two different personas composing the same skill is fine: the program declares it once. One skill means one declaration, never one spelling: each name is resolved where its `requires(...)` is written, so a child's `requires(Careful)` naming the top-level `Careful` and an ancestor's `requires(Careful)` written in `module M` (which names `M::Careful`) are two skills, both composed, and the message names a skill by its path (`skill M::Careful`).
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+skill Careful { instructions: "Never guess at a number." }
+persona Agent requires(Careful, Careful) { intent: "answer" }   // ⛔ E_SEMANTIC_227
+```
+
+**Quick Fix**: Remove one of the two. In a child, remove what the parent already composes.
+
+---
+
+### E_SEMANTIC_228: Skill Sources Configuration Invalid
+
+**Severity**: Error · **Emitted by**: the program loader (every reference that consults the configuration); the remote-skill step; `pcl build` and `pcl install` validating `pcl.json`
+
+**Description**: `pcl.json` `skillSources` cannot be used (ADR-081 D7, R1): an unknown key, a backend name that is no name, a `scope` that is not one `@org/package`, an `orgs` list that is not a list of at most 64 `@org`, a `signers` policy naming an organisation neither `scope` nor `orgs` accepts or an entry that is not `<signer label>=<key file relative to the project>` (1 to 16 per organisation, no `..`, no absolute path); a key file of `signers` that is missing, leaves the project, is a private key or is not an Ed25519/ML-DSA-65 public key; or its `backend` is absent from your **global** configuration (`~/.pcl/config.json`), or is also defined by the project's `.pcl/config.json`. Remote skills are read only from a backend of the global configuration: a cloned repository must never choose the host that receives `PCL_REGISTRY_PASSWORD`. Every reference that consults the configuration is refused while it is invalid — never read as "no registry".
+
+**Quick Fix**: Write `"skillSources": { "registry": { "backend": "<name>", "scope": "@org/package", "orgs": ["@org"] } }`, define the backend with `pcl registry init --name <name>` (global scope), and remove any project definition of the same name.
+
+---
+
+### E_SEMANTIC_229: Description Names An Installed Skill
+
+**Severity**: Warning · **Emitted by**: the semantic analyzer, with the project's resolver (ADR-081 D2)
+
+**Description**: A `skills { "python-basics" }` description is exactly the name of a skill the project can resolve. Braces describe: the words reach the prompt, the skill's text does not. If composing the skill was meant, the reference list does it.
+
+**Example**:
+
+```pcl
+persona Reviewer {
+  intent: "Review pull requests"
+  skills { "python-basics" }   // ⚠ E_SEMANTIC_229 when .claude/skills/python-basics/ exists
+}
+```
+
+**Quick Fix**: Write `skills: [python-basics]` to compose it; to keep a description, write words (`"Python basics"`).
+
+---
+
+### E_SEMANTIC_230: Remote Skill Signature Refused
+
+**Severity**: Error · **Emitted by**: the program loader, at **every** load of a pinned remote skill, and the remote-skill step of a typed command (ADR-081, reinforced signatures)
+
+**Description**: The project's signature policy refused a remote skill. A project opts in per organisation, in `pcl.json`:
+
+```json
+"skillSources": {
+  "registry": {
+    "backend": "acme", "scope": "@acme/skills", "orgs": ["@acme"],
+    "signers": { "@acme": ["acme-release=keys/acme-release.ed25519.pub"] }
+  }
+}
+```
+
+For an organisation `signers` lists, a skill must carry a signature (ADR-012's detached signature) with a component named `@org/package/name@version` — the version fetched — whose digest is the canonical SHA-256 of its text, verifying against **that organisation's** keys. The fetch keeps it beside the cache, `.pcl/skills/<sha256>.sig`, and the loader verifies it again every time the skill is loaded: a pinned, cached skill is never trusted from what `pcl-lock.json` says. The cause is named:
+
+- the version fetched is served without a signature;
+- its signature covers another version or another text, or does not verify against the organisation's keys (an untrusted signer label, a wrong key, an algorithm this runtime cannot check);
+- the cached signature is missing, unreadable, altered, or no longer verifies because the policy's keys changed;
+- `pcl-lock.json` records a `signer` the verification does not derive — the field is derived from the check and compared, never believed; for an organisation the policy does not list, any non-null `signer` is refused, since nothing verifies it.
+
+An organisation `signers` does not list keeps trust on first use with its SHA-256 pin; its signature, when it carries one, is informational. A key file `signers` names that is missing, private or not an ADR-012 public key is [E_SEMANTIC_228](#e_semantic_228-skill-sources-configuration-invalid).
+
+**Example**:
+
+```pcl
+// ⛔ with "signers": { "@acme": [...] } and @acme/skills/review published unsigned
+persona Reviewer {
+  intent: "Review pull requests"
+  skills: [review]   // ⛔ E_SEMANTIC_230: served without a signature, signers requires one for @acme
+}
+```
+
+**Quick Fix**: Ask the publisher to sign the version (`pcl sign`'s detached signature, a component named `@org/package/name@version` with the text's SHA-256); after a policy or key change, run `pcl check` or `pcl install` to fetch the signature again and record the signer the policy derives; or remove the organisation from `skillSources.registry.signers` to go back to trust on first use.
+
+---
+
+### E_SEMANTIC_231: Metadata Invalid
+
+**Severity**: Error · **Emitted by**: the semantic analyzer; the parser for `meta { }` outside a persona (ADR-085)
+
+**Description**: A persona's [`meta { }`](LANGUAGE.md#metadata-meta) states who wrote it, under which licence, and when. It reads six keys, each a string literal: `author`, `authorEmail`, `organization`, `license` — published by `pcl registry create`, exactly as their flat spelling is — and `created`, `modified` — RFC 3339 dates the author states, carried: no compiler, runtime or registry path computes, updates or acts on them. Refused, each on the key or the value at fault:
+
+- a key outside those six; a near spelling (`author_email`, `updated_at`, `licence`) is answered with the key to write, and `name`, `version`, `description`, `slug` with "write it as a persona property";
+- **execution data** — `lastUsed`, `last_run`, `runs`, `usage`, `stats`, `downloads`, … A `.pcl` is a declaration that nothing writes back into: runs are recorded by the runtime (`PersonaStats`, shown by `/persona debug inspect`), the audit log, and the registry (`ArtifactStats`);
+- **signature material** — `signature`, `signature_algorithm`, `public_key`, `signer`, … `meta { }` is part of the declaration a signature covers, so a value written in it could never be that declaration's signature, and a key the file names for itself is not a trust anchor. `pcl sign` writes the detached `<file>.pcl.sig` (ADR-012), which covers `meta { }` too;
+- a value that is not a string literal (a word, a number, a list, a call), or an empty one;
+- a key written twice, or a second `meta { }`;
+- a `created` or `modified` that is not an RFC 3339 `full-date` (`2026-12-20`) or `date-time` with seconds and an offset (`2026-12-20T09:30:00Z`, `2026-12-20T10:30:00+01:00`), checked against the calendar — a leap second is refused;
+- `modified` earlier than `created`: two date-times compare as instants, otherwise the calendar dates compare as written. No date is compared with the clock — the same file compiles the same way on every day;
+- a key written in `meta { }` **and** as a flat property (`license: "MIT"`) or in the ARAL `metadata: { }` section: one key, one place, so no reader resolves two values by precedence;
+- `meta { }` anywhere but a persona body — the top of a file, a module, a team, a workflow, a skill, an interface;
+- an `authorEmail` `pcl registry create` would refuse — in `meta { }`, or as the flat property of a persona or a workflow.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Reviewer {
+  intent: "Review pull requests"
+  license: "MIT"
+  meta {
+    license: "MIT"                // ⛔ E_SEMANTIC_231: also written as a property
+    created: "2026-02-30"         // ⛔ E_SEMANTIC_231: not a calendar date
+    lastUsed: "2026-12-01"        // ⛔ E_SEMANTIC_231: execution data
+    signature: "MEUCIQ…"          // ⛔ E_SEMANTIC_231: a signature is detached
+  }
+}
+```
+
+**Quick Fix**: Keep the six keys, each once and in one place, as string literals; write dates as `"2026-12-20"` or `"2026-12-20T09:30:00Z"`; run `pcl stamp <file>` to write `modified` (it refuses a stamp that would not compile); sign with `pcl sign`; read execution data from `/persona debug inspect` or the registry.
+
+---
+
+### E_SEMANTIC_201: Skill Path Unresolved
+
+**Severity**: Warning · **Emitted by**: the semantic analyzer, from what the program loader read (ADR-053 A2)
+
+**Description**: A `skills { }` item is spelled like a path to a SKILL.md — `"stdlib/languages/python-expert"`, `"./skills/review/SKILL.md"` — and nothing could read it. An item spelled that way is composed as the skill it names when the loader reads it ([Skill Block](LANGUAGE.md#skill-block)); this one was not, for the reason the message gives: the file does not exist, the reference has a form the loader does not accept (a URL, an absolute path, a malformed `stdlib/…`), the SKILL.md is refused (no frontmatter, `hooks`, a secret, over 256 KiB), or the program has no project around it (an HTTP body, `compile()` without `skillSources`). The build goes on and the item stays an expertise label: its words reach the prompt, the skill's text does not.
+
+**Scope of the exception.** Every other unresolved skill reference is refused, as ADR-053 requires: `skill X from "…"` that cannot be read is [E_SEMANTIC_165](#e_semantic_165-skill-source-unresolved) and stops the build, and `requires(X)` naming nothing is [E_SEMANTIC_027](#e_semantic_027-unknown-skill). Only a path-shaped string inside the brace form `skills { }` is a warning; in the reference list `skills: [ … ]` the same string is a reference, and one nothing reads is an error (E_SEMANTIC_165, ADR-081 D2) — by user decision of 2026-12-19: the author is told, and nothing that compiled before stops compiling. A label (`"code review"`, `"CI/CD"`) and an unquoted item (`review`) are not paths, and never produce this warning.
+
+**Example**:
+
+```pcl
+persona Reviewer {
+  intent: "Review pull requests"
+  skills { "stdlib/languages/no-such-expert" }   // ⚠ E_SEMANTIC_201: No standard library skill at stdlib/languages/no-such-expert/SKILL.md
+}
+```
+
+**Quick Fix**: Correct the path (`stdlib/<category>/<name>` as the standard library's folders are named, or a path relative to the file starting with `./` or `../`), check the file from its project, or — if no skill was meant — write the label as words (`"Python expertise"`). The standard library is the one shipped with the PCL running the program: a skill another PCL version carries may not exist in this one.
+
+---
+
 ### E_SEMANTIC_010: Division By Zero
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
@@ -4995,6 +5410,167 @@ persona Deployer {
 **Description**: A constant expression divides by zero. Decidable at compile time, so it is decided there.
 
 **Quick Fix**: Use a non-zero divisor, or guard the expression at runtime.
+
+---
+
+### E_SEMANTIC_232: Nested Team
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: A name in a team's `members: [ … ]` resolves to a team. A team
+runs personas: the runtime has no execution for a team inside a team, and
+refused one at load. The analyzer refuses it where it is written, at the
+member, whatever the line order and however it is spelled (`Inner`,
+`Review::Inner`). A team that lists itself, and every cycle of teams, is
+refused by this code — one diagnostic per member that is a team.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+persona Alice { intent: "Developer" }
+persona Bob { intent: "Reviewer" }
+
+team Inner { members: [Alice] }
+
+team Outer {
+  members: [Inner, Bob] // ⛔ Inner is a team, not a persona
+}
+```
+
+**Rich Error Message**:
+
+```
+Inner is a team, not a persona — nested teams are not supported
+
+Suggestion: A team runs personas: list Inner's members in team Outer instead, or name Inner as its own step in a workflow
+```
+
+**Quick Fix**: List the inner team's personas directly (`members: [Alice, Bob]`), or keep the two teams separate and compose them in a workflow, where a team is a valid step (`steps: Inner -> Outer`).
+
+---
+
+## Code Generation Errors
+
+A target's own refusals: the program passes `pcl check`, and this target
+cannot write it without misdescribing it. Each names the declaration and, when
+it has one, the position (`at file:line:column`). Emitted today by the
+`python` target (`pcl gen -t python`, `pcl build --target python`; ADR-073 D5
+amended). `transpile()` reports them under their own code.
+
+### E_CODEGEN_001: Python Name Collision
+
+**Severity**: Error · **Emitted by**: the `python` target
+
+**Description**: Two declarations would take one Python name. Names are
+derived, never chosen: `A::B` becomes `A__B`; a keyword, a `typing` name the
+module imports (`Final`, `Literal`, `Mapping`, `Never`, `NotRequired`,
+`Protocol`, `TypedDict`), `pcl_sdk`, a builtin a spelling writes (`bool`,
+`dict`, `float`, `int`, `list`, `str`, `tuple`) or `type` takes a final `_`;
+a workflow adds `Input`/`Output`, a capability `Input`/`Output`/`Handler`/
+`SyncHandler`, a persona `Args`, a template `Slots`, an enum `Values`; a
+handle is the name in capitals (`Reviewer` → `REVIEWER`); a nested object is
+named by its path (`Report_meta`). When two of these meet — `class` and
+`class_`, `A::B` and `A__B`, a capability `search` and a `type searchInput`,
+or a declaration and a name the module defines (`PROGRAM`, `Capabilities`,
+`SyncCapabilities`) — the generation is refused naming both. No second rule
+picks a winner: the module's `__pcl_names__` table maps every name back to
+one declaration.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+type searchInput = { a: Int }
+capability search {                // ⛔ E_CODEGEN_001: the arguments of capability search and type searchInput would both be named searchInput
+  input { q: String }
+  output { r: String }
+}
+```
+
+**Quick Fix**: Rename one of the two declarations.
+
+---
+
+### E_CODEGEN_002: Python Intersection Not Mergeable
+
+**Severity**: Error · **Emitted by**: the `python` target
+
+**Description**: An intersection becomes one `TypedDict`, its objects merged
+the way the engine's input check merges them: a field declared by both sides
+is kept when its type is the same on each, required when either requires it.
+Refused: a field both sides declare with different types, an intersection
+with something other than an object (`A & String`, `{ a: Int } & Map<String,
+Int>`, which the engine checks member by member), or two different index
+types.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+type A = { x: Int }
+type B = { x: String }
+type C = A & B                     // ⛔ E_CODEGEN_002: type C intersects two types of field "x"
+```
+
+**Quick Fix**: Give the field one type on both sides, or declare the merged
+object yourself.
+
+---
+
+### E_CODEGEN_003: Type Without a Python Spelling
+
+**Severity**: Error · **Emitted by**: the `python` target
+
+**Description**: A type no Python spelling describes without changing what the
+engine checks: a generic object with a key that is not a Python identifier
+(the functional `TypedDict` form takes no type parameter), an enum member
+whose name begins with `__` (Python mangles it inside `class EValues`), a
+declared type no value can be checked against, or — reachable only from an
+AST built by hand, the parser and analyzer refusing them first — a
+non-integer number literal (`Literal` holds integers only) or an object with
+both fields and an index type.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+type G<T> = { "x-y": T }           // ⛔ E_CODEGEN_003: generic, with a key that is not an identifier
+```
+
+**Quick Fix**: Name every key of a generic object with an identifier; rename a
+`__`-prefixed enum member.
+
+---
+
+### E_CODEGEN_004: `fn` Refused by the Python Target
+
+**Severity**: Error · **Emitted by**: the `python` target
+
+**Description**: The program declares a `fn`. A `fn` is implemented by
+project code (`capabilities/`, ADR-026), which the engine a Python host runs
+never loads (ADR-073 D4 amended G, P11): the engine refuses such a program at
+load, by name. A module typing a handler for it would describe a program that
+cannot run, so the generation is refused first, naming every `fn`.
+
+**Quick Fix**: Declare it as `capability <name> { input { … } output { … } }`
+and register its handler from Python
+(`Runtime.open(PROGRAM, capabilities=…)`).
+
+---
+
+### E_CODEGEN_005: Python Module Name
+
+**Severity**: Error · **Emitted by**: `pcl gen -t python`, `pcl build --target python`
+
+**Description**: The module is imported by its file name: the stem of `-o`
+(`-o app_types.py` → `app_types`), else of the source file — for
+`pcl build`, the source's name. That stem must be an ASCII Python identifier,
+not a keyword, and neither `typing` nor `pcl_sdk`, which the generated code
+imports. It is refused, never rewritten into another name; nothing is
+written.
+
+**Quick Fix**: `pcl gen app.pcl -t python -o app_types.py`.
 
 ---
 
@@ -5052,15 +5628,16 @@ transaction codes (`CONNECTION_ERROR`, `NOT_FOUND`, `DUPLICATE`, …). They
 carry no span, by the same logic.
 
 A registry backend whose driver is an optional peer dependency — `pg`,
-`better-sqlite3`, `mongodb`, `redis`, `@elastic/elasticsearch` — loads it on
+`better-sqlite3`, `mongodb`, `redis`, `@elastic/elasticsearch`,
+`@opensearch-project/opensearch`, `meilisearch` — loads it on
 first use and raises `OptionalDependencyError` when it cannot:
 `OPTIONAL_DEPENDENCY_MISSING` (not installed; the message names the package and
 the `npm install` command) or `OPTIONAL_DEPENDENCY_FAILED` (installed, failed to
 load — a native binding, a package the driver itself lacks; the `cause` says
 why). The SQL and MongoDB backends' `connect()` returns an `Err` carrying its
-code, with the error as `cause`; the Redis cache and the Elasticsearch search
-index return the same `Err` from the operation. Never read as a cache miss or
-an empty search.
+code, with the error as `cause`; the Redis cache and the Elasticsearch,
+OpenSearch and Meilisearch search indexes return the same `Err` from the
+operation. Never read as a cache miss or an empty search.
 
 `FORBIDDEN` — `RegistryManager` refused an operation to the principal it acts
 for: its role on the artefact (owner, editor, viewer — ADR-059) does not grant
@@ -5068,6 +5645,16 @@ it, or it asked what another principal may read. An artefact the principal may
 not even read is not `FORBIDDEN` but absent (`read` answers `null`, a write
 `NOT_FOUND`), so a refusal never confirms that something exists. Do not retry:
 the decision is the same until the access list changes.
+
+`QUOTA_EXCEEDED` — the principal used its quota for the operation within its
+window: for abuse reports, 20 filed in any 24 hours, counted by the registry
+backend itself in the same atomic step as the filing (a lock or transaction in
+the SQL backends and the JSON file, a compare-and-set on a per-reporter
+document in MongoDB), so concurrent filings cannot get past it. Nothing was
+stored. The same request succeeds once older filings leave the window. Over
+HTTP it is `429 REPORT_QUOTA_EXCEEDED`. A second open report by the same
+principal on the same artefact and version is `DUPLICATE` (HTTP `409
+REPORT_ALREADY_OPEN`).
 
 `LOCK_TIMEOUT` — a JSON-file registry write waited for the file's exclusive
 lock (`<file>.lock`, ADR-057) longer than `lockTimeoutMs` (10 s by default):
@@ -5084,7 +5671,38 @@ the cache could not drop the copies the write made stale; the error carries
 `details: { committed: true, artifactId }`, and the manager stops reading the
 cache until `clearCache()` succeeds. Do not retry the write — it happened;
 call `clearCache()`. In the same position, a search index that could not
-follow the write returns `REGISTRY_ERROR` with the same `details`.
+follow the write returns `REGISTRY_ERROR` with the same `details` plus
+`searchIndex`: `search_index_missing` when the artefact was taken out of the
+index (search still answers, without it), `search_index_stale` when even that
+failed (search is refused, below). The state is recorded in the registry
+backend, so every process sharing it sees it; when the backend cannot record
+it either, the message says that only this process refuses to search. Do not
+retry the write; run `pcl registry reindex`.
+
+`SEARCH_INDEX_NOT_BUILT` — a registry search was refused because the
+configured search engine (`registry.search`: Elasticsearch, OpenSearch or
+Meilisearch) cannot be
+trusted to answer it: its index was never built from the registry, or a
+write the registry committed could not be applied to it nor removed from it
+(ADR-074). Answering from such an index could return an artefact that was
+deleted or unpublished. The message names neither artefacts nor a reason —
+the caller may be anonymous. An administrator runs
+`pcl registry reindex`, which builds a new index, switches to it (an alias
+on Elasticsearch and OpenSearch, an index swap on Meilisearch) and clears
+the state; searching again afterwards succeeds. A state the
+registry cannot read or parse is refused the same way, never read as "in
+step". Over HTTP, `GET /api/v1/search` answers it as `503` with the code
+`SEARCH_INDEX_NOT_BUILT` and a fixed sentence; the remedy is written to the
+server's log, not to the caller.
+
+`STATE_CONFLICT` — a registry state document (`search_index_stale`,
+`search_index_missing`) changed between the read and the write that was
+meant to replace it: the compare-and-set on its version failed. From
+`pcl registry reindex`, it means a write was recorded out of step **while**
+the rebuild ran, so that write may be missing from the new index; nothing was
+cleared, and the error says to run the reindex again. Recording a state
+retries the compare-and-set a bounded number of times before it returns this
+code.
 
 ---
 
@@ -5111,7 +5729,7 @@ If you encounter an error that:
 - Points to the wrong location
 - Is incorrectly classified
 
-Please report it at: https://github.com/pcl-lang/pcl/issues
+Please report it at: https://github.com/personamanagmentlayer/pcl/issues
 
 Include:
 

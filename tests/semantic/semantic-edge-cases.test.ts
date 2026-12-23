@@ -205,17 +205,21 @@ describe('Semantic Analysis Edge Cases', () => {
       ).toEqual(clean());
     });
 
-    it('Map<String, Int> as a persona property type is refused, as in a type alias', () => {
-      // ERROR-CODES.md E_TYPE_002: "Map, Set, Tuple, Option and Result are
-      // reserved words, not types". `type Counts = Map<String, Int>` and a
-      // workflow `input: Map<String, Int>` are refused; a persona property
-      // annotation was not checked at all until 2026-10-18.
-      expect(
-        reportOf(`
+    it('Map<String, Int> as a persona property type is resolved, and its value checked', () => {
+      // A reserved word refused as E_TYPE_002 until ADR-072; a type now, so
+      // the value is what is refused — at the value, not at the annotation.
+      const errors = reportOf(`
       persona Test {
         map: Map<String, Int> = 1
-      }`).errors
-      ).toEqual([d('E_TYPE_002', '3:14', 'Unknown type: Map')]);
+      }`).errors;
+      expect(errors).toContainEqual(
+        d(
+          'E_TYPE_003',
+          '3:33',
+          "'map' is declared Map<String, Int>, and its value is 1"
+        )
+      );
+      expect(errors.map((e) => e.code)).not.toContain('E_TYPE_002');
     });
   });
 
@@ -912,7 +916,11 @@ describe('Semantic Analysis Edge Cases', () => {
         quorum: 3 of 2
       }`).parse
       ).toEqual([
-        d('E_PARSE_001', '4:19', 'Expected "/" in quorum expression at 4:19'),
+        d(
+          'E_PARSE_001',
+          '4:19',
+          '`quorum` is a share of the team, not a count at 4:19'
+        ),
       ]);
 
       // Two errors for one fact, on the same span: the analyzer checks the
@@ -935,19 +943,25 @@ describe('Semantic Analysis Edge Cases', () => {
       });
     });
 
-    // A zero spawn count cannot currently be written: the spawn syntax is
-    // `NxPersona`, and `0xWorker` is lexed as a (malformed) hexadecimal
-    // literal. The analyzer warning exists; the grammar collision does not
-    // let it be reached. Re-enable once the ambiguity is resolved.
-    it.skip('should validate spawn counts (blocked by 0x lexing collision)', () => {
+    // `0xWorker` lexes as a hexadecimal literal; the spaced spawn spelling
+    // `0 x Worker` is the one that reaches the zero-count warning.
+    it('warns on a zero spawn count (E_SEMANTIC_005)', () => {
       expect(
         reportOf(`
       persona Worker { intent: "work" }
 
       team Workers {
-        members: [0xWorker]
-      }`).warnings.length
-      ).toBeGreaterThan(0);
+        members: [0 x Worker]
+      }`)
+      ).toEqual(
+        clean([
+          d(
+            'E_SEMANTIC_005',
+            '5:19',
+            "Spawn count is 0: no instance of 'Worker' will join the team"
+          ),
+        ])
+      );
     });
   });
 

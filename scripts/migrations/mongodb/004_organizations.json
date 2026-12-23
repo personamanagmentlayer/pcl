@@ -1,0 +1,159 @@
+{
+  "version": 4,
+  "description": "PCL registry on MongoDB, schema version 4 (ADR-079): the indexes MongoDBBackend.connect() creates. Version 3 (003_audit_trail.json) plus the orgs collection, keyed by the organisation name as _id; the unique _id is what makes a claim atomic, so it needs no index of its own. A database at version 1, 2 or 3 is upgraded by connect(), which creates the new indexes and records version 4; no document is rewritten. Collection names are suffixes of the configured prefix (default pcl_).",
+  "collections": {
+    "artifacts": {
+      "indexes": [
+        {
+          "name": "slug_unique_live",
+          "key": {
+            "metadata.slug": 1
+          },
+          "unique": true,
+          "partialFilterExpression": {
+            "deleted": false,
+            "metadata.slug": {
+              "$type": "string"
+            }
+          }
+        },
+        {
+          "name": "type",
+          "key": {
+            "type": 1
+          }
+        },
+        {
+          "name": "tags",
+          "key": {
+            "metadata.tags": 1
+          }
+        },
+        {
+          "name": "skills",
+          "key": {
+            "metadata.skills": 1
+          }
+        },
+        {
+          "name": "author",
+          "key": {
+            "metadata.author": 1
+          }
+        },
+        {
+          "name": "organization",
+          "key": {
+            "metadata.organization": 1
+          }
+        },
+        {
+          "name": "visibility",
+          "key": {
+            "published": 1,
+            "deleted": 1
+          }
+        },
+        {
+          "name": "access_owner",
+          "key": {
+            "access.owner": 1
+          }
+        },
+        {
+          "name": "access_editors",
+          "key": {
+            "access.editors": 1
+          }
+        },
+        {
+          "name": "access_viewers",
+          "key": {
+            "access.viewers": 1
+          }
+        },
+        {
+          "name": "created",
+          "key": {
+            "createdAt": 1,
+            "_id": 1
+          }
+        }
+      ]
+    },
+    "versions": {
+      "indexes": [
+        {
+          "name": "artifact_version_unique",
+          "key": {
+            "artifactId": 1,
+            "version": 1
+          },
+          "unique": true
+        },
+        {
+          "name": "yanked",
+          "key": {
+            "yanked": 1
+          }
+        }
+      ]
+    },
+    "accounts": {
+      "indexes": [
+        {
+          "name": "username_unique",
+          "key": {
+            "usernameKey": 1
+          },
+          "unique": true
+        },
+        {
+          "name": "email_unique",
+          "key": {
+            "emailKey": 1
+          },
+          "unique": true
+        }
+      ]
+    },
+    "sessions": {
+      "indexes": [
+        {
+          "name": "account",
+          "key": {
+            "accountId": 1
+          }
+        }
+      ]
+    },
+    "audit": {
+      "indexes": [
+        {
+          "name": "at",
+          "key": {
+            "at": -1,
+            "_id": -1
+          }
+        },
+        {
+          "name": "artifact",
+          "key": {
+            "artifactId": 1,
+            "at": -1
+          }
+        },
+        {
+          "name": "principal",
+          "key": {
+            "principal": 1,
+            "at": -1
+          }
+        }
+      ]
+    },
+    "orgs": {
+      "indexes": []
+    }
+  }
+}

@@ -4,6 +4,8 @@
  * Sliding-window limits on requests and tokens per provider
  */
 
+import { WorkflowConfigurationError } from '../workflow/errors';
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Rate Limiter Configuration
 // ─────────────────────────────────────────────────────────────────────────────
@@ -31,6 +33,96 @@ const DEFAULT_RATE_LIMITER_CONFIG: RateLimiterConfig = {
   queueRequests: true,
   maxQueueSize: 100,
 };
+
+const RATE_LIMITER_KEYS: readonly (keyof RateLimiterConfig)[] = [
+  'maxRequests',
+  'windowMs',
+  'maxTokens',
+  'queueRequests',
+  'maxQueueSize',
+];
+
+/** Spellings from other libraries, each pointed at the key that means it. */
+const RATE_LIMITER_KEY_HINTS: Readonly<Record<string, string>> = {
+  requestsPerMinute: 'maxRequests with windowMs: 60000',
+  requestsPerSecond: 'maxRequests with windowMs: 1000',
+  tokensPerMinute: 'maxTokens with windowMs: 60000',
+  enableQueuing: 'queueRequests',
+  enableQueueing: 'queueRequests',
+  maxQueue: 'maxQueueSize',
+};
+
+/**
+ * Resolves a rate-limiter configuration against the defaults, refusing
+ * anything it would not honour.
+ *
+ * An unknown key is refused rather than dropped: `{ requestsPerMinute: 2 }`
+ * used to be accepted and leave the default 60 requests per minute in force,
+ * a limit nobody declared. A key given as `undefined` means "not set" and
+ * keeps its default — spread as is, it erased `maxRequests` and disabled the
+ * request limit altogether.
+ *
+ * @throws WorkflowConfigurationError naming the key and the valid keys.
+ */
+export function resolveRateLimiterConfig(
+  config: Partial<RateLimiterConfig> = {}
+): RateLimiterConfig {
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) {
+    throw new WorkflowConfigurationError(
+      `Rate limiter configuration must be an object with the keys ${RATE_LIMITER_KEYS.join(', ')}; got ${config === null ? 'null' : Array.isArray(config) ? 'an array' : typeof config}.`
+    );
+  }
+
+  const unknown = Object.keys(config).filter(
+    (key) => !(RATE_LIMITER_KEYS as readonly string[]).includes(key)
+  );
+  if (unknown.length > 0) {
+    const hints = unknown
+      .filter((key) => Object.hasOwn(RATE_LIMITER_KEY_HINTS, key))
+      .map((key) => ` For ${key}, use ${RATE_LIMITER_KEY_HINTS[key]}.`)
+      .join('');
+    throw new WorkflowConfigurationError(
+      `Rate limiter configuration has unknown key(s) ${unknown.map((key) => `"${key}"`).join(', ')}; ` +
+        `the valid keys are ${RATE_LIMITER_KEYS.join(', ')}.${hints}`
+    );
+  }
+
+  const resolved: Record<string, unknown> = { ...DEFAULT_RATE_LIMITER_CONFIG };
+  for (const key of RATE_LIMITER_KEYS) {
+    if (config[key] !== undefined) resolved[key] = config[key];
+  }
+  const result = resolved as unknown as RateLimiterConfig;
+
+  if (!Number.isSafeInteger(result.maxRequests) || result.maxRequests < 1) {
+    throw new WorkflowConfigurationError(
+      `Rate limiter maxRequests must be an integer of 1 or more, got ${String(result.maxRequests)}.`
+    );
+  }
+  if (!Number.isFinite(result.windowMs) || result.windowMs <= 0) {
+    throw new WorkflowConfigurationError(
+      `Rate limiter windowMs must be a finite number of milliseconds greater than 0, got ${String(result.windowMs)}.`
+    );
+  }
+  if (
+    result.maxTokens !== undefined &&
+    (!Number.isFinite(result.maxTokens) || result.maxTokens <= 0)
+  ) {
+    throw new WorkflowConfigurationError(
+      `Rate limiter maxTokens must be a finite number greater than 0, got ${String(result.maxTokens)}.`
+    );
+  }
+  if (typeof result.queueRequests !== 'boolean') {
+    throw new WorkflowConfigurationError(
+      `Rate limiter queueRequests must be true or false, got ${String(result.queueRequests)}.`
+    );
+  }
+  if (!Number.isSafeInteger(result.maxQueueSize) || result.maxQueueSize < 0) {
+    throw new WorkflowConfigurationError(
+      `Rate limiter maxQueueSize must be an integer of 0 or more (0 = unlimited), got ${String(result.maxQueueSize)}.`
+    );
+  }
+  return result;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Request Info
@@ -79,7 +171,7 @@ export class RateLimiter {
   private stopped = false;
 
   constructor(config: Partial<RateLimiterConfig> = {}) {
-    this.config = { ...DEFAULT_RATE_LIMITER_CONFIG, ...config };
+    this.config = resolveRateLimiterConfig(config);
 
     // Start processing queue
     if (this.config.queueRequests) {

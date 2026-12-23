@@ -11,7 +11,6 @@
 
 import { inspect } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import {
   createPersona,
@@ -37,6 +36,7 @@ import {
   generateTypeScript,
 } from '../../src/codegen';
 import type * as AST from '../../src/ast';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const SOURCE = `capability searchDocs {
   input { query: String, limit: Int }
@@ -73,8 +73,8 @@ function build(options: {
   readonly handlers?: Readonly<Record<string, CapabilityHandler>>;
   readonly runtime?: Record<string, unknown>;
 }) {
-  const parsed = parse(options.source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(options.source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   const provider = new ScriptedProvider({ script: options.script });
   const handled: { args: unknown; context: unknown }[] = [];
@@ -324,7 +324,7 @@ describe('reserved tags are neutralised at the one serialisation point (R7, C1)'
     const source = `persona A { intent: "a" }
 persona B { intent: "b" }
 team T { members: [A, B]  merge: chain }`;
-    const parsed = parse(source);
+    const parsed = parseAnalysed(source);
     if (!parsed.ok) throw new Error('parse');
     expect(parsed.value.errors).toEqual([]);
     const provider = new ScriptedProvider({
@@ -398,7 +398,7 @@ team T { members: [A, B]  merge: chain }`;
   it('a capability result block keeps its tags; one restored from a snapshot does not (C1)', async () => {
     const source = `capability Lookup { input { id: String } output { ok: Bool } }
 persona P { intent: "x"  capabilities: [Lookup] }`;
-    const parsed = parse(source);
+    const parsed = parseAnalysed(source);
     if (!parsed.ok) throw new Error('parse');
     const provider = new ScriptedProvider({
       script: {
@@ -611,7 +611,7 @@ describe("the host's exception text never leaves (R6, N7)", () => {
   it("a model's capability call that throws tells the model it failed, never why", async () => {
     const source = `capability Lookup { input { id: String } output { ok: Bool } }
 persona P { intent: "x"  capabilities: [Lookup] }`;
-    const parsed = parse(source);
+    const parsed = parseAnalysed(source);
     if (!parsed.ok) throw new Error('parse');
     const provider = new ScriptedProvider({
       script: {
@@ -810,30 +810,30 @@ describe('what is refused at load (D6)', () => {
     source: string,
     handlers?: Map<string, CapabilityHandler>
   ) => {
-    const parsed = parse(source);
+    const parsed = parseAnalysed(source);
     if (!parsed.ok) throw new Error('parse');
     const runtime = createRuntime({
       capabilities:
         handlers ?? new Map([['searchDocs', async () => ({ passages: [] })]]),
     });
     runtime.setDefaultProvider(new ScriptedProvider({ script: {} }));
-    return () => runtime.load(parsed.value.program);
+    return () => runtime.load(parsed.value.program, hostVouched());
   };
 
-  it('a source nothing declares', () => {
+  itByHost('a source nothing declares', () => {
     expect(
       refusal(`persona P { intent: "x"  retrieval { source: nothing } }`)
     ).toThrow(/names no declared capability.*E_SEMANTIC_190/s);
   });
 
-  it('a source whose shape the runtime cannot fill', () => {
+  itByHost('a source whose shape the runtime cannot fill', () => {
     expect(
       refusal(`capability searchDocs { input { q: String } output { hits: Int } }
 persona P { intent: "x"  retrieval { source: searchDocs } }`)
     ).toThrow(/query: String.*passages.*E_SEMANTIC_190/s);
   });
 
-  it('a source the effective tool policy does not permit', () => {
+  itByHost('a source the effective tool policy does not permit', () => {
     expect(
       refusal(`${SOURCE}
 persona P {
@@ -854,7 +854,7 @@ persona P { intent: "x"  retrieval { source: searchDocs } }`,
     ).toThrow(/no handler for its source "searchDocs"/);
   });
 
-  it('a limit out of bounds', () => {
+  itByHost('a limit out of bounds', () => {
     expect(
       refusal(`${SOURCE}
 persona P { intent: "x"  retrieval { source: searchDocs  limit: 21 } }`)
@@ -917,7 +917,7 @@ persona Replaces extends Base { intent: "z"  retrieval { source: otherDocs } }`;
 
 describe('the analyzer accepts what the runtime runs', () => {
   it('the fixture is clean for analysis', () => {
-    const parsed = parse(SUPPORT());
+    const parsed = parseAnalysed(SUPPORT());
     if (!parsed.ok) throw new Error('parse');
     const analysis = analyze(parsed.value.program);
     if (!analysis.ok) throw new Error('analyze');
@@ -928,7 +928,7 @@ describe('the analyzer accepts what the runtime runs', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('the targets say what the runtime does (ADR-045)', () => {
-  const parsed = parse(SUPPORT());
+  const parsed = parseAnalysed(SUPPORT());
   if (!parsed.ok) throw new Error('parse');
   const program = parsed.value.program;
   const support = program.statements.find(

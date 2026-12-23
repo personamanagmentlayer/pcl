@@ -10,6 +10,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'path';
 import type { PersonaDeclaration } from '../../ast';
 import type { BuildTarget, PCLPackage } from '../../build/package-format.js';
 import { validatePackage } from '../../build/package-format.js';
+import { entryPointProblems } from '../entry-points.js';
 import {
   collectGenerationContext,
   generateJSON,
@@ -20,8 +21,11 @@ import {
   generateTypeScript,
 } from '../../codegen';
 import { programAsLoaded } from '../../compose/loaded-program';
+import { generatePython } from '../../codegen/targets/python';
+import { pythonTargetOptions } from '../python-target.js';
 import { SOURCE_EXTENSIONS } from '../../loader';
 import { loadProgramFile } from '../../loader/program-loader';
+import { prepareRemoteSkills, type RemoteSkillFlags } from './remote-skills';
 import { ErrorCode } from '../../types';
 import {
   findProjectManifest,
@@ -50,6 +54,11 @@ interface BuildOptions {
   target?: BuildTarget;
   /** `build.minify` of pcl.json, read once and passed to the emitters. */
   minify?: boolean;
+  /**
+   * The remote-skill step (ADR-081 D8), run for each input of the **first**
+   * build only: a rebuild under `--watch` fetches nothing (R2).
+   */
+  remoteSkills?: RemoteSkillFlags;
 }
 
 /** What one build did, and where a watch looks. */
@@ -118,7 +127,9 @@ async function rebuildOnChange(
       do {
         again = false;
         console.log(color('dim', '\nChange detected, rebuilding...'));
-        await buildOnce(options);
+        // A reload never fetches (ADR-081 R2): what it introduces unpinned
+        // is refused by the loader (E_SEMANTIC_165).
+        await buildOnce({ ...options, remoteSkills: undefined });
       } while (again);
     } catch (error) {
       console.error(
@@ -293,6 +304,23 @@ async function buildOnce(options: BuildOptions): Promise<BuildRun> {
 
   console.log(color('dim', `Found ${files.length} file(s) to build`));
 
+  // What the package exposes is checked before anything is written (ADR-078
+  // D4): a list naming a declaration the build does not produce, of another
+  // kind, or not exported, fails the build.
+  const entryProblems = entryPointProblems(
+    pkg,
+    cwd,
+    files.map((file) => join(cwd, srcDir, file)),
+    (file) => relative(cwd, file).split(sep).join('/')
+  );
+  if (entryProblems.length > 0) {
+    console.error(color('red', 'Error: pcl.json entry points:'));
+    for (const problem of entryProblems) {
+      console.error(color('red', `  - ${problem}`));
+    }
+    process.exit(1);
+  }
+
   let builtCount = 0;
   let errorCount = 0;
   // Every artefact this run writes, by the path a file system may fold it to.
@@ -312,6 +340,14 @@ async function buildOnce(options: BuildOptions): Promise<BuildRun> {
       // builds exactly when it checks (ADR-037 D8). Every file of the build
       // is an entry: a library file builds its own artefacts.
       const source = readSourceText(inputPath);
+      if (
+        options.remoteSkills !== undefined &&
+        !(await prepareRemoteSkills(inputPath, options.remoteSkills, source))
+      ) {
+        console.error(color('red', `✗ ${relativePath}: remote skills refused`));
+        errorCount++;
+        continue;
+      }
       const loaded = loadProgramFile(inputPath, source, {
         display: relativePath,
       });
@@ -401,7 +437,8 @@ async function buildOnce(options: BuildOptions): Promise<BuildRun> {
             minify,
           },
           own,
-          claims
+          claims,
+          loaded.entry.file
         );
       }
 
@@ -501,7 +538,9 @@ async function buildTarget(
   outDir: string,
   options: BuildOptions,
   own: ReadonlySet<string>,
-  claims: OutputClaims
+  claims: OutputClaims,
+  /** The entry's real path: what the python target states as its entry. */
+  entryFile: string
 ): Promise<void> {
   const baseName = basename(relativePath, '.pcl');
   const dirName = dirname(relativePath);
@@ -593,6 +632,17 @@ async function buildTarget(
     case 'markdown':
       output = generateMarkdown(program);
       extension = '.md';
+      break;
+
+    // The loaded program's types for a Python host (ADR-073 D5 amended): the
+    // module is imported by its file name, so that name must be an
+    // identifier — refused otherwise, never rewritten.
+    case 'python':
+      output = generatePython(
+        program,
+        pythonTargetOptions(entryFile, `${baseName}.py`)
+      );
+      extension = '.py';
       break;
 
     default:

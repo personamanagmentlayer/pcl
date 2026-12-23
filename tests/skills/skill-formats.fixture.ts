@@ -46,5 +46,41 @@ export const FULL_SKILL: PCLSkill = {
     model: 'claude-opus-5-5',
     context: 'fork',
     agent: 'reviewer',
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: 'Bash',
+          hooks: [{ type: 'command', command: './scripts/check.sh' }],
+        },
+      ],
+    },
   },
 };
+
+/**
+ * A `.pcl` skill using what only a `.pcl` skill has: text in a triple-quoted
+ * string (its first line break and indentation are part of it), `items`,
+ * `constraints { }`, `verify { }` and `frontmatter: { … }`.
+ */
+export const PCL_SOURCE = [
+  'skill code_review {',
+  '  description: "Reviews a change"',
+  '  instructions: """',
+  '    # Review',
+  '',
+  '    Read the diff first.',
+  '  """',
+  '  items: ["review", "testing"]',
+  '  constraints {',
+  '    "Cite the line you comment on"',
+  '  }',
+  '  verify { citations: "output.cites-lines" }',
+  '  frontmatter: {',
+  '    version: "2.0.0"',
+  '    license: "Apache-2.0"',
+  '    "user-invocable": false',
+  '    metadata: { team: "platform" }',
+  '  }',
+  '}',
+  '',
+].join('\n');

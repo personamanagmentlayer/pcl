@@ -20,13 +20,13 @@ import {
 } from '../../src/compose/named-values';
 import { resolveEffectivePersona } from '../../src/compose/persona-inheritance';
 import { lookupsFromProgram } from '../../src/compose/capability-desugar';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { ErrorCode } from '../../src/types';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 function parsed(source: string): AST.Program {
-  const result = parse(source);
-  if (!result.ok) throw new Error('parse() is expected to return Ok');
+  const result = parseAnalysed(source);
+  if (!result.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(result.value.errors).toEqual([]);
   return result.value.program;
 }
@@ -51,7 +51,7 @@ function property(
 }
 
 describe('an AST nobody analysed fails closed at load', () => {
-  it.each([
+  itByHost.each([
     [
       'a cycle',
       'const A = `${B}`\nconst B = `${A}`\npersona P { intent: A }',
@@ -98,12 +98,12 @@ describe('an AST nobody analysed fails closed at load', () => {
     '%s: Runtime.load and programAsLoaded throw with its code',
     (_case, source, code) => {
       const program = parsed(source);
-      expect(() => createRuntime().load(program)).toThrow(code);
+      expect(() => createRuntime().load(program, hostVouched())).toThrow(code);
       expect(() => programAsLoaded(program)).toThrow(code);
     }
   );
 
-  it('refuses a late-binding cycle in the persona that closes it', () => {
+  itByHost('refuses a late-binding cycle in the persona that closes it', () => {
     const program = parsed(`persona Base {
   const a = \`\${b}\`
   const b = "x"
@@ -112,7 +112,7 @@ describe('an AST nobody analysed fails closed at load', () => {
 persona Child extends Base {
   const b = \`\${a}\`
 }`);
-    expect(() => createRuntime().load(program)).toThrow(
+    expect(() => createRuntime().load(program, hostVouched())).toThrow(
       ErrorCode.SEMANTIC_CONSTANT_CYCLE
     );
   });

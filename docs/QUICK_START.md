@@ -36,6 +36,9 @@ Check the install:
 npx pcl --version
 ```
 
+To build from a clone instead, and for editor and shell setup, see
+[Installation](INSTALLATION.md).
+
 ---
 
 ## 1. Write a file
@@ -111,14 +114,16 @@ npx pcl eval examples/eval/suite.json
 ```
 
 ```
-✓ checks pass on the first attempt — completed, 4 invocation(s), 260 tokens (48 cached), $0.000723
-✓ a failing test is diagnosed and fixed within the escalation bound — completed, 5 invocation(s), 426 tokens
-✓ persistent test failures stop the workflow — failed, 3 invocation(s), 561 tokens
-✓ an empty request is skipped without any model call — skipped, 0 invocation(s), 0 tokens
-4/4 passed — 12 invocations, 1247 tokens, cost $0.005276
+✓ checks pass on the first attempt — completed, 4 invocation(s), 264 tokens (48 cached), $0.000727
+✓ a failing test is diagnosed and fixed within the escalation bound — completed, 5 invocation(s), 428 tokens (48 cached), $0.00163
+✓ persistent test failures stop the workflow — failed, 3 invocation(s), 563 tokens (0 cached), $0.002935
+✓ an empty request is skipped without any model call — skipped, 0 invocation(s), 0 tokens (0 cached), $0
+4/4 passed — 12 invocations, 1255 tokens, cost $0.005292
 ```
 
 `pcl eval` exits non-zero if any case fails, and `--json` prints the full report.
+Output recorded on 2026-12-20; the token and cost figures come from the
+suite's scripted responses, so they change when the suite does.
 
 ---
 
@@ -219,6 +224,40 @@ Same responses on every run, no network, no cost — the basis of `pcl eval`.
 
 ---
 
+## 6. Explore it in the REPL
+
+```bash
+npx pcl repl assistant.pcl
+```
+
+A line starting with `/` is a command on the live runtime; anything else is PCL
+source, checked and loaded into the session:
+
+```
+PCL session. 2 persona(s) loaded. ".help" for help, ".exit" to leave.
+pcl> /persona explain Helper
+= Helper — Answer a question in one short paragraph
+  active:      false
+  tone/depth:  direct / standard, verbosity normal
+  output:      prose
+  context:     standard, 0 message(s) held
+  model:       (provider default)
+  verified:    (nothing — this persona has no contract)
+  on violation: fail
+  sees:        its own exchanges
+pcl> persona Quick { intent: "Answer briefly" }
+✓ loaded
+pcl> let x = "a"
+✗ 'let' declares a reassignable variable, and PCL holds no state: a declaration reads a name fixed at compile time, never one that changes
+```
+
+The last line is the [language boundary](reference/LANGUAGE.md#the-language-boundary)
+at work: a session holds declarations, not variables. `/persona help` lists the
+command families; the [command reference](reference/COMMANDS.md) documents
+them. Transcript recorded on 2026-12-20 against the build of this checkout.
+
+---
+
 ## Core concepts
 
 ### Persona
@@ -294,19 +333,20 @@ check and the run stops if it fails. See
 
 ## CLI reference
 
-| Command                                           | What it does                                                   |
-| ------------------------------------------------- | -------------------------------------------------------------- |
-| `pcl check <file>`                                | Lex, parse and analyse; `--strict` fails on warnings           |
-| `pcl fmt <file>`                                  | Format to the standard style                                   |
-| `pcl parse <file>`                                | Print the AST                                                  |
-| `pcl lex <file>`                                  | Print the tokens                                               |
-| `pcl gen <file>`                                  | Generate `--target prompt`, `typescript`, `json` or `markdown` |
-| `pcl gen <file> --target prompt --persona <name>` | The compiled prompt of one persona, alone                      |
-| `pcl run <file>`                                  | Execute a workflow with a provider from the environment        |
-| `pcl eval <suite.json>`                           | Run an offline evaluation suite                                |
-| `pcl repl`                                        | Interactive session                                            |
-| `pcl init`                                        | Start a project (`pcl.json`)                                   |
-| `pcl build`                                       | Build the project per `pcl.json`                               |
+| Command                                            | What it does                                                                         |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `pcl check <file>`                                 | Lex, parse and analyse; `--strict` fails on warnings                                 |
+| `pcl fmt <file>`                                   | Format to the standard style                                                         |
+| `pcl stamp <file> [--persona <name>] [--date <d>]` | Write a persona's `meta { modified }` — today in UTC, or `--date`                    |
+| `pcl parse <file>`                                 | Print the AST                                                                        |
+| `pcl lex <file>`                                   | Print the tokens                                                                     |
+| `pcl gen <file>`                                   | Generate `--target prompt`, `typescript`, `javascript`, `json`, `yaml` or `markdown` |
+| `pcl gen <file> --target prompt --persona <name>`  | The compiled prompt of one persona, alone                                            |
+| `pcl run <file>`                                   | Execute a workflow with a provider from the environment                              |
+| `pcl eval <suite.json>`                            | Run an offline evaluation suite                                                      |
+| `pcl repl`                                         | Interactive session                                                                  |
+| `pcl init`                                         | Start a project (`pcl.json`)                                                         |
+| `pcl build`                                        | Build the project per `pcl.json`                                                     |
 
 `--target prompt` emits **every** persona the file declares, each under a
 `──────── persona <name> ────────` header, with the note on stderr so a
@@ -344,18 +384,16 @@ compile time, and an unbounded one is E_SEMANTIC_011.
 
 ## Where to go next
 
-- [guides/GETTING-STARTED.md](./guides/GETTING-STARTED.md) — a longer build-along
+- [Getting Started: Writing Personas](./guides/GETTING-STARTED.md) — the next step: what goes into a persona, building on one, reading errors
+- [Core Concepts](./CORE_CONCEPTS.md) — teams, workflows, skills, routing, state
 - [guides/GOVERNED-EXECUTION.md](./guides/GOVERNED-EXECUTION.md) — gates, verifiers, retry, escalation, transactions
 - [guides/EVENT-SYSTEM.md](./guides/EVENT-SYSTEM.md) — observing a run
 - [reference/LANGUAGE.md](./reference/LANGUAGE.md) — the full language
 - [reference/ERROR-CODES.md](./reference/ERROR-CODES.md) — every diagnostic
 - [Providers Guide](./providers/README.md) — the 10 supported providers and their environment variables
-- [guides/VSCODE-SETUP.md](./guides/VSCODE-SETUP.md) — editor support
-- [`examples/eval`](../examples/eval/) and
-  [`examples/personas/simple-assistant.pcl`](../examples/personas/simple-assistant.pcl)
-  — checked by the test suite, so they compile against this version. The
-  other files under `examples/personas` and `examples/workflows` predate the
-  current grammar and do not compile; they are listed as legacy in
-  `tests/examples/examples-compile.test.ts`.
+- [guides/EDITORS.md](./guides/EDITORS.md) — editor support for every editor, through `pcl-lsp`
+- [`examples/`](../examples/README.md) — every `.pcl` file there is checked by
+  `tests/examples/examples-compile.test.ts`, whose list of exceptions is
+  empty, so each compiles against this version.
 
-Issues and questions: <https://github.com/pcl-lang/pcl/issues>.
+Issues and questions: <https://github.com/personamanagmentlayer/pcl/issues>.

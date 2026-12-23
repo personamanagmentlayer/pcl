@@ -6,7 +6,6 @@
  */
 
 import { parseCommand } from '../../src/commands';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   ResolverRegistry,
@@ -14,6 +13,7 @@ import {
 } from '../../src/runtime';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import type { CapabilityHandler } from '../../src/runtime/capabilities';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = `
 capability ReadFile {
@@ -50,7 +50,7 @@ persona Plain {
 `;
 
 async function explain(name: string) {
-  const parsed = parse(SOURCE);
+  const parsed = parseAnalysed(SOURCE);
   if (!parsed.ok) throw new Error('parse');
   const runtime = createRuntime({
     capabilities: new Map<string, CapabilityHandler>([

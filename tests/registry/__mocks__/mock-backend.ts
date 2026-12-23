@@ -12,10 +12,20 @@ import type {
   IBackend,
   NewVersion,
   Query,
+  RegistryStateKey,
+  SearchCriteria,
   StarState,
+  StoredRegistryState,
   Version,
   VersionYank,
 } from '../../../src/registry/interfaces';
+import { compareAndSet } from '../../../src/registry/registry-state';
+import {
+  compareAuditEntries,
+  matchesAuditQuery,
+  type AuditEntry,
+  type AuditQuery,
+} from '../../../src/registry/audit';
 
 export class MockBackend implements IBackend {
   private artifacts: Map<string, Artifact> = new Map();
@@ -454,6 +464,41 @@ export class MockBackend implements IBackend {
   saveSession = () => this.noAccounts();
   takeSession = () => this.noAccounts();
   deleteSessions = () => this.noAccounts();
+  // Organisations (ADR-079): refused like accounts, never faked.
+  claimOrg = () => this.noAccounts();
+  readOrg = () => this.noAccounts();
+  setOrgMembers = () => this.noAccounts();
+  // Abuse reports: refused like accounts, never faked.
+  fileReport = () => this.noAccounts();
+  readReport = () => this.noAccounts();
+  listReports = () => this.noAccounts();
+  countReports = () => this.noAccounts();
+  resolveReport = () => this.noAccounts();
+  forgetReporters = () => this.noAccounts();
+
+  /** The audit trail (ADR-075): kept, so a manager over this mock can write. */
+  readonly auditEntries: AuditEntry[] = [];
+
+  async appendAudit(entry: AuditEntry): Promise<Result<void>> {
+    this.auditEntries.push(entry);
+    return Ok(undefined);
+  }
+
+  async queryAudit(query: AuditQuery): Promise<Result<AuditEntry[]>> {
+    return Ok(
+      this.auditEntries
+        .filter((entry) => matchesAuditQuery(entry, query))
+        .sort(compareAuditEntries)
+        .slice(query.offset, query.offset + query.limit)
+    );
+  }
+
+  async purgeAudit(before: Date): Promise<Result<number>> {
+    const kept = this.auditEntries.filter((entry) => entry.at >= before);
+    const removed = this.auditEntries.length - kept.length;
+    this.auditEntries.splice(0, this.auditEntries.length, ...kept);
+    return Ok(removed);
+  }
 
   async search(criteria: any): Promise<any> {
     if (this.shouldFail) {
@@ -544,10 +589,47 @@ export class MockBackend implements IBackend {
     return 0.6;
   }
 
+  async searchCount(criteria: SearchCriteria): Promise<Result<number>> {
+    const { pagination: _page, ...unpaged } = criteria;
+    const found = await this.search(unpaged);
+    if (!found.ok) return found;
+    return Ok(found.value.length);
+  }
+
+  private readonly state: Map<RegistryStateKey, StoredRegistryState> =
+    new Map();
+
+  async readRegistryState(
+    key: RegistryStateKey
+  ): Promise<Result<StoredRegistryState | null>> {
+    if (this.shouldFail) return this.refusal(key);
+    return Ok(this.state.get(key) ?? null);
+  }
+
+  async writeRegistryState(
+    key: RegistryStateKey,
+    value: string | null,
+    expectedVersion: number | null
+  ): Promise<Result<StoredRegistryState | null>> {
+    if (this.shouldFail) return this.refusal(key);
+    const next = compareAndSet(
+      this.state.get(key) ?? null,
+      key,
+      value,
+      expectedVersion,
+      new Date()
+    );
+    if (!next.ok) return next;
+    if (next.value === null) this.state.delete(key);
+    else this.state.set(key, next.value);
+    return next;
+  }
+
   // Helper methods for testing
   clear(): void {
     this.artifacts.clear();
     this.versions.clear();
+    this.state.clear();
   }
 
   getAll(): Artifact[] {

@@ -24,8 +24,6 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
-import { parseSource } from '../../src/loader';
-import { parse } from '../../src/parser';
 import {
   createRuntime,
   type Message,
@@ -37,6 +35,7 @@ import {
   toolFor,
   validateShape,
 } from '../../src/runtime/capabilities';
+import { parseAnalysed, parseSourceAnalysed } from '../helpers/analysed';
 
 const CLASSIFY = `capability Classify {
   input { mode: "fast" | "deep", retries: 0 | 1 }
@@ -44,8 +43,8 @@ const CLASSIFY = `capability Classify {
 }`;
 
 function capability(source: string): AST.CapabilityDeclaration {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   return parsed.value.program.statements.find(
     (s): s is AST.CapabilityDeclaration => s.kind === 'CapabilityDeclaration'
@@ -124,8 +123,8 @@ persona Triage {
   intent: "triage mail"
   fn classify(text: String, mode: "fast" | "deep") -> { label: Label }
 }`;
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   const provider = new ScriptedProvider({ script });
   const runtime = createRuntime({
@@ -230,8 +229,8 @@ workflow W {
 }`;
 
 function program(): AST.Program {
-  const parsed = parse(PROGRAM);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(PROGRAM);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   return parsed.value.program;
 }
@@ -277,8 +276,9 @@ describe('the targets write the set', () => {
         '{ status: "success" | "failure" }'
       );
 
-      const reread = parseSource(first, { format });
-      if (!reread.ok) throw new Error('parseSource() is expected to return Ok');
+      const reread = parseSourceAnalysed(first, { format });
+      if (!reread.ok)
+        throw new Error('parseSourceAnalysed() is expected to return Ok');
       expect(reread.value.errors.map((e) => e.message)).toEqual([]);
       expect(write(reread.value.program)).toBe(first);
     }

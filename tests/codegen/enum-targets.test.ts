@@ -9,10 +9,12 @@
  * tests/loader/type-declarations-fixed-point.test.ts and
  * tests/compose/named-values-enums.test.ts.
  *
- * Why `as const` and not a TypeScript `enum`: a PCL enum is structural — the
- * literal `"text"` is a `Channel` wherever `Channel.Sms` is — and a TypeScript
- * string enum is nominal: `"text"` would not be assignable to it, so the
- * generated types would refuse values PCL accepts.
+ * On the wire an enum is a closed set of member NAMES (ADR-043 D7, F-U4): a
+ * run's input carries "Sms", never its value "text". The TypeScript type is
+ * the union of the names, and `ChannelValues` gives each name's value — the
+ * text a prompt shows. Never a TypeScript `enum`, whose members are values.
+ * A document writes a condition with the member, `Channel.Sms`: the one
+ * spelling a condition compares an enum with.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
@@ -52,25 +54,23 @@ describe('an enum program through every target', () => {
     );
   });
 
-  it('typescript: a value and a type of one name, and the input typed by it', () => {
+  it('typescript: the type of the names, the values apart, and the input typed by it', () => {
     const ts = generate(program, { target: 'typescript' });
+    expect(ts).toContain('export type Channel = "Email" | "Sms" | "Fax";');
     expect(ts).toContain(
-      'export const Channel = { Email: "Email", Sms: "text", Fax: 3 } as const;'
-    );
-    expect(ts).toContain(
-      'export type Channel = (typeof Channel)[keyof typeof Channel];'
+      'export const ChannelValues: Readonly<Record<Channel, string | number | boolean>> = { Email: "Email", Sms: "text", Fax: 3 };'
     );
     expect(ts).toContain('async execute(input: { channel: Channel }, options');
   });
 
-  it('json: the enums section, and each condition as the value it names', () => {
+  it('json: the enums section, and each condition with the member it names', () => {
     const document = JSON.parse(generate(program, { target: 'json' }));
     expect(document.enums).toEqual({
       Channel: { Email: null, Sms: 'text', Fax: 3 },
     });
-    expect(document.workflows.Notify.when).toBe('input.channel != 3');
+    expect(document.workflows.Notify.when).toBe('input.channel != Channel.Fax');
     expect(document.workflows.Notify.steps.condition).toBe(
-      'input.channel == "text"'
+      'input.channel == Channel.Sms'
     );
   });
 
@@ -79,7 +79,7 @@ describe('an enum program through every target', () => {
     expect(yaml).toContain(
       'enums:\n  Channel:\n    Email: null\n    Sms: text\n    Fax: 3\n'
     );
-    expect(yaml).toContain('when: "input.channel != 3"');
+    expect(yaml).toContain('when: "input.channel != Channel.Fax"');
   });
 
   it('markdown: the declaration under Types, as written', () => {

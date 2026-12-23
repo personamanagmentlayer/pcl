@@ -1,0 +1,348 @@
+# ADR-073 F8: the Python SDK — engine binaries, platform wheels, SBOMs,
+# provenance, Trusted Publishing, and the Node security-lag check (P10).
+#
+# Repository variables this workflow needs, each refused when unset:
+#   PCL_ENGINE_NODE_VERSION     the Node embedded in release engines, vX.Y.Z:
+#                               an even-major LTS whose `node` has --build-sea
+#   NODE_RELEASE_KEYS_COMMIT    commit of github.com/nodejs/release-keys whose
+#                               keyring verifies SHASUMS256.txt
+#   PCL_MACOS_MIN               major macOS version the embedded Node requires
+# Trusted Publishing is configured on PyPI for this repository, this workflow
+# file and the `pypi` environment, which requires a reviewer.
+
+name: Python SDK
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'sdk/python/**'
+      - 'scripts/build-engine-sea.mjs'
+      - 'scripts/build-python-wheels.mjs'
+      - 'scripts/finish-python-wheel.py'
+      - 'scripts/check-node-lag.mjs'
+      - 'tests/packaging/**'
+      - 'tests/engine-protocol/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/python-sdk.yml'
+  push:
+    tags:
+      - 'v*.*.*'
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-sdk-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────
+  # Dev engine, packaging and protocol suites, SDK tests and type checks.
+  # A dev engine needs `node --build-sea` (Node ≥ 25.5); it is never shipped.
+  # ─────────────────────────────────────────────────────────────────────────
+  sdk-dev:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    name: SDK (dev engine, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install
+        shell: bash
+        run: |
+          npm ci
+          python -m pip install --upgrade pip
+          python -m pip install -e 'sdk/python[test]' 'pyright==1.1.390' 'build==1.4.0' 'wheel==0.47.0'
+      - name: Engine protocol and packaging suites
+        run: npx vitest run tests/engine-protocol tests/packaging tests/codegen/python-target.test.ts
+      - name: Dev engine
+        run: node scripts/build-engine-sea.mjs --dev
+      - name: SDK tests against the dev engine
+        shell: bash
+        run: |
+          export PCL_TEST_ENGINE_DIR="$PWD/dist/engine/$(node -p 'process.platform + "-" + process.arch')"
+          PCL_REQUIRE_ENGINE=1 python -m pytest sdk/python/tests -q
+      - name: Type checks
+        shell: bash
+        run: |
+          python -m mypy --strict sdk/python/src
+          python -m pyright sdk/python/src
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Release engines and wheels, one per platform (U-F3: seven official
+  # targets; musl built from Node's signed source).
+  # ─────────────────────────────────────────────────────────────────────────
+  release-config:
+    if: startsWith(github.ref, 'refs/tags/v')
+    name: Release configuration
+    runs-on: ubuntu-24.04
+    outputs:
+      node: ${{ steps.config.outputs.node }}
+      version: ${{ steps.config.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: config
+        shell: bash
+        env:
+          NODE_VERSION: ${{ vars.PCL_ENGINE_NODE_VERSION }}
+          KEYS_COMMIT: ${{ vars.NODE_RELEASE_KEYS_COMMIT }}
+          MACOS_MIN: ${{ vars.PCL_MACOS_MIN }}
+        run: |
+          set -euo pipefail
+          [[ "$NODE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "PCL_ENGINE_NODE_VERSION is unset or not vX.Y.Z"; exit 1; }
+          [[ "$KEYS_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "NODE_RELEASE_KEYS_COMMIT is unset or not a full commit"; exit 1; }
+          [[ "$MACOS_MIN" =~ ^[0-9]+$ ]] || { echo "PCL_MACOS_MIN is unset"; exit 1; }
+          version="$(node -p "require('./package.json').version")"
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME is not package.json $version"; exit 1; }
+          echo "node=$NODE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  release-wheel:
+    needs: release-config
+    name: Wheel ${{ matrix.target }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: win32-x64, runner: windows-latest, archive: '' }
+          - { target: win32-arm64, runner: windows-11-arm, archive: '' }
+          - { target: linux-x64, runner: ubuntu-24.04, archive: linux-x64 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm, archive: linux-arm64 }
+          - { target: darwin-x64, runner: macos-13, archive: darwin-x64 }
+          - { target: darwin-arm64, runner: macos-latest, archive: darwin-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      NODE_VERSION: ${{ needs.release-config.outputs.node }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.release-config.outputs.node }}
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          npm ci
+          python -m pip install 'build==1.4.0' 'wheel==0.47.0' 'setuptools>=70.2'
+      - name: Node release files and keyring
+        shell: bash
+        env:
+          KEYS_COMMIT: ${{ vars.NODE_RELEASE_KEYS_COMMIT }}
+          ARCHIVE: ${{ matrix.archive }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/node"
+          cd "$RUNNER_TEMP/node"
+          curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/SHASUMS256.txt"
+          curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/SHASUMS256.txt.sig"
+          git init -q keys && git -C keys fetch -q --depth 1 https://github.com/nodejs/release-keys "$KEYS_COMMIT" && git -C keys checkout -q FETCH_HEAD
+          if [ -z "$ARCHIVE" ]; then
+            arch="${TARGET#win32-}"
+            curl -fsSL -o node.exe "https://nodejs.org/dist/$NODE_VERSION/win-$arch/node.exe"
+            echo "NODE_BIN=$RUNNER_TEMP/node/node.exe" >> "$GITHUB_ENV"
+            echo "NODE_ARCHIVE_ARG=" >> "$GITHUB_ENV"
+          else
+            name="node-$NODE_VERSION-$ARCHIVE.tar.gz"
+            curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/$name"
+            tar -xzf "$name"
+            echo "NODE_BIN=$RUNNER_TEMP/node/node-$NODE_VERSION-$ARCHIVE/bin/node" >> "$GITHUB_ENV"
+            echo "NODE_ARCHIVE_ARG=--node-archive $RUNNER_TEMP/node/$name" >> "$GITHUB_ENV"
+          fi
+      - name: Release engine (verified Node, signed SHASUMS256.txt)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          "$NODE_BIN" scripts/build-engine-sea.mjs --release \
+            --shasums "$RUNNER_TEMP/node/SHASUMS256.txt" \
+            --signature "$RUNNER_TEMP/node/SHASUMS256.txt.sig" \
+            --keyring "$RUNNER_TEMP/node/keys/gpg-only-active-keys/pubring.kbx" \
+            $NODE_ARCHIVE_ARG
+      - name: Release wheel
+        shell: bash
+        env:
+          MACOS_MIN: ${{ vars.PCL_MACOS_MIN }}
+        run: |
+          node scripts/build-python-wheels.mjs --release \
+            --engine-dir "dist/engine/${{ matrix.target }}" --python python --macos-min "$MACOS_MIN"
+      - name: Install the wheel and test it
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/venv"
+          venv_python="$RUNNER_TEMP/venv/bin/python"; [ -x "$venv_python" ] || venv_python="$RUNNER_TEMP/venv/Scripts/python.exe"
+          "$venv_python" -m pip install dist/python/*.whl 'pytest>=9.0' 'pytest-asyncio>=1.3' 'httpx==0.28.1' 'cryptography>=46' 'mypy==1.19.1'
+          engine="$("$venv_python" -I -c 'import os, pcl_sdk; print(os.path.join(os.path.dirname(pcl_sdk.__file__), "_engine"))')"
+          # -o pythonpath=tests: the installed pcl_sdk is imported, never sdk/python/src.
+          cd sdk/python && PCL_REQUIRE_ENGINE=1 PCL_TEST_ENGINE_DIR="$engine" "$venv_python" -m pytest tests -q -p no:cacheprovider -o pythonpath=tests
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/engine/${{ matrix.target }}/pcl-engine*
+            dist/python/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.target }}
+          path: |
+            dist/python/*.whl
+            dist/engine/${{ matrix.target }}/engine-manifest.json
+          if-no-files-found: error
+
+  release-wheel-musl:
+    needs: release-config
+    name: Wheel linux-${{ matrix.arch }}-musl (Node built from signed source)
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    container: python:3.13-alpine
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      NODE_VERSION: ${{ needs.release-config.outputs.node }}
+    steps:
+      - name: Toolchain
+        run: apk add --no-cache bash git curl gnupg g++ make linux-headers nodejs npm tar
+      - uses: actions/checkout@v6
+      - name: Node source, release files and keyring
+        shell: bash
+        env:
+          KEYS_COMMIT: ${{ vars.NODE_RELEASE_KEYS_COMMIT }}
+        run: |
+          set -euo pipefail
+          mkdir -p /node && cd /node
+          curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/SHASUMS256.txt"
+          curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/SHASUMS256.txt.sig"
+          curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION.tar.gz"
+          git init -q keys && git -C keys fetch -q --depth 1 https://github.com/nodejs/release-keys "$KEYS_COMMIT" && git -C keys checkout -q FETCH_HEAD
+          gpg --batch --no-default-keyring --keyring /node/keys/gpg-only-active-keys/pubring.kbx --verify SHASUMS256.txt.sig SHASUMS256.txt
+          grep " node-$NODE_VERSION.tar.gz\$" SHASUMS256.txt | sha256sum -c -
+          tar -xzf "node-$NODE_VERSION.tar.gz"
+      - name: Build Node from the verified source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "/node/node-$NODE_VERSION"
+          ./configure
+          make -j"$(nproc)"
+      - name: Release engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          npm ci
+          "/node/node-$NODE_VERSION/out/Release/node" scripts/build-engine-sea.mjs --release \
+            --shasums /node/SHASUMS256.txt --signature /node/SHASUMS256.txt.sig \
+            --keyring /node/keys/gpg-only-active-keys/pubring.kbx \
+            --node-archive "/node/node-$NODE_VERSION.tar.gz"
+      - name: Release wheel, installed and tested
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install 'build==1.4.0' 'wheel==0.47.0' 'setuptools>=70.2'
+          node scripts/build-python-wheels.mjs --release --engine-dir "dist/engine/linux-${{ matrix.arch }}-musl" --python python
+          python -m venv /venv
+          /venv/bin/python -m pip install dist/python/*.whl 'pytest>=9.0' 'pytest-asyncio>=1.3' 'httpx==0.28.1' 'cryptography>=46' 'mypy==1.19.1'
+          engine="$(/venv/bin/python -I -c 'import os, pcl_sdk; print(os.path.join(os.path.dirname(pcl_sdk.__file__), "_engine"))')"
+          cd sdk/python && PCL_REQUIRE_ENGINE=1 PCL_TEST_ENGINE_DIR="$engine" /venv/bin/python -m pytest tests -q -p no:cacheprovider -o pythonpath=tests
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/engine/linux-${{ matrix.arch }}-musl/pcl-engine*
+            dist/python/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-linux-${{ matrix.arch }}-musl
+          path: |
+            dist/python/*.whl
+            dist/engine/linux-${{ matrix.arch }}-musl/engine-manifest.json
+          if-no-files-found: error
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # PyPI: Trusted Publishing (OIDC, no stored token) behind a protected
+  # environment; PEP 740 attestations are generated by the publish action.
+  # ─────────────────────────────────────────────────────────────────────────
+  publish:
+    needs: [release-config, release-wheel, release-wheel-musl]
+    name: Publish to PyPI
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/p/pcl-sdk
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: artifacts
+      - name: Collect exactly the nine release wheels
+        shell: bash
+        env:
+          VERSION: ${{ needs.release-config.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p upload
+          find artifacts -name '*.whl' -exec cp {} upload/ \;
+          count="$(find upload -name "pcl_sdk-$VERSION-py3-none-*.whl" | wc -l)"
+          total="$(find upload -name '*.whl' | wc -l)"
+          [ "$count" = 9 ] && [ "$total" = 9 ] || { echo "expected 9 wheels of $VERSION, found $count of $total"; exit 1; }
+          if find upload -name '*+*' | grep -q .; then echo "a local (dev) version cannot be published"; exit 1; fi
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: upload
+          attestations: true
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # P10: republish within 7 days of a security release of the embedded line.
+  # ─────────────────────────────────────────────────────────────────────────
+  node-lag:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Embedded Node security lag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check
+        shell: bash
+        env:
+          EMBEDDED: ${{ vars.PCL_ENGINE_NODE_VERSION }}
+        run: |
+          set -euo pipefail
+          [[ "$EMBEDDED" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "PCL_ENGINE_NODE_VERSION is unset"; exit 1; }
+          curl -fsSL -o "$RUNNER_TEMP/index.json" https://nodejs.org/dist/index.json
+          node scripts/check-node-lag.mjs --embedded "$EMBEDDED" --index "$RUNNER_TEMP/index.json"

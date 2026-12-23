@@ -19,7 +19,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import {
   createRuntime,
@@ -38,6 +37,7 @@ import {
 } from '../../src/eval/scripted-provider';
 import type { GenerationRequest } from '../../src/runtime/providers';
 import type * as AST from '../../src/ast';
+import { parseAnalysed } from '../helpers/analysed';
 
 const RELEASER = `capability Deploy {
   input { target: String }
@@ -61,8 +61,8 @@ persona Notifier {
 }`;
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   const analysis = analyze(parsed.value.program);
   if (!analysis.ok) throw new Error('analyze() is expected to return Ok');

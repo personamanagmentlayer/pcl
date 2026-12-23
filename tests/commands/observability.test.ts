@@ -13,11 +13,11 @@
  */
 
 import { parseCommand } from '../../src/commands';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { VerifierRegistry } from '../../src/runtime/gates';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { AnthropicProvider } from '../../src/runtime/providers/anthropic';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const PROGRAM = `
 persona Auditor {
@@ -38,7 +38,7 @@ workflow Pipeline { steps: Auditor }
 `;
 
 function build(source = PROGRAM, verifiers?: VerifierRegistry) {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
@@ -48,7 +48,7 @@ function build(source = PROGRAM, verifiers?: VerifierRegistry) {
       script: { '*': Array.from({ length: 30 }, () => ({ content: 'ok' })) },
     })
   );
-  runtime.load(parsed.value.program);
+  runtime.load(parsed.value.program, hostVouched());
   return runtime;
 }
 
@@ -421,19 +421,22 @@ describe('security', () => {
     expect(result.data?.ungoverned).toEqual(['Auditor', 'Critic']);
   });
 
-  it('scan finds a credential in what would be sent to a model', async () => {
-    const runtime = build(`
+  itByHost(
+    'scan finds a credential in what would be sent to a model',
+    async () => {
+      const runtime = build(`
 persona Leaky {
   intent: "use the key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 }
 `);
-    const result = await run(runtime, '/persona security scan');
+      const result = await run(runtime, '/persona security scan');
 
-    expect(result.ok).toBe(false);
-    expect(result.summary).toContain('Leaky intent');
-    // Printing the match would be this command leaking what it was asked to find.
-    expect(result.summary).not.toContain('sk-ant-api03');
-  });
+      expect(result.ok).toBe(false);
+      expect(result.summary).toContain('Leaky intent');
+      // Printing the match would be this command leaking what it was asked to find.
+      expect(result.summary).not.toContain('sk-ant-api03');
+    }
+  );
 
   it('scan is quiet when there is nothing to find', async () => {
     const runtime = build();
@@ -560,7 +563,7 @@ persona Researcher {
 `;
 
   function withCapabilities(source = SOURCE) {
-    const parsed = parse(source);
+    const parsed = parseAnalysed(source);
     if (!parsed.ok) throw new Error('parse');
     expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
@@ -642,7 +645,7 @@ persona Researcher {
   });
 
   it('security audit stays quiet when every provider can judge', async () => {
-    const parsed = parse(PROGRAM);
+    const parsed = parseAnalysed(PROGRAM);
     if (!parsed.ok) throw new Error('parse');
     const runtime = createRuntime();
     runtime.setDefaultProvider(

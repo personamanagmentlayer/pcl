@@ -6,11 +6,11 @@
  */
 
 import { parseCommand } from '../../src/commands';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { recordRuntimeMetrics } from '../../src/observability/runtime-metrics';
 import type { MetricsCollector } from '../../src/observability/metrics';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = `capability searchDocs {
   input { query: String, limit: Int }
@@ -25,7 +25,7 @@ persona Plain { intent: "x" }`;
 function runtimeWith(
   handler: () => Promise<unknown> = async () => ({ passages: [] })
 ) {
-  const parsed = parse(SOURCE);
+  const parsed = parseAnalysed(SOURCE);
   if (!parsed.ok) throw new Error('parse');
   const runtime = createRuntime({
     capabilities: new Map([['searchDocs', handler]]),

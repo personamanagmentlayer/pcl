@@ -52,6 +52,13 @@ const expectedIdentifier = (at: string): Diagnostic => ({
   message: `Expected identifier at ${at}`,
 });
 
+/** `steps: [ … ]`, refused at the "[" with the form that works (ADR-076 D1). */
+const stepsAreNotAList = (at: string): Diagnostic => ({
+  code: 'E_PARSE_001',
+  at,
+  message: `\`steps\` is an expression of steps, not a list at ${at}`,
+});
+
 describe('Advanced Workflow Operators', () => {
   describe('Async Pipe Operator (~>)', () => {
     it('should parse simple async pipe', () => {
@@ -167,7 +174,7 @@ describe('Advanced Workflow Operators', () => {
       workflow AccumulateArray {
         steps: [A, B, C] >>> Aggregator
       }`)
-      ).toEqual([expectedIdentifier('3:16')]);
+      ).toEqual([stepsAreNotAList('3:16')]);
 
       expect(
         stepsOf(`
@@ -636,7 +643,7 @@ workflow FilterTransform {
       workflow Parallel {
         steps: [A, B, C]
       }`)
-      ).toEqual([expectedIdentifier('3:16')]);
+      ).toEqual([stepsAreNotAList('3:16')]);
 
       expect(
         stepsOf(`
@@ -652,7 +659,7 @@ workflow FilterTransform {
       workflow ParallelSync {
         steps: [A, B, C] sync
       }`)
-      ).toEqual([expectedIdentifier('3:16')]);
+      ).toEqual([stepsAreNotAList('3:16')]);
     });
 
     it('refuses nested bracketed lists; grouped || flattens into one block', () => {
@@ -665,7 +672,7 @@ workflow FilterTransform {
           [E, F]
         ]
       }`)
-      ).toEqual([expectedIdentifier('3:16')]);
+      ).toEqual([stepsAreNotAList('3:16')]);
 
       expect(
         stepsOf(`
@@ -685,7 +692,7 @@ workflow FilterTransform {
           G -> H -> I
         ]
       }`)
-      ).toEqual([expectedIdentifier('3:16')]);
+      ).toEqual([stepsAreNotAList('3:16')]);
 
       expect(
         stepsOf(`

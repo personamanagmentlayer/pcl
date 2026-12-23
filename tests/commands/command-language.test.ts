@@ -11,12 +11,12 @@
  */
 
 import { parseCommand, IMPLEMENTED_FAMILIES } from '../../src/commands';
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { createRuntime, type RuntimeEvent } from '../../src/runtime';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import * as AST from '../../src/ast';
 import { ErrorCode } from '../../src/types';
+import { parseAnalysed } from '../helpers/analysed';
 
 const PROGRAM = `
 persona Auditor { intent: "review a diff" }
@@ -30,7 +30,7 @@ team Review {
 `;
 
 function build(source = PROGRAM) {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
@@ -784,7 +784,7 @@ describe('compose, chain and parallel', () => {
   });
 
   it('a chained team really pipes one answer into the next', async () => {
-    const parsed = parse(PROGRAM);
+    const parsed = parseAnalysed(PROGRAM);
     if (!parsed.ok) throw new Error('parse');
     const runtime = createRuntime({});
     const provider = new ScriptedProvider({
@@ -903,7 +903,7 @@ describe('every command is visible in the event stream', () => {
 
 describe('a command in a .pcl file is refused', () => {
   it('reports it at analysis, not at load', () => {
-    const parsed = parse('persona A { intent: "x" }\n/persona +A\n');
+    const parsed = parseAnalysed('persona A { intent: "x" }\n/persona +A\n');
     if (!parsed.ok) throw new Error('parse is expected to return Ok');
 
     const analysis = analyze(parsed.value.program);
@@ -918,7 +918,7 @@ describe('a command in a .pcl file is refused', () => {
   });
 
   it('says where commands do belong', () => {
-    const parsed = parse('/persona clear\n');
+    const parsed = parseAnalysed('/persona clear\n');
     if (!parsed.ok) throw new Error('parse is expected to return Ok');
     const analysis = analyze(parsed.value.program);
     if (!analysis.ok) throw new Error('analyze is expected to return Ok');

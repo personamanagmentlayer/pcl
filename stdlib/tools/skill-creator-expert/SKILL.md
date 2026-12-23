@@ -300,7 +300,7 @@ Detailed material lives alongside this skill and is read on demand:
 
 - [PCL Language Reference](../../../docs/reference/LANGUAGE.md)
 - [Skill Authoring Guide](../../../docs/skills/SKILL-AUTHORING-GUIDE.md)
-- [Skill Composition Patterns](../../../docs/skills/SKILL-COMPOSITION-PATTERNS.md)
+- [Skills Integration Guide](../../../docs/skills/SKILLS_INTEGRATION_GUIDE.md)
 - [PCL Standards Compliance](../../../docs/STANDARDS-COMPLIANCE.md)
 
 ## Related Skills

@@ -46,7 +46,7 @@ describe('Version Controller', () => {
   describe('create', () => {
     const validVersionData = {
       version: '2.0.0',
-      source: 'persona UpdatedPersona { skills: ["advanced-testing"] }',
+      source: 'persona UpdatedPersona { skills { "advanced-testing" } }',
       published: true as const,
     };
 
@@ -288,7 +288,7 @@ describe('Version Controller', () => {
       id: 'version_123',
       artifactId: 'artifact_123',
       version: '1.5.0',
-      source: 'persona TestPersona { skills: ["testing"] }',
+      source: 'persona TestPersona { skills { "testing" } }',
       metadata: {
         changelog: 'Initial release',
         breaking: false,
@@ -684,7 +684,7 @@ describe('Version Controller', () => {
       id: 'version_latest',
       artifactId: 'artifact_123',
       version: '3.2.1',
-      source: 'persona LatestPersona { skills: ["latest"] }',
+      source: 'persona LatestPersona { skills { "latest" } }',
       metadata: {
         changelog: 'Latest stable release',
         breaking: false,

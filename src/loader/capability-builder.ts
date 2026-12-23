@@ -393,8 +393,10 @@ function typeOf(
   const literals = literalSetType(bare, span);
   if (literals !== null) return { type: literals, optional };
 
-  // A nested shape or an array of anything but a scalar (ADR-013 D2,
-  // amendment A1): `{ name: String, color?: String }`, `Array<{ … }>`. Read by
+  // A nested shape, an array of anything but a scalar (ADR-013 D2,
+  // amendment A1) or one of the five forms of ADR-072 D2:
+  // `{ name: String, color?: String }`, `Array<{ … }>`, `Map<String, Int>`,
+  // `Option<Int>`, `[String, Int]`. Read by
   // the same parser inside the same fixed wrapper, and accepted only when the
   // vocabulary carries the whole tree — a name the document cannot resolve,
   // since a written shape names no alias, is refused here.
@@ -413,8 +415,22 @@ function typeFromSource(text: string): AST.TypeNode | null {
   return only.type;
 }
 
+/** The spellings read by the parser: a shape, `[A, B]`, and the built-in forms. */
+const PARSED_TYPE_PREFIXES = [
+  '{',
+  '[',
+  'Array<',
+  'Option<',
+  'Map<',
+  'Set<',
+  'Tuple<',
+  'Result<',
+] as const;
+
 function carriedTypeFromSource(text: string, span: Span): AST.TypeNode | null {
-  if (!text.startsWith('{') && !text.startsWith('Array<')) return null;
+  if (!PARSED_TYPE_PREFIXES.some((prefix) => text.startsWith(prefix))) {
+    return null;
+  }
   const type = typeFromSource(text);
   if (type === null || describeCapabilityType(type) === null) return null;
   // Every node at the document value: the wrapper's offsets mean nothing in

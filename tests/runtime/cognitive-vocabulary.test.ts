@@ -27,13 +27,13 @@ import {
   DEPTH_BY_LEVEL,
   VERBOSITY_BY_LEVEL,
 } from '../../src/runtime/cognitive';
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import * as types from '../../src/types';
+import { hostVouched, itByHost, parseAnalysed } from '../helpers/analysed';
 
 function load(source: string) {
-  const parsed = parse(source);
+  const parsed = parseAnalysed(source);
   if (!parsed.ok) throw new Error('parse');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
@@ -41,7 +41,7 @@ function load(source: string) {
   runtime.setDefaultProvider(
     new ScriptedProvider({ script: { '*': [{ content: 'ok' }] } })
   );
-  runtime.load(parsed.value.program);
+  runtime.load(parsed.value.program, hostVouched());
   return runtime;
 }
 
@@ -81,7 +81,9 @@ describe('a persona declaring a value outside its vocabulary', () => {
     ['verbosity', 'shouty'],
     ['output_format', 'papyrus'],
   ])('is refused at analysis: %s', (property, value) => {
-    const parsed = parse(`persona A { intent: "x" ${property}: ${value} }`);
+    const parsed = parseAnalysed(
+      `persona A { intent: "x" ${property}: ${value} }`
+    );
     if (!parsed.ok) throw new Error('parse');
 
     const analysis = analyze(parsed.value.program);
@@ -92,7 +94,7 @@ describe('a persona declaring a value outside its vocabulary', () => {
     );
   });
 
-  it.each([
+  itByHost.each([
     ['tone', 'nonsense'],
     ['depth', 'sideways'],
     ['verbosity', 'shouty'],

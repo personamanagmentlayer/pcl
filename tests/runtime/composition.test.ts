@@ -17,7 +17,6 @@
  */
 
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import {
   createRuntime,
@@ -26,6 +25,7 @@ import {
 } from '../../src/runtime';
 import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
 import { ErrorCode } from '../../src/types';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 function verifier(id: string): Verifier {
   return {
@@ -39,8 +39,8 @@ interface Options {
 }
 
 function build(source: string, options: Options = {}) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
 
   const runtime = createRuntime({
@@ -50,7 +50,7 @@ function build(source: string, options: Options = {}) {
     script: { Agent: [{ content: 'ok' }] },
   });
   runtime.setDefaultProvider(provider);
-  runtime.load(parsed.value.program);
+  runtime.load(parsed.value.program, hostVouched());
   return Object.assign(runtime, { provider });
 }
 
@@ -61,8 +61,8 @@ function configOf(source: string, options: Options = {}) {
 }
 
 function analyzeSource(source: string) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   const analysed = analyze(parsed.value.program);
   // `analyze` reports through `value.errors`; an Err is a crash, not a
   // diagnosis.
@@ -89,7 +89,7 @@ describe('requires(...) — what the composed persona holds', () => {
   const SOURCE = `${CAREFUL}
 persona Agent requires(Careful) {
   intent: "answer"
-  skills: ["writing"]
+  skills { "writing" }
 }
 `;
 
@@ -145,15 +145,24 @@ persona Agent requires(Careful) {
     );
   });
 
-  it('composes a fragment named twice exactly once', () => {
-    const config = configOf(
-      `${CAREFUL}\npersona Agent requires(Careful, Careful) { intent: "x" }`,
-      { verifiers: ['demo.honest'] }
-    );
-
-    expect(config.composedFrom).toEqual(['Careful']);
-    expect(config.constraints).toHaveLength(1);
-    expect(config.fragmentInstructions).toHaveLength(1);
+  // ADR-081 D9: accepted and composed once in silence before; one skill
+  // composed twice into one persona is refused at the second mention.
+  it('refuses a fragment named twice (E_SEMANTIC_227, ADR-081 D9)', () => {
+    const source = `${CAREFUL}\npersona Agent requires(Careful, Careful) { intent: "x" }`;
+    const parsed = parseAnalysed(source);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
+    const analysis = analyze(parsed.value.program);
+    if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
+    const second =
+      source.indexOf('requires(Careful, Careful)') +
+      'requires(Careful, '.length;
+    expect(
+      analysis.value.errors.map((error) => [
+        error.code,
+        error.span?.start.offset,
+        error.span?.end.offset,
+      ])
+    ).toEqual([['E_SEMANTIC_227', second, second + 'Careful'.length]]);
   });
 
   it('leaves a persona that requires nothing exactly as it was', () => {
@@ -181,7 +190,7 @@ persona Agent requires(Careful) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('requires(...) — an unresolved fragment is refused at load', () => {
-  it('refuses a persona composed of a fragment nothing supplies', () => {
+  itByHost('refuses a persona composed of a fragment nothing supplies', () => {
     // Nothing declares `Ghost`, and the analyzer is not always in the path: a
     // host can hand a `Runtime` an AST directly.
     expect(() =>
@@ -192,7 +201,7 @@ describe('requires(...) — an unresolved fragment is refused at load', () => {
     ).toThrow(/requires skill "Ghost", which the program does not declare/);
   });
 
-  it('names the fragments that are available', () => {
+  itByHost('names the fragments that are available', () => {
     expect(() =>
       build(`${CAREFUL}\npersona Agent requires(Ghost) { intent: "x" }`)
     ).toThrow(/Available fragments: Careful\./);
@@ -221,7 +230,7 @@ skill Right {
 `;
 
 describe('D5 — two verifiers under one contract name', () => {
-  it('refuses the composition at load, naming both sides', () => {
+  itByHost('refuses the composition at load, naming both sides', () => {
     const source = `${TWO_FRAGMENTS}\npersona Agent requires(Left, Right) { intent: "x" }`;
 
     expect(() => build(source, { verifiers: ['demo.a', 'demo.b'] })).toThrow(
@@ -232,7 +241,7 @@ describe('D5 — two verifiers under one contract name', () => {
     );
   });
 
-  it('refuses a fragment that disagrees with the persona itself', () => {
+  itByHost('refuses a fragment that disagrees with the persona itself', () => {
     const source = `
 skill Left {
   verify { tone: "demo.a" }
@@ -296,20 +305,23 @@ skill Digger {
 }
 `;
 
-  it('refuses a fragment whose tool is outside the persona allowlist', () => {
-    const source = `${FRAGMENT}
+  itByHost(
+    'refuses a fragment whose tool is outside the persona allowlist',
+    () => {
+      const source = `${FRAGMENT}
 persona Agent requires(Digger) {
   intent: "x"
   tools: { allowlist: [{ id: "doc.read", purpose: "reading" }] }
 }
 `;
 
-    expect(() => build(source)).toThrow(
-      /declares tool "web\.search", which the persona's tool policy does not allow/
-    );
-  });
+      expect(() => build(source)).toThrow(
+        /declares tool "web\.search", which the persona's tool policy does not allow/
+      );
+    }
+  );
 
-  it('refuses a fragment whose tool the persona denies', () => {
+  itByHost('refuses a fragment whose tool the persona denies', () => {
     const source = `${FRAGMENT}
 persona Agent requires(Digger) {
   intent: "x"
@@ -357,13 +369,16 @@ describe('RuntimeConfig.skills is removed (ADR-053 A1)', () => {
     );
   });
 
-  it('a requires naming no declared skill is refused at load, naming the fix', () => {
-    expect(() =>
-      build('persona Agent requires(FromDisk) { intent: "x" }')
-    ).toThrow(
-      /requires skill "FromDisk", which the program does not declare: declare skill FromDisk { … }, or skill FromDisk from "<installed-name>"/
-    );
-  });
+  itByHost(
+    'a requires naming no declared skill is refused at load, naming the fix',
+    () => {
+      expect(() =>
+        build('persona Agent requires(FromDisk) { intent: "x" }')
+      ).toThrow(
+        /requires skill "FromDisk", which the program does not declare: declare skill FromDisk { … }, or skill FromDisk from "<installed-name>"/
+      );
+    }
+  );
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -405,8 +420,8 @@ describe('composition survives the paths that rebuild a persona', () => {
   it('a swap takes the new declaration’s composition, not the old one', () => {
     const runtime = build(SOURCE, { verifiers: ['demo.honest'] });
 
-    const parsed = parse(`${CAREFUL}\npersona Agent { intent: "x" }`);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(`${CAREFUL}\npersona Agent { intent: "x" }`);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     runtime.load(parsed.value.program);
 
     const config = runtime.getPersona('Agent')!.getState().config;

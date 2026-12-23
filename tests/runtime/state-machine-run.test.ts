@@ -9,7 +9,6 @@
  * events — never only a returned status.
  */
 
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { createRuntime, type RuntimeEvent } from '../../src/runtime';
 import { StateMachine } from '../../src/runtime/state-machine';
@@ -25,6 +24,7 @@ import {
   type Script,
 } from '../../src/eval/scripted-provider';
 import type { CapabilityHandler } from '../../src/runtime/capabilities';
+import { hostVouched, itByHost, parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = `
 persona Author    { intent: "Write and revise the draft" capabilities: [notify_reviewers] }
@@ -72,8 +72,8 @@ state_machine ReviewProcess {
 `;
 
 function program(source: string, analysed = true) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   if (analysed) {
     const result = analyze(parsed.value.program);
@@ -517,10 +517,10 @@ describe('Runtime.load refuses what the analyzer refuses, for an AST that skippe
           ['send_approval', async () => ({ sent: true })],
         ]),
     });
-    return () => runtime.load(program(source, false));
+    return () => runtime.load(program(source, false), hostVouched());
   };
 
-  it.each([
+  itByHost.each([
     [
       'an unknown state',
       SOURCE.replace('NeedsWork -> InReview', 'NeedsWork -> Revieww'),

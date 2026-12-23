@@ -118,7 +118,7 @@ Inline list spellings
 ================================================================================
 
 persona Writer {
-  skills: ["a", "b"]
+  skills: [python-basics, "stdlib/languages/go-expert"]
   tags: ["x"]
 }
 
@@ -129,8 +129,8 @@ persona Writer {
     name: (identifier)
     body: (body
       (skills_block
-        (array_expression
-          (string)
+        (skill_reference_list
+          (skill_name)
           (string)))
       (tags_block
         (array_expression
@@ -1101,3 +1101,43 @@ persona Support {
           (property_declaration
             name: (property_name)
             value: (duration)))))))
+
+================================================================================
+Provenance of a persona: meta { } (ADR-085)
+================================================================================
+
+persona Reviewer {
+  intent: "Review pull requests"
+  meta {
+    author: "Ada Lovelace"
+    license: "Apache-2.0"
+    created: "2026-11-02"
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (named_block
+        name: (property_name
+          (identifier))
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (string))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (string))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (string)))))))

@@ -73,44 +73,49 @@ describe('an unexpected character is named at its own column', () => {
 
 describe('a bad escape is one diagnostic, and the string goes on', () => {
   it('reports only the escape in a closed string', () => {
+    // At the backslash, and naming no character of the string (ADR-076 C6).
     expect(diagnostics('persona T { intent: "a\\qb" }')).toEqual([
-      expect.stringMatching(/^E_PARSE_004@1:21 Unknown escape sequence: \\q\./),
+      expect.stringMatching(
+        /^E_PARSE_004@1:23 Unknown escape sequence\. Valid/
+      ),
     ]);
     expect(
       diagnostics('persona Test { intent: "invalid \\x escape" }')
-    ).toEqual(['E_PARSE_004@1:24 Invalid hex escape sequence: \\x e']);
+    ).toEqual([
+      'E_PARSE_004@1:33 Invalid hex escape sequence: \\x takes exactly two hexadecimal digits',
+    ]);
   });
 
   it('lexes what follows the string as it would without the fault', () => {
     // A second fault after the string is found, at its own place: the scanner
     // did not lose its position.
     expect(diagnostics('x: "a\\qb" y: €')).toEqual([
-      expect.stringMatching(/^E_PARSE_004@1:4 /),
+      expect.stringMatching(/^E_PARSE_004@1:6 /),
       "E_PARSE_003@1:14 Unexpected character: '€'",
     ]);
   });
 
   it('reports every bad escape of one string', () => {
     expect(diagnostics('"\\q\\w"')).toEqual([
-      expect.stringMatching(/^E_PARSE_004@1:1 Unknown escape sequence: \\q\./),
-      expect.stringMatching(/^E_PARSE_004@1:1 Unknown escape sequence: \\w\./),
+      expect.stringMatching(/^E_PARSE_004@1:2 Unknown escape sequence\./),
+      expect.stringMatching(/^E_PARSE_004@1:4 Unknown escape sequence\./),
     ]);
   });
 
   it('still reports a string that is really unterminated', () => {
     expect(diagnostics('"a\\qb')).toEqual([
-      expect.stringMatching(/^E_PARSE_004@1:1 /),
+      expect.stringMatching(/^E_PARSE_004@1:3 /),
       'E_PARSE_005@1:1 Unterminated string literal',
     ]);
   });
 
   it('does the same in a template, before and after a substitution', () => {
     expect(diagnostics('`a\\qb` x: €')).toEqual([
-      expect.stringMatching(/^E_PARSE_004@1:1 /),
+      expect.stringMatching(/^E_PARSE_004@1:3 /),
       "E_PARSE_003@1:11 Unexpected character: '€'",
     ]);
     expect(diagnostics('`${a}\\qb` x: €')).toEqual([
-      expect.stringMatching(/^E_PARSE_004@1:5 /),
+      expect.stringMatching(/^E_PARSE_004@1:6 /),
       "E_PARSE_003@1:14 Unexpected character: '€'",
     ]);
   });

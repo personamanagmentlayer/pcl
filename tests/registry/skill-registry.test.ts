@@ -569,5 +569,76 @@ describe('SkillRegistry', () => {
         expect(found.value[0].relevance).toBeGreaterThan(0);
       }
     });
+
+    /** A RegistryManager holding `skills`, published unless said otherwise. */
+    async function managedSkills(
+      skills: {
+        name: string;
+        category: SkillCategory;
+        published?: boolean;
+      }[]
+    ) {
+      const store = new MemoryBackend();
+      await store.connect();
+      const manager = new RegistryManager({
+        principal: { id: 'test:operator', admin: true },
+        backend: store,
+      });
+      for (const skill of skills) {
+        expectOk(
+          await manager.create({
+            type: ArtifactType.SKILL,
+            metadata: {
+              name: skill.name,
+              version: '1.0.0',
+              tags: ['shared'],
+              description: 'handles shared work',
+              category: skill.category,
+              tools: [],
+              complexity: SkillComplexity.BEGINNER,
+            } as SkillMetadata,
+            source: `skill S {}`,
+            stats: { downloads: 0, stars: 0, views: 0 },
+            published: skill.published ?? true,
+            deleted: false,
+          })
+        );
+      }
+      return createSkillRegistry(manager);
+    }
+
+    it('lists the published skills by name, without a relevance, when given no words', async () => {
+      const viaManager = await managedSkills([
+        { name: 'Beta', category: SkillCategory.TOOLS },
+        { name: 'Alpha', category: SkillCategory.TOOLS },
+        { name: 'Draft', category: SkillCategory.TOOLS, published: false },
+      ]);
+
+      const listed = expectOk(await viaManager.searchSkills(''));
+
+      expect(listed.map((s) => s.metadata.name)).toEqual(['Alpha', 'Beta']);
+      // Nothing to rank against: no score is invented.
+      expect(listed.every((s) => s.relevance === undefined)).toBe(true);
+    });
+
+    it('applies a metadata filter before the page, so a match past the first page is found', async () => {
+      const viaManager = await managedSkills([
+        // Ranked first for "shared": the name carries the word.
+        { name: 'Shared One', category: SkillCategory.TOOLS },
+        { name: 'Shared Two', category: SkillCategory.TOOLS },
+        { name: 'Framework Helper', category: SkillCategory.FRAMEWORK },
+      ]);
+
+      for (const query of ['shared', '']) {
+        const page = expectOk(
+          await viaManager.searchSkills(
+            query,
+            { category: SkillCategory.FRAMEWORK },
+            { limit: 1, offset: 0 }
+          )
+        );
+        expect(page.map((s) => s.metadata.name)).toEqual(['Framework Helper']);
+      }
+    });
   });
 });

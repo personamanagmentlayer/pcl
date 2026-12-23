@@ -11,7 +11,6 @@
 
 import { ScriptedProvider } from '../../../src/eval/scripted-provider';
 import { runEvalCase } from '../../../src/eval';
-import { parse } from '../../../src/parser';
 import { createRuntime, type RuntimeConfig } from '../../../src/runtime';
 import { MockProvider } from '../../../src/runtime/providers/mock';
 import {
@@ -23,10 +22,11 @@ import { WorkflowConfigurationError } from '../../../src/runtime/workflow/errors
 import { describeRuntimeEvent } from '../../../src/runtime/events/summary';
 import type { AIProvider } from '../../../src/runtime/providers';
 import type { Script } from '../../../src/eval/scripted-provider';
+import { parseAnalysed } from '../../helpers/analysed';
 
 function program(source: string) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
 }

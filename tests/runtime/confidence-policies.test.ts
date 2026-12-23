@@ -26,7 +26,6 @@ import { fitCalibration } from '../../src/eval/fit';
 import { readObservations } from '../../src/eval/observations-reader';
 import { loadProgramFile } from '../../src/loader/program-loader';
 import { ObservationRecorder } from '../../src/observability/observation-recorder';
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { createRuntime, type RuntimeEvent } from '../../src/runtime';
 import type {
@@ -34,6 +33,7 @@ import type {
   GenerationRequest,
 } from '../../src/runtime/providers';
 import { MockProvider } from '../../src/runtime/providers/mock';
+import { parseAnalysed } from '../helpers/analysed';
 
 let project: string;
 
@@ -413,8 +413,8 @@ describe('in a document (ADR-006 D6)', () => {
 
 describe('E_SEMANTIC_199 — what an escalation refuses', () => {
   const codes = (source: string) => {
-    const parsed = parse(source);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed(source);
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
     const analysis = analyze(parsed.value.program);
     if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
@@ -439,7 +439,7 @@ describe('E_SEMANTIC_199 — what an escalation refuses', () => {
     ['an escalation to itself', 'escalate(D, below: 0.60)'],
     ['an escalation to no persona', 'escalate(Nobody, below: 0.60)'],
   ])('refuses %s', (_label, policy) => {
-    const parsed = parse(
+    const parsed = parseAnalysed(
       `persona D { intent: "d"  on_low_confidence: ${policy} }\n${SENIOR}`
     );
     if (!parsed.ok) throw new Error('parse');

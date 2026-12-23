@@ -10,13 +10,13 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import { createRuntime, type Message } from '../../src/runtime';
 import type { CapabilityHandler } from '../../src/runtime/capabilities';
 import {
   ScriptedProvider,
   type Script,
 } from '../../src/eval/scripted-provider';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 function message(content: string): Message {
   return {
@@ -34,8 +34,8 @@ function build(options: {
   readonly script: Script;
   readonly handlers?: Readonly<Record<string, CapabilityHandler>>;
 }) {
-  const parsed = parse(options.source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(options.source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
 
   const provider = new ScriptedProvider({ script: options.script });
@@ -46,7 +46,7 @@ function build(options: {
   return {
     provider,
     runtime,
-    load: () => runtime.load(parsed.value.program),
+    load: () => runtime.load(parsed.value.program, hostVouched()),
   };
 }
 
@@ -141,22 +141,25 @@ describe('a persona fn is a capability the persona may invoke', () => {
     expect(block).not.toContain('not an array');
   });
 
-  it('is not offered when the tool policy denies it (ADR-013 D3)', async () => {
-    const harness = build({
-      source: `persona SEC {
+  itByHost(
+    'is not offered when the tool policy denies it (ADR-013 D3)',
+    async () => {
+      const harness = build({
+        source: `persona SEC {
   intent: "x"
   tools: { denylist: ["scan"] }
   fn scan(url: String) -> { ok: Bool }
 }`,
-      script: { SEC: [{ content: 'done' }] },
-      handlers: { scan: async () => ({ ok: true }) },
-    });
-    harness.load();
+        script: { SEC: [{ content: 'done' }] },
+        handlers: { scan: async () => ({ ok: true }) },
+      });
+      harness.load();
 
-    await harness.runtime.getPersona('SEC')!.process(message('hello'));
+      await harness.runtime.getPersona('SEC')!.process(message('hello'));
 
-    expect(harness.provider.requests[0]!.tools).toEqual([]);
-  });
+      expect(harness.provider.requests[0]!.tools).toEqual([]);
+    }
+  );
 
   it('is inherited by a child, as a capabilities entry is (ADR-010 D3)', async () => {
     const harness = build({
@@ -178,17 +181,20 @@ describe('what is refused at load', () => {
     expect(() => harness.load()).toThrow(/create capabilities\/scan\.ts/);
   });
 
-  it('refuses a program carrying a fn that is not a signature, whole', () => {
-    // Reached only by a host that loads without analysing: the runtime must not
-    // load the rest and leave a persona granted a capability never declared.
-    const harness = build({
-      source: `persona P {\n  intent: "x"\n  fn scan(url: String) {\n    return 1\n  }\n}`,
-      script: { P: [] },
-      handlers: { scan: async () => ({}) },
-    });
-    expect(() => harness.load()).toThrow(
-      /"scan" \(body\), "scan" \(missing-return-type\)/
-    );
-    expect(harness.runtime.getAllPersonas()).toEqual([]);
-  });
+  itByHost(
+    'refuses a program carrying a fn that is not a signature, whole',
+    () => {
+      // Reached only by a host that loads without analysing: the runtime must not
+      // load the rest and leave a persona granted a capability never declared.
+      const harness = build({
+        source: `persona P {\n  intent: "x"\n  fn scan(url: String) {\n    return 1\n  }\n}`,
+        script: { P: [] },
+        handlers: { scan: async () => ({}) },
+      });
+      expect(() => harness.load()).toThrow(
+        /"scan" \(body\), "scan" \(missing-return-type\)/
+      );
+      expect(harness.runtime.getAllPersonas()).toEqual([]);
+    }
+  );
 });

@@ -1,10 +1,21 @@
 /**
- * PCL Dependency Resolution
- * Resolve and install PCL package dependencies
+ * PCL Dependency Resolution (ADR-077)
+ *
+ * Resolves a project's dependencies, and theirs, against published versions
+ * only, for an install layout that holds one version per name
+ * (`pcl_modules/<name>`). A cycle, two incompatible requirements of one name,
+ * or a peer the tree does not satisfy is refused before anything is written.
  */
 
 import type { PCLPackage } from './package-format';
-import { InvalidRangeError, maxSatisfying } from './semver-range';
+import { InvalidRangeError, maxSatisfying, satisfies } from './semver-range';
+
+/** What a published version declares it needs (ADR-077 D1). */
+export interface PublishedManifest {
+  readonly dependencies?: Readonly<Record<string, string>>;
+  readonly peerDependencies?: Readonly<Record<string, string>>;
+  readonly integrity?: string;
+}
 
 /**
  * Where published versions come from.
@@ -17,18 +28,14 @@ export interface VersionSource {
   /** Every version published for `name`, in any order. */
   versions(name: string): Promise<readonly string[]>;
   /**
-   * What `name@version` declares it depends on.
+   * What `name@version` declares it depends on, read from its published
+   * snapshot (ADR-077 C2).
    *
-   * Optional: a source that cannot answer leaves transitive dependencies
-   * unresolved rather than reporting an empty set as if it had checked.
+   * Optional, and `null` for a version published with no manifest: such a
+   * version's own dependencies are unknown, never reported as an empty set as
+   * if they had been checked — the tree lists it in `unknownManifests`.
    */
-  manifestOf?(
-    name: string,
-    version: string
-  ): Promise<{
-    readonly dependencies?: Readonly<Record<string, string>>;
-    readonly integrity?: string;
-  } | null>;
+  manifestOf?(name: string, version: string): Promise<PublishedManifest | null>;
 }
 
 /** A dependency could not be resolved, with what the source does publish. */
@@ -49,12 +56,62 @@ export class UnresolvableDependencyError extends Error {
   }
 }
 
+/** A package that depends, through any path, on itself. */
+export class DependencyCycleError extends Error {
+  constructor(readonly path: readonly string[]) {
+    super(`Circular dependency: ${path.join(' -> ')}`);
+    this.name = 'DependencyCycleError';
+  }
+}
+
+/** One name required at ranges no single version satisfies. */
+export class DependencyConflictError extends Error {
+  constructor(
+    readonly packageName: string,
+    readonly installed: {
+      readonly version: string;
+      readonly requiredBy: string;
+    },
+    readonly wanted: {
+      readonly versionSpec: string;
+      readonly requiredBy: string;
+    }
+  ) {
+    super(
+      `"${packageName}" is required at ${wanted.versionSpec} by ${wanted.requiredBy}, ` +
+        `but ${installed.requiredBy} already needs ${packageName}@${installed.version}, ` +
+        `which that range excludes; pcl_modules holds one version of each package. ` +
+        `Align the two ranges, or upgrade the package that needs the older one.`
+    );
+    this.name = 'DependencyConflictError';
+  }
+}
+
+/** A resolved package's peer the rest of the tree does not satisfy. */
+export class PeerDependencyError extends Error {
+  constructor(
+    readonly packageName: string,
+    readonly peer: string,
+    readonly versionSpec: string,
+    readonly found: string | null
+  ) {
+    super(
+      found === null
+        ? `${packageName} needs the peer ${peer}@${versionSpec}, which nothing in this project installs. Add "${peer}": "${versionSpec}" to dependencies in pcl.json.`
+        : `${packageName} needs the peer ${peer}@${versionSpec}, and this project installs ${peer}@${found}. Change the range of ${peer} in pcl.json to one ${versionSpec} accepts.`
+    );
+    this.name = 'PeerDependencyError';
+  }
+}
+
 export interface DependencyNode {
   name: string;
   version: string;
   versionSpec: string;
   dependencies: Map<string, DependencyNode>;
   devDependencies: Map<string, DependencyNode>;
+  /** What its published manifest asks of its consumers. */
+  peerDependencies?: Readonly<Record<string, string>>;
   /** Where the version came from, as the source labelled it. */
   resolved: string;
   integrity?: string;
@@ -62,7 +119,19 @@ export interface DependencyNode {
 
 export interface DependencyTree {
   root: DependencyNode;
+  /** One node per name: the install layout. The root is not part of it. */
   flattened: Map<string, DependencyNode>;
+  /**
+   * `name@version` of every resolved version the source says has no recorded
+   * manifest (published before ADR-077): its own dependencies were not
+   * resolved, and the caller says so.
+   */
+  unknownManifests: string[];
+  /**
+   * The source reads no manifests at all (`manifestOf` absent): nothing
+   * transitive was resolved, for any package.
+   */
+  manifestsUnread: boolean;
 }
 
 export interface ResolveOptions {
@@ -79,8 +148,21 @@ export interface ResolveOptions {
   verbose?: boolean;
 }
 
+/** Resolution state shared by one `resolveDependencies` call. */
+interface Walk {
+  readonly registry: string;
+  readonly options: ResolveOptions;
+  /** Resolved nodes by lower-cased name, and who first required each. */
+  readonly byName: Map<string, { node: DependencyNode; requiredBy: string }>;
+  readonly unknownManifests: string[];
+}
+
 /**
- * Resolve dependency tree for a package
+ * Resolve the dependency tree of a package.
+ *
+ * Depth first, in declaration order, so the same manifest and the same
+ * published versions always give the same tree. A name already resolved is
+ * reused when its version satisfies the new range, and refused otherwise.
  */
 export async function resolveDependencies(
   pkg: PCLPackage,
@@ -91,7 +173,6 @@ export async function resolveDependencies(
   // and the resolved location read as if a fetch had happened.
   const registry = options.registry ?? 'registry';
 
-  // Create root node
   const root: DependencyNode = {
     name: pkg.name,
     version: pkg.version,
@@ -100,90 +181,120 @@ export async function resolveDependencies(
     devDependencies: new Map(),
     resolved: '',
   };
+  const walk: Walk = {
+    registry,
+    options,
+    byName: new Map(),
+    unknownManifests: [],
+  };
+  const path = [pkg.name];
 
-  // Resolve dependencies
-  if (pkg.dependencies) {
-    for (const [name, versionSpec] of Object.entries(pkg.dependencies)) {
-      const node = await resolveDependency(
+  for (const [name, versionSpec] of Object.entries(pkg.dependencies ?? {})) {
+    root.dependencies.set(
+      name,
+      await resolveDependency(name, versionSpec, path, walk)
+    );
+  }
+  if (!options.production) {
+    for (const [name, versionSpec] of Object.entries(
+      pkg.devDependencies ?? {}
+    )) {
+      root.devDependencies.set(
         name,
-        versionSpec,
-        registry,
-        new Set(),
-        options
+        await resolveDependency(name, versionSpec, path, walk)
       );
-      root.dependencies.set(name, node);
     }
   }
 
-  // Resolve dev dependencies (unless --production)
-  if (!options.production && pkg.devDependencies) {
-    for (const [name, versionSpec] of Object.entries(pkg.devDependencies)) {
-      const node = await resolveDependency(
-        name,
-        versionSpec,
-        registry,
-        new Set(),
-        options
-      );
-      root.devDependencies.set(name, node);
-    }
-  }
+  const flattened = new Map<string, DependencyNode>();
+  for (const { node } of walk.byName.values()) flattened.set(node.name, node);
+  checkPeers(flattened);
 
-  // Flatten dependency tree
-  const flattened = flattenDependencyTree(root);
-
-  return { root, flattened };
+  return {
+    root,
+    flattened,
+    unknownManifests: walk.unknownManifests,
+    manifestsUnread: options.source.manifestOf === undefined,
+  };
 }
 
-/**
- * Resolve a single dependency recursively
- */
+/** Resolve one requirement, and what it requires, below `path`. */
 async function resolveDependency(
   name: string,
   versionSpec: string,
-  registry: string,
-  visited: Set<string>,
-  options: ResolveOptions
+  path: readonly string[],
+  walk: Walk
 ): Promise<DependencyNode> {
-  const key = `${name}@${versionSpec}`;
-
-  // Check for circular dependencies
-  if (visited.has(key)) {
-    throw new Error(`Circular dependency detected: ${key}`);
+  const key = name.toLowerCase();
+  // Keyed by name, root included: a package that comes back under any range
+  // is a cycle, and the flat layout could not hold it twice anyway.
+  const start = path.findIndex((step) => step.toLowerCase() === key);
+  if (start !== -1) {
+    throw new DependencyCycleError([...path.slice(start), name]);
   }
-  visited.add(key);
 
-  const version = await resolveVersion(name, versionSpec, options);
-  const metadata = await fetchPackageMetadata(name, version, options);
+  const requiredBy = path[path.length - 1]!;
+  const known = walk.byName.get(key);
+  if (known !== undefined) {
+    if (!satisfies(known.node.version, versionSpec)) {
+      throw new DependencyConflictError(
+        name,
+        { version: known.node.version, requiredBy: known.requiredBy },
+        { versionSpec, requiredBy }
+      );
+    }
+    return known.node;
+  }
 
-  // Create node
+  const version = await resolveVersion(name, versionSpec, walk.options);
+  const manifest = await fetchPackageMetadata(name, version, walk);
+
   const node: DependencyNode = {
     name,
     version,
     versionSpec,
     dependencies: new Map(),
     devDependencies: new Map(),
-    resolved: `${registry}:${name}@${version}`,
-    integrity: metadata.integrity,
+    ...(manifest?.peerDependencies !== undefined && {
+      peerDependencies: manifest.peerDependencies,
+    }),
+    resolved: `${walk.registry}:${name}@${version}`,
+    integrity: manifest?.integrity,
   };
+  // Registered before its own dependencies: a diamond reuses it, and a
+  // dependency that leads back to it is a cycle, not a second resolution.
+  walk.byName.set(key, { node, requiredBy });
 
-  // Resolve transitive dependencies
-  if (metadata.dependencies) {
-    for (const [depName, depVersionSpec] of Object.entries(
-      metadata.dependencies
-    )) {
-      const depNode = await resolveDependency(
-        depName,
-        depVersionSpec,
-        registry,
-        new Set(visited),
-        options
-      );
-      node.dependencies.set(depName, depNode);
+  const below = [...path, name];
+  for (const [depName, depSpec] of Object.entries(
+    manifest?.dependencies ?? {}
+  )) {
+    node.dependencies.set(
+      depName,
+      await resolveDependency(depName, depSpec, below, walk)
+    );
+  }
+  return node;
+}
+
+/** Every peer of every resolved package, against the one installed version. */
+function checkPeers(flattened: ReadonlyMap<string, DependencyNode>): void {
+  const byKey = new Map(
+    [...flattened.values()].map((node) => [node.name.toLowerCase(), node])
+  );
+  for (const node of flattened.values()) {
+    for (const [peer, range] of Object.entries(node.peerDependencies ?? {})) {
+      const installed = byKey.get(peer.toLowerCase());
+      if (installed === undefined || !satisfies(installed.version, range)) {
+        throw new PeerDependencyError(
+          node.name,
+          peer,
+          range,
+          installed?.version ?? null
+        );
+      }
     }
   }
-
-  return node;
 }
 
 /**
@@ -225,71 +336,18 @@ async function resolveVersion(
 }
 
 /**
- * What `name@version` declares it depends on.
- *
- * A source that cannot answer yields no dependencies **and says so** when
- * verbose, rather than reporting an empty set as a checked result.
+ * What `name@version` declares; null when the source reads no manifests, or
+ * — recorded in `unknownManifests` — when this version recorded none.
  */
 async function fetchPackageMetadata(
   name: string,
   version: string,
-  options: ResolveOptions
-): Promise<{
-  dependencies?: Readonly<Record<string, string>>;
-  integrity?: string;
-}> {
-  if (options.source.manifestOf === undefined) {
-    if (options.verbose) {
-      console.log(
-        `The version source cannot read manifests, so transitive ` +
-          `dependencies of ${name}@${version} are not resolved`
-      );
-    }
-    return {};
-  }
-
-  const manifest = await options.source.manifestOf(name, version);
-  return manifest ?? {};
-}
-
-/**
- * Flatten dependency tree to map of unique packages
- */
-function flattenDependencyTree(
-  root: DependencyNode
-): Map<string, DependencyNode> {
-  const flattened = new Map<string, DependencyNode>();
-
-  function traverse(node: DependencyNode) {
-    // Add dependencies
-    for (const [name, dep] of node.dependencies) {
-      // Only add if not already present (deduplication)
-      if (flattened.has(name)) {
-        // Check for version conflicts
-        const existing = flattened.get(name)!;
-        if (existing.version !== dep.version) {
-          console.warn(
-            `Warning: Version conflict for ${name}: ${existing.version} vs ${dep.version}`
-          );
-        }
-      } else {
-        flattened.set(name, dep);
-        traverse(dep);
-      }
-    }
-
-    // Add dev dependencies
-    for (const [name, dep] of node.devDependencies) {
-      if (!flattened.has(name)) {
-        flattened.set(name, dep);
-        traverse(dep);
-      }
-    }
-  }
-
-  traverse(root);
-
-  return flattened;
+  walk: Walk
+): Promise<PublishedManifest | null> {
+  if (walk.options.source.manifestOf === undefined) return null;
+  const manifest = await walk.options.source.manifestOf(name, version);
+  if (manifest === null) walk.unknownManifests.push(`${name}@${version}`);
+  return manifest;
 }
 
 /**

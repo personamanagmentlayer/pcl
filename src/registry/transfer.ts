@@ -154,6 +154,12 @@ function readArtifact(
       ...(a.files !== undefined && {
         files: a.files as Artifact['files'],
       }),
+      // Carried as exported; the backend refuses one it would not store
+      // (ADR-077 D1).
+      ...(a.manifest !== undefined &&
+        a.manifest !== null && {
+          manifest: a.manifest as Artifact['manifest'],
+        }),
       stats: {
         downloads: count(stats.downloads),
         stars: count(stats.stars),
@@ -273,6 +279,7 @@ export async function importRegistry(
             ...(incoming as ArtifactUpdate),
             // A merge overwrites: an exported artefact without files has none.
             files: incoming.files ?? null,
+            manifest: incoming.manifest ?? null,
           });
     if (!written.ok) {
       errors.push(`Artifact ${exportedId}: ${written.error.message}`);
@@ -301,6 +308,17 @@ export async function importRegistry(
         ...(rawVersion.files !== undefined && {
           files: rawVersion.files as Version['files'],
         }),
+        // A version exported before ADR-077 carries none and stays unknown.
+        ...(rawVersion.manifest !== undefined &&
+          rawVersion.manifest !== null && {
+            manifest: rawVersion.manifest as Version['manifest'],
+          }),
+        // The signature frozen with the version (ADR-081): carried across,
+        // or a re-imported signed version would read as unsigned.
+        ...(rawVersion.signature !== undefined &&
+          rawVersion.signature !== null && {
+            signature: rawVersion.signature as Version['signature'],
+          }),
         published: rawVersion.published === true,
         ...(typeof rawVersion.changelog === 'string'
           ? { changelog: rawVersion.changelog }

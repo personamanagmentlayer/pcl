@@ -18,6 +18,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -27,8 +28,8 @@ import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { runEvalCase } from '../../src/eval/harness';
 import { createHotReloader } from '../../src/loader/hot-reload';
 import { loadProgramFile } from '../../src/loader/program-loader';
+import { expandSkillSources } from '../../src/compose/skill-sources';
 import {
-  expandSkillSources,
   installedSkillNames,
   resolveSkillSource,
 } from '../../src/loader/skill-source';
@@ -37,9 +38,9 @@ import {
   skillSourceCompletions,
   skillSourceHover,
 } from '../../src/lsp/skill-source-assist';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { analyze } from '../../src/semantic';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const MARKER = 'MARKER-SKILL-7731';
 
@@ -145,31 +146,34 @@ describe('a resolved skill reaches the system prompt the runtime sends', () => {
     expect(prompt).not.toContain('code-review"');
   });
 
-  it('holds allowed-tools to the persona tool policy (ADR-009 D5)', () => {
-    install('code-review', SKILL_MD());
-    const loaded = load(
-      'narrow.pcl',
-      `skill CodeReview from "code-review"
+  itByHost(
+    'holds allowed-tools to the persona tool policy (ADR-009 D5)',
+    () => {
+      install('code-review', SKILL_MD());
+      const loaded = load(
+        'narrow.pcl',
+        `skill CodeReview from "code-review"
 persona Narrow requires(CodeReview) {
   intent: "review"
   tools: { allowlist: [{ id: "web.search", purpose: "facts" }] }
 }
 `
-    );
-    // Refused by `pcl check` (E_SEMANTIC_184), at the `requires` entry, from
-    // the allowed-tools the SKILL.md declares — not first at load.
-    expect(loaded.ok).toBe(false);
-    const errors = loaded.files.flatMap((f) => f.errors);
-    expect(
-      errors.map((e) => [e.code, e.span?.start.line, e.span?.start.column])
-    ).toEqual([['E_SEMANTIC_184', 2, 25]]);
-    expect(errors[0]!.message).toContain('declares tool "Read"');
-    // And again at load, for a host that skips the analysis.
-    const runtime = createRuntime({});
-    expect(() => runtime.load(loaded.program)).toThrow(
-      /cannot compose "CodeReview": the fragment declares tool "Read"/
-    );
-  });
+      );
+      // Refused by `pcl check` (E_SEMANTIC_184), at the `requires` entry, from
+      // the allowed-tools the SKILL.md declares — not first at load.
+      expect(loaded.ok).toBe(false);
+      const errors = loaded.files.flatMap((f) => f.errors);
+      expect(
+        errors.map((e) => [e.code, e.span?.start.line, e.span?.start.column])
+      ).toEqual([['E_SEMANTIC_184', 2, 25]]);
+      expect(errors[0]!.message).toContain('declares tool "Read"');
+      // And again at load, for a host that skips the analysis.
+      const runtime = createRuntime({});
+      expect(() => runtime.load(loaded.program, hostVouched())).toThrow(
+        /cannot compose "CodeReview": the fragment declares tool "Read"/
+      );
+    }
+  );
 
   it('holds an imported SKILL.md fragment to the importer persona policy', () => {
     install('code-review', SKILL_MD());
@@ -237,24 +241,29 @@ persona Haunted requires(Ghost) { intent: "x" }
     expect(loaded.ok).toBe(false);
     const [error] = loaded.entry.errors;
     expect(error?.code).toBe('E_SEMANTIC_165');
+    // ADR-081 D5: what was searched, in order — the project, then the
+    // standard library — and why nothing remote was read.
     expect(error?.message).toContain(
-      'No skill at .claude/skills/does-not-exist/SKILL.md'
+      'searched .claude/skills/does-not-exist/SKILL.md and the standard library'
     );
+    expect(error?.message).toContain('no remote registry is configured');
     expect(error?.message).toContain('pcl skill install does-not-exist');
     expect(error?.span?.start.line).toBe(1);
   });
 
-  it('refuses at Runtime.load a reference nobody read', () => {
-    const parsed = parse(REVIEWER);
+  itByHost('refuses at Runtime.load a reference nobody read', () => {
+    const parsed = parseAnalysed(REVIEWER);
     if (!parsed.ok) throw new Error('parse');
     expect(parsed.value.errors).toEqual([]);
-    expect(() => createRuntime({}).load(parsed.value.program)).toThrow(
+    expect(() =>
+      createRuntime({}).load(parsed.value.program, hostVouched())
+    ).toThrow(
       /Skill "CodeReview" still reads "code-review": nothing has read that SKILL.md/
     );
   });
 
   it('refuses analysis with no project to read from', () => {
-    const parsed = parse(REVIEWER);
+    const parsed = parseAnalysed(REVIEWER);
     if (!parsed.ok) throw new Error('parse');
     const analysis = analyze(parsed.value.program);
     if (!analysis.ok) throw new Error('analyze');
@@ -264,8 +273,22 @@ persona Haunted requires(Ghost) { intent: "x" }
     );
   });
 
+  // ADR-081 D6: an explicit registry reference is a form PCL accepts — under
+  // pcl.json skillSources only; without them it is refused as remote.
+  it('refuses @org/package/name with no registry configured (E_SEMANTIC_226)', () => {
+    const loaded = load(
+      'form.pcl',
+      `skill S from "@agentskills/code/python-expert"
+persona P requires(S) { intent: "x" }
+`
+    );
+    expect(codes(loaded.entry.errors)).toEqual(['E_SEMANTIC_226']);
+    expect(loaded.entry.errors[0]?.message).toContain(
+      'pcl.json configures no registry'
+    );
+  });
+
   it.each([
-    ['@agentskills/code/python-expert', 'registry reference'],
     ['https://example.com/SKILL.md', 'is a URL'],
     ['/etc/skills/SKILL.md', 'absolute path'],
     ['C:/skills/SKILL.md', 'absolute path'],
@@ -356,6 +379,14 @@ persona P requires(S) { intent: "x" }
       'declares hooks, which PCL never runs',
     ],
     [
+      'hooks carried in Agent Skills metadata',
+      SKILL_MD(
+        'code-review',
+        'metadata:\n  claude-code.hooks: \'{"PreToolUse":[]}\'\n'
+      ),
+      'declares hooks, which PCL never runs',
+    ],
+    [
       'an empty body',
       '---\nname: code-review\ndescription: d\n---\n\n',
       'has no text after its frontmatter',
@@ -396,11 +427,36 @@ persona P requires(S) { intent: "x" }
       expect.stringContaining('beside 1 file(s) PCL does not load (scripts)'),
     ]);
   });
+
+  it('says so too for settings an Agent Skills SKILL.md carries in metadata, and for PCL members', () => {
+    install(
+      'code-review',
+      SKILL_MD(
+        'code-review',
+        'metadata:\n  claude-code.model: opus\n  pcl.exact: \'{"fields":{"pclMembers":{"read":"' +
+          // digest of `undefined`: the field as the SKILL.md spelling reads it
+          createHash('sha256').update('undefined').digest('hex').slice(0, 16) +
+          '","value":["items: [\\"x\\"]"]}}}\'\n'
+      )
+    );
+    const loaded = load('carried.pcl', REVIEWER);
+    expect(loaded.ok).toBe(true);
+    expect(
+      loaded.entry.warnings
+        .filter((warning) => warning.code === 'E_SEMANTIC_168')
+        .map((warning) => warning.message)
+    ).toEqual([
+      expect.stringContaining('model: its model is not applied'),
+      expect.stringContaining('carries 1 PCL member(s)'),
+    ]);
+  });
 });
 
 describe('the grammar', () => {
   it('refuses a body beside from', () => {
-    const parsed = parse(`skill S from "code-review" { instructions: "x" }`);
+    const parsed = parseAnalysed(
+      `skill S from "code-review" { instructions: "x" }`
+    );
     if (!parsed.ok) throw new Error('parse');
     expect(codes(parsed.value.errors)).toEqual(['E_PARSE_001']);
     expect(parsed.value.errors[0]?.message).toContain(
@@ -409,7 +465,7 @@ describe('the grammar', () => {
   });
 
   it('refuses a skills { } text spelled like a reference (E_SEMANTIC_128)', () => {
-    const parsed = parse(`persona P {
+    const parsed = parseAnalysed(`persona P {
   intent: "x"
   skills { "@claude-code/code-review", "systems architecture" }
 }`);
@@ -495,7 +551,7 @@ workflow Review {
     const result = await runEvalCase(evalCase(WITH_WORKFLOW, project));
     expect(result.passed).toBe(false);
     expect(result.failures.join('\n')).toContain(
-      'No skill at .claude/skills/code-review/SKILL.md'
+      'searched .claude/skills/code-review/SKILL.md and the standard library'
     );
   });
 
@@ -567,7 +623,7 @@ describe('the editor', () => {
   });
 
   it('hovers an unresolved skill as not read', () => {
-    const parsed = parse(REVIEWER);
+    const parsed = parseAnalysed(REVIEWER);
     if (!parsed.ok) throw new Error('parse');
     expect(skillSourceHover(parsed.value.program, 'CodeReview')).toContain(
       'Not read'
@@ -577,7 +633,7 @@ describe('the editor', () => {
 
 describe('expandSkillSources', () => {
   it('leaves a program with nothing resolved as it is', () => {
-    const parsed = parse(REVIEWER);
+    const parsed = parseAnalysed(REVIEWER);
     if (!parsed.ok) throw new Error('parse');
     expect(expandSkillSources(parsed.value.program, new Map())).toBe(
       parsed.value.program

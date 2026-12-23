@@ -3,7 +3,7 @@
  * PCL — `merge: chain` and `merge: debate`, loaded from a file and run
  * ═══════════════════════════════════════════════════════════════════════════════
  *
- * The forms `examples/try-pcl-power.md` teaches, driven end to end through
+ * The forms the merge-mode documentation teaches, driven end to end through
  * `Runtime.load` and `sendToTeam` with a scripted provider — what a host does —
  * rather than through a hand-built `TeamInstance`:
  *
@@ -21,17 +21,17 @@ import {
   ScriptedProvider,
   type Script,
 } from '../../../src/eval/scripted-provider';
-import { parse } from '../../../src/parser';
 import { createRuntime } from '../../../src/runtime';
 import type { GenerationRequest } from '../../../src/runtime/providers';
 import {
   WorkflowCancelledError,
   WorkflowConfigurationError,
 } from '../../../src/runtime/workflow/errors';
+import { parseAnalysed } from '../../helpers/analysed';
 
 function runtimeFor(source: string, script: Script) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   const provider = new ScriptedProvider({ script });
   const runtime = createRuntime();
@@ -172,10 +172,10 @@ function hanging() {
 
 describe('a team member’s call is aborted, not abandoned', () => {
   it('when the team timeout fires', async () => {
-    const parsed = parse(`
+    const parsed = parseAnalysed(`
 persona A { intent: "a" }
 team T { members: [A] merge: primary timeout: 30ms }`);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     const { provider, aborted } = hanging();
     const runtime = createRuntime();
     runtime.setDefaultProvider(provider);
@@ -189,11 +189,11 @@ team T { members: [A] merge: primary timeout: 30ms }`);
   });
 
   it('when the caller’s signal aborts', async () => {
-    const parsed = parse(`
+    const parsed = parseAnalysed(`
 persona A { intent: "a" }
 persona B { intent: "b" }
 team T { members: [A, B] merge: append }`);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     const { provider, aborted } = hanging();
     const runtime = createRuntime();
     runtime.setDefaultProvider(provider);
@@ -221,8 +221,8 @@ team T { members: [A, B] merge: append }`);
   });
 
   it('a persona call through Runtime.send is aborted by its signal', async () => {
-    const parsed = parse('persona A { intent: "a" }');
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const parsed = parseAnalysed('persona A { intent: "a" }');
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
     const { provider, aborted } = hanging();
     const runtime = createRuntime();
     runtime.setDefaultProvider(provider);

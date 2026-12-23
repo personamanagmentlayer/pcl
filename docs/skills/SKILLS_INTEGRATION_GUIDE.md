@@ -1,345 +1,478 @@
 # Skills Integration Guide
 
-**PCL Standard Library v2.0.0**
+**Last verified against the compiler:** 2026-12-20
 
-Complete guide for integrating and using skills from the PCL Standard Library in your AI personas.
+How a persona gets a skill: where the skill comes from, how it is named, what
+PCL does with its text, and what it refuses. This is the one narrative page on
+skills; the other skills pages are references for one task each (see
+[The skills pages](#the-skills-pages)). Every `pcl` block on this page compiles.
 
 ## Table of Contents
 
-1. [Overview](#overview)
+1. [What a skill is in PCL](#what-a-skill-is-in-pcl)
 2. [Quick Start](#quick-start)
-3. [Loading Skills](#loading-skills)
-4. [Skill Composition Patterns](#skill-composition-patterns)
-5. [Governance Integration](#governance-integration)
-6. [Tool Permissions](#tool-permissions)
-7. [Performance Optimization](#performance-optimization)
-8. [Best Practices](#best-practices)
-9. [Troubleshooting](#troubleshooting)
+3. [Naming a skill: three spellings](#naming-a-skill-three-spellings)
+4. [Where a name is looked up](#where-a-name-is-looked-up)
+5. [Skills from a registry](#skills-from-a-registry)
+6. [Composition Patterns](#composition-patterns)
+7. [On-demand skills](#on-demand-skills)
+8. [Risk and Governance](#risk-and-governance)
+9. [Tool Permissions](#tool-permissions)
+10. [Prompt Size](#prompt-size)
+11. [Troubleshooting](#troubleshooting)
+12. [The skills pages](#the-skills-pages)
 
-## Overview
+## What a skill is in PCL
 
-The PCL Standard Library provides 173 expert-level skills across 14 categories. Skills are modular, composable, and governance-aware units of AI capability.
+A skill is text a persona is given to read, plus the tools that text expects.
+PCL knows two sources of it:
 
-### What is a Skill?
+- **a `SKILL.md`** — the Claude Code / Agent Skills format: a YAML frontmatter
+  (`name`, `description`, `allowed-tools`, …) and a Markdown body. The standard
+  library ships **203** of them in 15 categories (counted under `stdlib/`,
+  2026-12-20), and `pcl skill install` puts more in your project;
+- **a `skill` declaration** in a `.pcl` file — a contract fragment with
+  `instructions`, `constraints { }` and `verify { }`, so what a skill shares
+  can be checked and not only described
+  ([Skill Declaration](../reference/LANGUAGE.md#skill-declaration)).
 
-A skill is a structured knowledge module that provides:
-
-- **Expert domain knowledge** (250-800+ lines of documentation)
-- **Code examples** (10-30+ practical examples)
-- **Best practices** and anti-patterns
-- **YAML metadata** for discovery and governance
-- **Tool permissions** defining allowed operations
+Whatever the source, composition does the same thing: the skill's text goes
+into the persona's system prompt, attributed (`From the … skill: …`), and the
+skill's tools are held to the persona's tool policy — never added to it. From a
+SKILL.md, nothing else is applied: `model`, `context`, `agent`,
+`dependencies`, `conflicts` and the files beside it (`references/`,
+`LICENSE.txt`) are reported as not applied
+([E_SEMANTIC_168](../reference/ERROR-CODES.md#e_semantic_168-skill-source-not-applied),
+a warning), and a SKILL.md declaring `hooks` is refused
+([E_SEMANTIC_167](../reference/ERROR-CODES.md#e_semantic_167-skill-source-invalid)):
+PCL never runs anything a skill carries.
 
 ### Skill Categories
 
+```text
+ai/            7    data/       17    domains/      58    professional/  5    security/   17
+api/           5    design/      7    frameworks/   18    qa/            7    tools/      12
+cloud/         4    devops/     16    languages/    23    scientific/    3    workflows/   4
 ```
-languages/       - 22 programming languages (Python, TypeScript, Rust, etc.)
-frameworks/      - 21 frameworks (React, Spring Boot, Django, etc.)
-data/            - 14 data technologies (PostgreSQL, Kafka, Snowflake, etc.)
-devops/          - 17 DevOps tools (Kubernetes, Docker, Terraform, etc.)
-cloud/           - 4 cloud platforms (AWS, Azure, GCP, Cloudflare)
-integration/     - 6 integration patterns (GraphQL, REST, gRPC, etc.)
-infrastructure/  - 4 infrastructure tools (Ansible, Packer, Consul, etc.)
-security/        - 12 security domains (Zero Trust, Pentesting, etc.)
-domains/         - 27 industry domains (Healthcare, Finance, etc.)
-qa/              - 6 testing frameworks (Playwright, Cypress, etc.)
-communication/   - 5 communication tools (Slack, Teams, etc.)
-emerging/        - 8 emerging tech (Web3, Quantum, Robotics, etc.)
-enterprise/      - 8 enterprise systems (SAP, Salesforce, etc.)
-specialized/     - 19 specialized areas (Performance, API Design, etc.)
-```
+
+Each lives at `stdlib/<category>/<name>/SKILL.md`, and every name is unique
+across categories, so a persona names it without the category.
 
 ## Quick Start
 
-### 1. Browse Available Skills
-
-Use the skill catalog to discover skills:
+### 1. Find the skills
 
 ```bash
-# View all skills in JSON format
-cat stdlib/catalog/skill-catalog.json
-
-# View lightweight index
-cat stdlib/catalog/skill-index.json
-
-# Or browse by category
 ls stdlib/languages/
 ls stdlib/frameworks/
+
+# The catalog: one entry per skill, with its name, path, tags and allowed-tools
+jq '.skills[] | {name, path}' stdlib/catalog/skill-index.json
 ```
 
-### 2. Create Your First Persona
+### 2. Write a persona that composes three of them
+
+`my-first-developer.pcl`, inside a project (a folder with a `pcl.json`):
 
 ```pcl
-persona "MyFirstDeveloper" {
-  version = "1.0.0"
+persona MyFirstDeveloper {
+  intent: "Build Django REST services on PostgreSQL"
+  tone: pragmatic
 
-  skills = [
-    "stdlib/languages/python-expert",
-    "stdlib/frameworks/django-expert",
-    "stdlib/data/postgresql-expert"
+  skills: [python-expert, django-expert, postgresql-expert]
+}
+```
+
+### 3. Check it, and read the prompt it compiles to
+
+```bash
+pcl check my-first-developer.pcl            # errors stop it; warnings are listed
+pcl gen my-first-developer.pcl -t prompt     # the system prompt the runtime sends
+pcl repl my-first-developer.pcl              # talk to it, with a provider from the environment
+```
+
+The prompt contains each skill's text under `From the
+stdlib/languages/python-expert skill: …`. `pcl check` also lists
+`E_SEMANTIC_168` warnings for what each SKILL.md carries and PCL does not apply
+— extra frontmatter keys, the files beside it — because only the SKILL.md text
+and its `allowed-tools` are composed. A name nothing resolves is an error:
+
+```text
+error[E_SEMANTIC_165]: No skill "pyhton-expert": searched .claude/skills/pyhton-expert/SKILL.md
+  and the standard library; no remote registry is configured in pcl.json
+  = help: Install it — pcl skill install pyhton-expert — correct the name, or configure
+    a registry in pcl.json (skillSources.registry) to fetch it
+```
+
+## Naming a skill: three spellings
+
+The brackets **reference**, the braces **describe**, and a `skill` declaration
+**names** (ADR-081). All three compose the same text; they differ in what an
+unreadable reference does and in how the skill is attributed.
+
+### `skills: [ … ]` — references, composed or refused
+
+```pcl
+persona PythonWebDeveloper {
+  intent: "Expert Python web developer"
+  skills: [
+    // Layer 1: Foundation
+    python-expert,
+    // Layer 2: a stdlib path, a project file, or a pinned registry skill
+    "stdlib/frameworks/fastapi-expert",
   ]
+}
+```
 
-  governance {
-    risk_classification = "low"
-    governance_level = "standard"
+Every item is a reference, and every one is composed:
+
+| Item                                               | Read from                                                                                     |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `python-expert` (bare) or `"python-expert"`        | a name, looked up in order — see [below](#where-a-name-is-looked-up)                          |
+| `"stdlib/<category>/<name>"`                       | that standard library skill                                                                   |
+| `"./skills/review/SKILL.md"`, `"../x.md"`          | relative to the `.pcl` file, inside the project                                               |
+| `"@org/package/name"`, `"@org/package/name@1.2.0"` | a registry skill, only under `pcl.json` `skillSources` — see [below](#skills-from-a-registry) |
+
+A bare name is lowercase letters and digits joined by single hyphens, at most
+64 characters; `PythonExpert` or `python_expert` is refused
+([E_SEMANTIC_128](../reference/ERROR-CODES.md#e_semantic_128-skill-reference-refused))
+with the correction. A reference that cannot be read is an **error**. A
+description does not belong in the brackets: `skills: ["accessibility
+reviews"]` is refused
+([E_SEMANTIC_222](../reference/ERROR-CODES.md#e_semantic_222-description-in-a-skill-reference-list))
+— write it in braces; the editor offers the move as a quick fix.
+
+The reference is attributed to what was read — `stdlib/languages/python-expert`,
+`.claude/skills/review/SKILL.md`, `@acme/skills/review@1.2.0` — and
+`pcl cmd "/persona explain <Name>" --file <file>` (or `/persona explain <Name>`
+in `pcl repl`) prints, per reference, the file it was composed from and its
+SHA-256: `python-expert → applied: composed from
+stdlib/languages/python-expert/SKILL.md (sha256 …)`. A registry skill is named
+by its identity first, its cache file beside it: `review → applied: composed
+from @acme/skills/review@1.2.0 (.pcl/skills/<sha256>.md, sha256 …)` — and the
+editor's hover on the reference says the same.
+
+### `skills { … }` — descriptions
+
+```pcl
+persona Developer {
+  intent: "Build React front-ends in TypeScript"
+
+  skills {
+    "accessibility reviews"
+    "design systems"
   }
 }
 ```
 
-### 3. Load and Use
+A braces item is a description, written into the prompt as is (`Your expertise
+includes: accessibility reviews`). A bare item in braces is never resolved,
+even when `.claude/skills/<item>/` exists; when a description is exactly the
+name of a skill the project resolves, `pcl check` says so
+([E_SEMANTIC_229](../reference/ERROR-CODES.md#e_semantic_229-description-names-an-installed-skill),
+a warning).
 
-```python
-from pcl import Persona
+One exception predates the brackets and is kept so no file changes meaning: an
+item **spelled like a path** — `"stdlib/languages/typescript-expert"`,
+`"./skills/review/SKILL.md"` — composes the skill it names. A path in braces
+that cannot be read does not stop the build: the item stays a label and
+`pcl check` reports
+[E_SEMANTIC_201](../reference/ERROR-CODES.md#e_semantic_201-skill-path-unresolved)
+(a warning). Prefer the brackets for a skill: there, a misspelled path is an
+error instead of a silent label.
 
-# Load persona with skills
-dev = Persona.from_file("my-first-developer.pcl")
+Both blocks can sit in one persona: describe in braces, reference in brackets.
 
-# Skills are automatically loaded and integrated
-dev.query("Create a Django REST API for user management")
-```
-
-## Loading Skills
-
-### Basic Skill Loading
-
-Skills are loaded via path references in the `skills` array:
+### `skill X from "…"` — a skill you name
 
 ```pcl
-persona "Developer" {
-  skills = [
-    "stdlib/languages/typescript-expert",
-    "stdlib/frameworks/react-expert"
-  ]
+skill PythonExpert from "stdlib/languages/python-expert"
+skill Pytest from "stdlib/qa/qa-expert"
+
+persona Reviewer requires(PythonExpert, Pytest) {
+  intent: "Review Python pull requests and their tests"
 }
 ```
 
-### Relative vs Absolute Paths
+`from` takes exactly the forms of a bracket reference, decided by the same
+function, and an unreadable one is an error
+([E_SEMANTIC_165](../reference/ERROR-CODES.md#e_semantic_165-skill-source-unresolved)).
+The skill is named once, so `requires(PythonExpert)` attributes its text as
+`From the PythonExpert skill: …`. Use this form when the skill needs a name —
+to be required by several personas, to be made [on demand](#on-demand-skills),
+or to be paired with a `skill` of checks (`verify { }`), since a skill read
+from a SKILL.md has no body in the file.
 
-```pcl
-# Relative to PCL installation (recommended)
-skills = ["stdlib/languages/python-expert"]
+A bracket reference is exactly this, written for you: the loader desugars
+`skills: [python-expert]` into `skill <provenance> from "python-expert"` plus
+`requires(<provenance>)`. Everything `requires` is held to applies — the tool
+policy, the prompt bound, inheritance.
 
-# Absolute path (for custom skills)
-skills = ["/path/to/custom/skills/my-expert.md"]
+### One skill, once per persona
 
-# Mix of both
-skills = [
-  "stdlib/languages/go-expert",
-  "/company/internal/banking-expert.md"
-]
-```
+The same skill — the same file and SHA-256 — composed twice into one persona is
+refused
+([E_SEMANTIC_227](../reference/ERROR-CODES.md#e_semantic_227-skill-composed-twice)):
+`requires(A, A)`, a reference and a `requires` of the same SKILL.md, a repeated
+reference, a child recomposing what its parent composes.
 
-### Conditional Loading
+## Where a name is looked up
 
-Load skills based on environment or configuration:
+A name — bare or quoted in brackets, or in `skill X from "name"` — has one
+meaning in a project. The loader looks, in order:
 
-```pcl
-persona "EnvironmentAwareDev" {
-  skills = concat(
-    ["stdlib/languages/python-expert"],
-    env.CLOUD_PROVIDER == "aws" ? ["stdlib/cloud/aws-expert"] : [],
-    env.USE_K8S ? ["stdlib/devops/kubernetes-expert"] : []
-  )
-}
-```
+1. **the project**: `<root>/.claude/skills/<name>/SKILL.md` — where
+   `pcl skill install` writes. When the install pin `.pcl-install.json` sits
+   beside it, the SHA-256 of the text (BOM removed, CRLF turned into LF) must
+   equal the pin
+   ([E_SEMANTIC_225](../reference/ERROR-CODES.md#e_semantic_225-skill-pin-mismatch)):
+   an installed skill edited behind your back is refused. Reinstall it
+   (`pcl skill install <name> --force`), or delete the pin if you changed it on
+   purpose;
+2. **the standard library**: `stdlib/<category>/<name>`. When the project
+   has the same name, the project wins and `pcl check` says so
+   ([E_SEMANTIC_224](../reference/ERROR-CODES.md#e_semantic_224-project-skill-shadows-the-standard-library),
+   a warning), unless its pin records that very stdlib text;
+3. **a registry skill**, only when `pcl.json` configures one, read from the
+   cache `pcl-lock.json` pins. A name found locally **and** pinned is
+   ambiguous
+   ([E_SEMANTIC_223](../reference/ERROR-CODES.md#e_semantic_223-skill-name-ambiguous)).
 
-### Skill Discovery at Runtime
+Without a registry in `pcl.json`, there is no third step: no network, no lock
+read. Loading a program reads nothing outside the project and the PCL
+installation; an absolute path and a URL are refused, and so is a path or a
+link that leaves the project
+([E_SEMANTIC_166](../reference/ERROR-CODES.md#e_semantic_166-skill-source-outside-the-project)).
 
-Use the catalog for dynamic skill loading:
+A `stdlib/…` skill is the one shipped with the PCL that runs the program:
+upgrading PCL can change the text a persona composes. To freeze one, install it
+into the project (`pcl skill install python-expert`): the copy and its pin are
+then what the persona composes.
 
-```python
-import json
+`pcl skill list` and `pcl skill info` search more places than this (your home
+`~/.claude/skills/`, `./skills/`, …) to show you what exists; that discovery
+order is theirs, not the loader's.
 
-# Load catalog
-with open('stdlib/catalog/skill-catalog.json') as f:
-    catalog = json.load(f)
+## Skills from a registry
 
-# Find skills by tag
-web_skills = [
-    skill['path']
-    for skill in catalog['skills']
-    if 'web' in skill['tags']
-]
+A skill published to a registry (`pcl skill publish`, see
+[Publishing a skill](SKILL-PUBLISHING.md)) reaches a persona two ways:
 
-# Find skills by category
-security_skills = catalog['categories']['security']
-```
+- **install it**, then reference it by name: `pcl skill install
+@acme/skills/review@1.2.0` writes `.claude/skills/review/SKILL.md` and its
+  pin, and prints the reference to write (`skills: [review]`);
+- **opt the project into the registry**, and reference it directly:
 
-## Skill Composition Patterns
-
-### 1. Layered Architecture Pattern
-
-Build personas in layers from language to application:
-
-```pcl
-persona "FullStackWebDev" {
-  skills = [
-    # Language Layer
-    "stdlib/languages/typescript-expert",
-
-    # Framework Layer
-    "stdlib/frameworks/react-expert",
-    "stdlib/frameworks/nextjs-expert",
-    "stdlib/frameworks/nodejs-expert",
-
-    # Data Layer
-    "stdlib/data/postgresql-expert",
-    "stdlib/data/redis-expert",
-
-    # Integration Layer
-    "stdlib/integration/rest-api-expert",
-    "stdlib/integration/graphql-expert",
-
-    # Infrastructure Layer
-    "stdlib/devops/docker-expert",
-    "stdlib/cloud/aws-expert"
-  ]
-}
-```
-
-### 2. Domain-First Pattern
-
-Start with domain expertise, add technical skills:
-
-```pcl
-persona "HealthcareDataEngineer" {
-  skills = [
-    # Domain Layer (Primary)
-    "stdlib/domains/healthcare-expert",
-    "stdlib/domains/hipaa-expert",
-
-    # Technical Skills (Supporting)
-    "stdlib/languages/python-expert",
-    "stdlib/data/snowflake-expert",
-    "stdlib/data/airflow-expert"
-  ]
-}
-```
-
-### 3. Microservice Specialist Pattern
-
-Focus on a specific tech stack:
-
-```pcl
-persona "JavaMicroservicesDev" {
-  skills = [
-    "stdlib/languages/java-expert",
-    "stdlib/frameworks/spring-boot-expert",
-    "stdlib/devops/kubernetes-expert",
-    "stdlib/devops/istio-expert",
-    "stdlib/data/kafka-expert",
-    "stdlib/integration/grpc-expert"
-  ]
-}
-```
-
-### 4. Security-First Pattern
-
-Security expertise across the stack:
-
-```pcl
-persona "SecurityArchitect" {
-  skills = [
-    # Security Core
-    "stdlib/security/zero-trust-expert",
-    "stdlib/security/penetration-testing-expert",
-    "stdlib/security/cryptography-expert",
-
-    # Privacy and audit domains
-    "stdlib/security/gdpr-expert",
-    "stdlib/security/soc2-expert",
-
-    # Cloud Security
-    "stdlib/cloud/aws-expert",
-    "stdlib/devops/kubernetes-expert"
-  ]
-
-  governance {
-    risk_classification = "critical"
-    governance_level = "critical"
-    separation_of_duties = true
+```json
+{
+  "skillSources": {
+    "registry": {
+      "backend": "acme",
+      "scope": "@acme/skills",
+      "orgs": ["@acme", "@partner"]
+    }
   }
 }
 ```
 
-### 5. Polyglot Developer Pattern
+`backend` names a backend of your **global** configuration
+(`~/.pcl/config.json`) — a project cannot redefine it
+([E_SEMANTIC_228](../reference/ERROR-CODES.md#e_semantic_228-skill-sources-configuration-invalid)).
+`scope` is where a bare name lives (`review` is exactly
+`@acme/skills/review`, never a search), and `orgs` is the closed list of
+organisations an `"@org/…"` reference may name
+([E_SEMANTIC_226](../reference/ERROR-CODES.md#e_semantic_226-remote-skill-refused)
+otherwise).
 
-Multiple language expertise:
+Only a typed command fetches — `pcl check`, `gen`, `build`, `run`, `serve`,
+`repl`/`cmd`, `sign`, `eval`, `install` — once, before it loads the program.
+The compiler, the editor, hot reload and `compile()` never touch the network.
+A first fetch is **trust on first use**: no publisher signature is required by
+default; the registry's checks apply (exact slug, claimed organisation,
+published, not yanked, exact version), then the loader's own content checks;
+the text is cached as `.pcl/skills/<sha256>.md`, pinned in `pcl-lock.json`, and
+said on stderr, prefixed `TRUST` — the moment to read what was trusted. After
+that, the pin freezes it: a changed text is refused. Commit `pcl-lock.json`;
+in CI, `--locked` refuses any new pin, and `--offline` fetches nothing.
+
+To know **who** published a skill, not only that it did not change, list its
+organisation's keys in `skillSources.registry.signers`:
+
+```json
+"signers": { "@acme": ["acme-release=keys/acme-release.ed25519.pub"] }
+```
+
+A skill from `@acme` then needs a signature over the very version fetched,
+verifying against those keys, or it is refused
+([E_SEMANTIC_230](../reference/ERROR-CODES.md#e_semantic_230-remote-skill-signature-refused));
+the signature is kept as `.pcl/skills/<sha256>.sig` and checked again every
+time the skill loads. Organisations not listed stay trust on first use. The full rules — the lock entry, what a reload may do, how
+signatures are checked — are in
+[`skills: [ … ]` — references](../reference/LANGUAGE.md#skills----references).
+
+Signing a persona (`pcl sign`) covers the text of every skill it composes, so
+a signed persona whose skill changed no longer verifies.
+
+## Composition Patterns
+
+Composition is a list: every composed text is in the prompt, there is no merge
+order, no priority, and no skill overrides another. A SKILL.md's
+`dependencies` and `conflicts` are carried and reported, never applied: listing
+a skill does not compose its dependencies, and two conflicting skills both
+compose. The patterns are about choosing the list.
+
+### 1. Layered: language, framework, data, infrastructure
 
 ```pcl
-persona "PolyglotDev" {
-  skills = [
-    # Backend Languages
-    "stdlib/languages/python-expert",
-    "stdlib/languages/go-expert",
-    "stdlib/languages/rust-expert",
+persona FullStackWebDev {
+  intent: "Build and ship full-stack TypeScript web applications"
 
-    # Frontend
-    "stdlib/languages/typescript-expert",
-    "stdlib/frameworks/react-expert",
-
-    # Systems
-    "stdlib/languages/c-expert"
+  skills: [
+    // Language
+    typescript-expert,
+    // Frameworks
+    react-expert,
+    nextjs-expert,
+    nodejs-expert,
+    // Data
+    postgresql-expert,
+    redis-expert,
+    // Infrastructure
+    docker-expert,
+    aws-expert,
   ]
 }
 ```
 
-## Governance Integration
-
-### Risk Classification
-
-Skills contribute to persona risk level:
+### 2. Domain first
 
 ```pcl
-persona "LowRiskDev" {
-  skills = [
-    "stdlib/languages/python-expert",
-    "stdlib/frameworks/flask-expert"
-  ]
+persona HealthcareDataEngineer {
+  intent: "Build data pipelines for clinical data"
 
-  governance {
-    risk_classification = "low"  # Read-only operations
-  }
-}
-
-persona "HighRiskOps" {
-  skills = [
-    "stdlib/devops/kubernetes-expert",
-    "stdlib/cloud/aws-expert",
-    "stdlib/data/postgresql-expert"
-  ]
-
-  governance {
-    risk_classification = "high"  # Infrastructure changes
-    governance_level = "critical"
-    audit_required = true
-  }
+  skills: [healthcare-expert, gdpr-expert, python-expert, snowflake-expert, airflow-expert]
 }
 ```
 
-### Governance Levels
+### 3. Shared base, specialised children
 
-| Level        | Skills Examples          | Audit Requirements               |
-| ------------ | ------------------------ | -------------------------------- |
-| **Standard** | Languages, frameworks    | Basic logging                    |
-| **High**     | Data access, API changes | Detailed logging + approval      |
-| **Critical** | Infrastructure, security | Full audit trail + dual approval |
+A child inherits its parent's composition, and adds its own:
+
+```pcl
+persona BackendBase {
+  intent: "Build backend services"
+  skills: [postgresql-expert, docker-expert]
+}
+
+persona GoBackend extends BackendBase {
+  intent: "Build backend services in Go"
+  skills: [go-expert]
+}
+
+persona RustBackend extends BackendBase {
+  intent: "Build backend services in Rust"
+  skills: [rust-expert]
+}
+```
+
+### 4. One persona per context
+
+What a persona composes is decided when the file is checked, never at run time:
+there is no conditional skill list, no `env.`, and a `router` chooses between
+personas, not between skills. For two contexts, write two personas — the second
+can `extends` the first — and let a [router](../reference/LANGUAGE.md#routers)
+pick one from the request's metadata. To keep a large skill out of the prompt
+until it is needed, make it [on demand](#on-demand-skills).
+
+### 5. Say why each skill is there
+
+```pcl
+persona DocumentedDev {
+  intent: "Build the e-commerce platform's web front-end and its API"
+
+  skills: [
+    // Front-end: React, typed with TypeScript
+    typescript-expert,
+    react-expert,
+    // Back-end: Django on PostgreSQL
+    python-expert,
+    django-expert,
+    postgresql-expert,
+  ]
+}
+```
+
+To choose _which_ skills a persona needs, see the
+[Persona Building Guide](../PERSONA_BUILDING_GUIDE.md).
+
+## On-demand skills
+
+By default a skill's whole text is in the system prompt on every request. A
+skill declared `on_demand` is loaded in three tiers instead (ADR-053 A3), as
+Agent Skills and Claude Code do: its name, `description` and file list are in
+the prompt; its instructions are served when the model calls `load_skill`, and
+one listed file when it calls `load_skill_file`.
+
+```pcl
+skill GitHistory from "stdlib/tools/git-expert" on_demand
+
+persona Reader requires(GitHistory) {
+  intent: "Answer questions about the repository's history"
+  max_capability_rounds: 4
+}
+```
+
+`on_demand` belongs to a named skill, so the skill is declared with `from` and
+composed with `requires(...)`; a bracket reference is always immediate. Each
+load is a capability round, bounded and audited, and the bytes a persona's
+on-demand skills can serve are bounded at compile time. What is guaranteed and
+what is not — files read and confined at load, never at run time — is in
+[On-demand skills](../reference/LANGUAGE.md#on-demand-skills).
+
+## Risk and Governance
+
+A skill gives a persona knowledge; it grants nothing and governs nothing. What
+governs a persona is declared on the persona.
+
+### Risk level
+
+```pcl
+persona LowRiskDev {
+  intent: "Answer Python questions"
+  risk: low
+  skills: [python-expert]
+}
+
+persona HighRiskOps {
+  intent: "Plan Kubernetes and AWS infrastructure changes"
+  risk: high because "its plans change production infrastructure"
+  skills: [kubernetes-expert, aws-expert]
+}
+```
+
+The level **requires** controls, and `pcl check` refuses what is missing
+([Risk](../reference/LANGUAGE.md#risk)): from `high` up, a reason
+(`because "…"`) and an `approval { }` for every capability that writes to a
+governed resource; at `critical`, a `lock` and a `verify { }` contract as well.
+The runtime adds what only the host can supply: an audit log from `high` up,
+and a verified signature at `critical`. A level is declared, never inferred
+from the skills a persona composes. See the
+[Governance Model](../GOVERNANCE_MODEL.md).
 
 ### Compliance frameworks
 
-Naming a skill such as `stdlib/security/gdpr-expert` gives a persona
-domain knowledge about a framework. It does not make anything compliant, and PCL
-reads a `compliance` section of an ARAL manifest only to carry it, never to enforce it: listing a framework in a persona file would
-enforce nothing. **PCL makes no system compliant; it provides mechanisms whose
-evidence is verifiable** — access rules, the lock, contracts, declared
-capabilities and gates, each listed with its limits under
+Composing a skill such as `gdpr-expert` gives a persona domain knowledge about
+a framework. It does not make anything compliant. **PCL makes no system
+compliant; it provides mechanisms whose evidence is verifiable** — access
+rules, the lock, contracts, declared capabilities and gates, each listed with
+its limits under
 [Standards and compliance](../FEATURES.md#standards-and-compliance).
 
 ## Tool Permissions
 
-### Understanding allowed-tools
+### What `allowed-tools` does
 
-Each skill declares allowed tools in YAML frontmatter:
+A skill's frontmatter lists the tools it uses:
 
 ```yaml
 ---
@@ -352,371 +485,140 @@ allowed-tools:
 ---
 ```
 
-### Persona Tool Allowlist
+Composed into a persona, those become the skill's **tools**, and they are
+**never added** to what the persona may use. Instead, the persona's own tool
+policy is checked against them: a skill declaring a tool the policy denies, or
+leaves outside its allowlist, is refused
+([E_SEMANTIC_184](../reference/ERROR-CODES.md#e_semantic_184-fragment-tool-outside-policy)).
+Composition never widens a policy. A persona with no tool policy composes any
+skill.
 
-Combine tool permissions from all skills:
+Each entry is **one literal id**. `Bash(python:*, pip:*)` is a single id, never
+a pattern: PCL does not interpret it as a shell-command matcher, and it runs
+nothing a skill names.
 
-```pcl
-persona "RestrictedDev" {
-  skills = [
-    "stdlib/languages/python-expert",
-    "stdlib/data/postgresql-expert"
-  ]
-
-  constraints {
-    # Union of all skill allowed-tools
-    allowed_tools = [
-      "Read",
-      "Write",
-      "Edit",
-      "Bash(python:*, pip:*, psql:*)"
-    ]
-
-    # Additional restrictions
-    prohibited_tools = [
-      "Bash(rm:-rf:*)",
-      "Bash(DROP:*)",
-      "Bash(sudo:*)"
-    ]
-  }
-}
-```
-
-### Tool Permission Patterns
-
-Pattern matching for bash commands:
+### A persona's tool policy
 
 ```pcl
-# Allow specific commands
-"Bash(npm:install:*)"     # npm install <anything>
-"Bash(git:status)"        # git status only
-"Bash(docker:ps:*)"       # docker ps with any flags
+persona ClinicalAnalyst {
+  intent: "Analyse clinical data documentation"
 
-# Allow command families
-"Bash(kubectl:*)"         # All kubectl commands
-"Bash(terraform:*)"       # All terraform commands
-
-# Prohibit dangerous operations
-"Bash(rm:-rf:*)"          # No rm -rf
-"Bash(DROP:*)"            # No SQL DROP
-"Bash(chmod:777:*)"       # No chmod 777
-```
-
-### Production Safety Pattern
-
-```pcl
-persona "ProductionSafeDev" {
-  skills = [
-    "stdlib/devops/kubernetes-expert",
-    "stdlib/cloud/aws-expert"
-  ]
-
-  constraints {
-    allowed_tools = [
-      "Read",
-      "Bash(kubectl:get:*)",
-      "Bash(kubectl:describe:*)",
-      "Bash(kubectl:logs:*)",
-      "Bash(aws:s3:ls:*)",
-      "Bash(aws:ec2:describe-*)"
-    ]
-
-    prohibited_tools = [
-      "Bash(kubectl:delete:*)",
-      "Bash(kubectl:apply:*)",
-      "Bash(aws:ec2:terminate-*)",
-      "Bash(rm:*)",
-      "Write"  # No file writes in production
+  tools: {
+    allowlist: [
+      { id: "Read", purpose: "read the documents under review" },
+      { id: "Write", purpose: "write the analysis" },
+      { id: "Edit", purpose: "revise the analysis" }
     ]
   }
 
-  governance {
-    environment = "production"
-    read_only = true
-  }
+  skills: [healthcare-expert]
 }
 ```
 
-## Performance Optimization
+`healthcare-expert` declares `Read`, `Write` and `Edit`: all three are allowed,
+so it composes. A read-only policy is refused instead:
 
-### Skill Loading Performance
-
-```python
-# Lazy loading (recommended for large personas)
-persona = Persona.from_file("large-persona.pcl", lazy_load=True)
-
-# Pre-load frequently used skills
-persona = Persona.from_file("dev.pcl", preload=[
-    "stdlib/languages/python-expert",
-    "stdlib/frameworks/django-expert"
-])
-
-# Cache parsed skills
-from pcl.cache import SkillCache
-cache = SkillCache()
-persona = Persona.from_file("dev.pcl", skill_cache=cache)
-```
-
-### Skill Subsetting
-
-Load only needed sections:
-
-```python
-# Load only code examples (for reference)
-skill = Skill.from_file(
-    "stdlib/languages/python-expert.md",
-    sections=["code_examples"]
-)
-
-# Load only best practices (for guidelines)
-skill = Skill.from_file(
-    "stdlib/security/zero-trust-expert.md",
-    sections=["best_practices", "anti_patterns"]
-)
-```
-
-### Memory Optimization
-
-```pcl
-# For memory-constrained environments
-persona "LightweightDev" {
-  skills = [
-    "stdlib/languages/python-expert",
-    "stdlib/frameworks/flask-expert"  # Lighter than Django
-  ]
-
-  optimization {
-    skill_compression = true
-    max_memory_mb = 512
-    unload_unused_after = "10m"
-  }
-}
-```
-
-## Best Practices
-
-### 1. Start Small, Scale Up
-
-```pcl
-# Bad: Loading everything
-persona "OverloadedDev" {
-  skills = [
-    # 50+ skills loaded...
-  ]
+```text
+persona ReadOnlyOps {
+  intent: "Inspect the cluster"
+  tools: { allowlist: [{ id: "Read", purpose: "inspect" }] }
+  skills: [kubernetes-expert]
 }
 
-# Good: Start focused
-persona "FocusedDev" {
-  skills = [
-    "stdlib/languages/python-expert",
-    "stdlib/frameworks/django-expert",
-    "stdlib/data/postgresql-expert"
-  ]
-}
+⛔ E_SEMANTIC_184: Persona "ReadOnlyOps" cannot compose
+   "stdlib/devops/kubernetes-expert": the fragment declares tool "Write",
+   which the persona's tool policy does not allow
 ```
 
-### 2. Use Skill Catalog for Discovery
+To keep the persona read-only, compose a skill whose tools fit, or write your
+own (`skill … { instructions: "…" tools: ["Read"] }`). A denylist names what
+is refused: `tools: { denylist: [{ id: "Write", reason: "no writes" }] }`.
 
-```bash
-# Find skills by keyword
-jq '.skills[] | select(.name | contains("web"))' \
-  stdlib/catalog/skill-catalog.json
+### What the policy decides
 
-# Find skills by tag
-jq '.skills[] | select(.tags[] | contains("api"))' \
-  stdlib/catalog/skill-catalog.json
+For a declared `capability`, the policy decides what runs: one outside the
+allowlist is never offered to the model. For any other tool a model claims to
+have used, PCL cannot observe it: the persona is told to announce each tool use,
+and an answer announcing a tool outside the policy is refused — which proves
+the answer announced no forbidden tool, never that none was used. See
+[What a tool policy decides](../reference/LANGUAGE.md#what-a-tool-policy-decides).
 
-# Get all security skills
-jq '.categories.security' stdlib/catalog/skill-catalog.json
-```
+## Prompt Size
 
-### 3. Version Pin Critical Skills
+An immediate skill's whole text is in the system prompt, on every request. A
+stdlib skill is about 4 to 41 KB of text. A persona's prompt text is bounded at
+524,288 characters (`E_SEMANTIC_144` beyond it), but long before that bound
+every skill costs tokens on every request. Compose the few a persona needs —
+three skills that cover its work beat twenty that cover everything — and make a
+large, occasionally needed one [on demand](#on-demand-skills).
 
-```pcl
-persona "StableProduction" {
-  skills = [
-    "stdlib/languages/python-expert@1.0.0",
-    "stdlib/frameworks/django-expert@1.0.0"
-  ]
-
-  version_policy {
-    allow_minor_updates = true
-    allow_major_updates = false
-  }
-}
-```
-
-### 4. Document Skill Rationale
-
-```pcl
-persona "DocumentedDev" {
-  description = "Full-stack web developer for e-commerce platform"
-
-  skills = [
-    # Frontend: React for SPA, TypeScript for type safety
-    "stdlib/languages/typescript-expert",
-    "stdlib/frameworks/react-expert",
-
-    # Backend: Django for rapid development, PostgreSQL for relational data
-    "stdlib/languages/python-expert",
-    "stdlib/frameworks/django-expert",
-    "stdlib/data/postgresql-expert",
-
-    # DevOps: Docker for containers, AWS for hosting
-    "stdlib/devops/docker-expert",
-    "stdlib/cloud/aws-expert"
-  ]
-}
-```
-
-### 5. Test Persona Capabilities
-
-```python
-import pytest
-from pcl import Persona
-
-def test_persona_has_required_skills():
-    persona = Persona.from_file("developer.pcl")
-
-    assert "python-expert" in persona.loaded_skills
-    assert "django-expert" in persona.loaded_skills
-
-def test_persona_tool_permissions():
-    persona = Persona.from_file("developer.pcl")
-
-    assert persona.can_use_tool("Read")
-    assert persona.can_use_tool("Bash(python:*)")
-    assert not persona.can_use_tool("Bash(rm:-rf:*)")
-```
-
-### 6. Implement Governance Guards
-
-```pcl
-persona "GuardedDev" {
-  skills = [
-    "stdlib/cloud/aws-expert",
-    "stdlib/devops/kubernetes-expert"
-  ]
-
-  governance {
-    risk_classification = "high"
-
-    pre_execution_checks = [
-      "verify_environment",
-      "check_resource_limits",
-      "validate_permissions"
-    ]
-
-    post_execution_audit = [
-      "log_all_changes",
-      "notify_security_team",
-      "create_audit_trail"
-    ]
-  }
-}
-```
+To shrink a skill you write, merge overlapping ones and split one that mixes
+concerns; `pcl skill compile` prints its token count and `pcl skill optimize
+--dry-run` what the optimizer would save (see the
+[Skill Authoring Guide](SKILL-AUTHORING-GUIDE.md#token-optimization)).
 
 ## Troubleshooting
 
-### Skill Not Found
+### `E_SEMANTIC_165`: a reference nothing resolves
 
-```
-Error: Skill 'stdlib/languages/python-expert' not found
-```
+The message lists what was searched and why it stopped — not installed, no
+registry configured in `pcl.json`, not pinned yet, offline. Correct the name
+(`ls stdlib/<category>/`), install the skill, or configure a registry. The same
+code refuses a form that is never read: an absolute path or a URL.
 
-**Solution:**
+### `E_SEMANTIC_201`: a skill path in braces that was not read
 
-1. Check path is correct relative to PCL installation
-2. Verify file exists: `ls stdlib/languages/python-expert.md`
-3. Use catalog to find correct path:
-   ```bash
-   jq '.skills[] | select(.name | contains("python"))' \
-     stdlib/catalog/skill-catalog.json
-   ```
-
-### Invalid YAML Frontmatter
-
-```
-Error: Invalid YAML in skill 'custom-expert.md'
+```text
+⚠ E_SEMANTIC_201: "stdlib/languages/pyhton-expert" reads like a path to a skill,
+  and it was not read: No standard library skill at
+  stdlib/languages/pyhton-expert/SKILL.md in this PCL installation. It stays
+  an expertise label — its words reach the prompt, and the skill's text does not
 ```
 
-**Solution:**
+A warning, not an error: the file compiles, without the skill. Correct the
+path, or move it into `skills: [ … ]`, where the same mistake is an error.
 
-1. Validate YAML syntax: `python scripts/validate-skills.py`
-2. Check required fields exist:
-   ```yaml
-   ---
-   name: my-expert
-   version: 1.0.0
-   description: My custom skill
-   category: custom
-   tags: []
-   allowed-tools: []
-   ---
-   ```
+### `E_SEMANTIC_222`: a description in the brackets
 
-### Tool Permission Denied
+`skills: ["Python expertise"]` was once the braces written inline; it is not
+any more. Move it to `skills { "Python expertise" }`.
 
-```
-Error: Tool 'Bash(kubectl:delete:*)' not allowed for persona
-```
+### `E_SEMANTIC_225`: an installed skill that no longer matches its pin
 
-**Solution:**
+Reinstall it (`pcl skill install <name> --force`), or delete
+`.pcl-install.json` if you edited the copy on purpose.
 
-1. Check skill allowed-tools in YAML frontmatter
-2. Add tool to persona constraints:
-   ```pcl
-   constraints {
-     allowed_tools = [
-       "Bash(kubectl:delete:*)"
-     ]
-   }
-   ```
-3. Verify governance level permits this tool
+### `E_SEMANTIC_227`: one skill composed twice
 
-### Memory Issues with Large Personas
+Remove one of the two compositions the message points at.
 
-```
-Error: Out of memory loading 50 skills
-```
+### `E_SEMANTIC_184`: a skill's tool outside the persona's policy
 
-**Solution:**
+Allow the tool in the persona's `tools: { allowlist: [...] }` if the persona
+should have it, or remove the skill. See [Tool Permissions](#tool-permissions).
 
-1. Enable lazy loading:
-   ```python
-   persona = Persona.from_file("large.pcl", lazy_load=True)
-   ```
-2. Reduce skill count
-3. Use skill subsetting to load only needed sections
+### `E_SEMANTIC_168`: something in the SKILL.md is not applied
 
-### Conflicting Tool Permissions
+A warning naming what PCL carries and does not apply — most often extra
+frontmatter keys and the files beside the SKILL.md (`references/`,
+`LICENSE.txt`), which are not loaded. Put the text a persona needs into the
+SKILL.md itself, or declare the skill `on_demand` to serve those files.
 
-```
-Warning: Skill A allows 'Write', Skill B prohibits 'Write'
-```
+### `E_SEMANTIC_167`: a SKILL.md that cannot be composed
 
-**Solution:**
+No frontmatter, no `name` or `description`, an empty body, a `name` that is not
+the folder's, `hooks` (which PCL never runs), or more than 256 KiB. Validate it
+with `pcl skill validate <path>`.
 
-1. Explicit override in persona:
-   ```pcl
-   constraints {
-     allowed_tools = ["Write"]  # Explicitly allow
-     # or
-     prohibited_tools = ["Write"]  # Explicitly prohibit
-   }
-   ```
-2. Remove conflicting skill
-3. Create custom skill variant with consistent permissions
+## The skills pages
 
-## Next Steps
-
-- Read the [Persona Building Guide](../PERSONA_BUILDING_GUIDE.md) for advanced composition strategies
-- Review [Governance Model](../GOVERNANCE_MODEL.md) for the governance model
-- Explore [Example Personas](../examples/personas/) for real-world patterns
-- Browse Skill Catalog _(not written)_ for available skills
-
-## Support
-
-- Issues: <https://github.com/your-org/pcl/issues>
-- Discussions: <https://github.com/your-org/pcl/discussions>
-- Documentation: <https://pcl.dev/docs>
+| Page                                                                                                                 | For                                                                    |
+| -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| this page                                                                                                            | getting a skill into a persona, and what PCL does with it              |
+| [Persona Building Guide](../PERSONA_BUILDING_GUIDE.md)                                                               | choosing which skills a persona needs                                  |
+| [Skill Authoring Guide](SKILL-AUTHORING-GUIDE.md)                                                                    | writing a SKILL.md                                                     |
+| [Publishing a skill](SKILL-PUBLISHING.md)                                                                            | `pcl skill publish` and `search` against a registry you configure      |
+| [Skills CLI](CLI-USAGE.md) · [quick reference](../quickref/SKILLS-CLI-QUICK-REF.md)                                  | `pcl skill import`, `export`, `convert`, `validate`, `list`, `info`, … |
+| [Claude Code](CLAUDE-CODE-COMPATIBILITY.md) · [Agent Skills](AGENT-SKILLS-COMPATIBILITY.md)                          | how each format maps to PCL, field by field: applied, carried, refused |
+| [The skills library API](SKILL_RUNTIME.md)                                                                           | `@pcl/sdk/skills`, for a host that loads SKILL.md documents itself     |
+| [Skill Block](../reference/LANGUAGE.md#skill-block), [Skill Declaration](../reference/LANGUAGE.md#skill-declaration) | the language reference                                                 |

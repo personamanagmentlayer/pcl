@@ -12,11 +12,11 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type * as AST from '../../src/ast';
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { ErrorCode, WORKFLOW_ITERATION_LIMITS } from '../../src/types';
 import { createRuntime } from '../../src/runtime';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
+import { parseAnalysed } from '../helpers/analysed';
 
 const EXAMPLE = fileURLToPath(
   new URL('../../examples/workflows/advanced-operators.pcl', import.meta.url)
@@ -41,9 +41,9 @@ function collectFeedbackLoops(
 
 describe('examples/workflows/advanced-operators.pcl', () => {
   const source = readFileSync(EXAMPLE, 'utf8');
-  const parsed = parse(source, { source: EXAMPLE });
+  const parsed = parseAnalysed(source, { source: EXAMPLE });
   if (!parsed.ok) {
-    throw new Error('parse() is expected to return Ok');
+    throw new Error('parseAnalysed() is expected to return Ok');
   }
   const { program, errors, warnings } = parsed.value;
 

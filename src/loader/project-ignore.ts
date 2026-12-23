@@ -44,6 +44,7 @@
 
 import { existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { confinedAncestors } from '../cli/config/project-root';
 import { readBounded } from './project-file';
 
 /** The bounds on what a repository's `.gitignore` files may cost. */
@@ -136,6 +137,12 @@ export function ignoredByProject(
 
 /** The folder holding `.git` (a folder or a file) at or above `root`, else `root`. */
 function repositoryBase(root: string): string {
+  // In the engine the search stops at the root the host named (ADR-073 E2):
+  // a repository above it is not seen.
+  const confined = confinedAncestors(root);
+  if (confined !== null) {
+    return confined.find((dir) => existsSync(join(dir, '.git'))) ?? root;
+  }
   let dir = root;
   for (;;) {
     if (existsSync(join(dir, '.git'))) return dir;

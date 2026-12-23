@@ -407,13 +407,22 @@ module.exports = grammar({
       ),
 
     // `skill X from "name"` names a SKILL.md the loader reads, and has no
-    // body: the SKILL.md is the body (ADR-053).
+    // body: the SKILL.md is the body (ADR-053). `on_demand` after the
+    // reference, or after the name of a skill with a body, loads it in
+    // three tiers instead (ADR-053 A3); contextual, not a reserved word.
     skill_declaration: ($) =>
       seq(
         ...prefix($),
         'skill',
         field('name', $.identifier),
-        choice(field('body', $.body), seq('from', field('source', $.string)))
+        choice(
+          seq(optional('on_demand'), field('body', $.body)),
+          seq(
+            'from',
+            field('source', $.string),
+            optional('on_demand')
+          )
+        )
       ),
 
     // `capability` and `router` are contextual: not lexer keywords, so a file
@@ -746,9 +755,29 @@ module.exports = grammar({
     // `gates { ... }`, `input { query: String }`.
     named_block: ($) => seq(field('name', $.property_name), field('body', $.body)),
 
-    // `skills { "a" }` or `skills: [ "a" ]`
+    // Two constructions, two roles (ADR-081 D2): `skills { "a", b }`
+    // describes; `skills: [python-basics, "stdlib/c/n"]` lists references the
+    // loader resolves. `skills: { … }` is an ARAL manifest section.
     skills_block: ($) =>
-      seq('skills', choice($.list_body, seq(':', $._value))),
+      seq(
+        'skills',
+        choice(
+          $.list_body,
+          seq(':', choice($.skill_reference_list, $.object_expression))
+        )
+      ),
+
+    skill_reference_list: ($) =>
+      seq(
+        '[',
+        commaSep(choice($.string, $.skill_name)),
+        optional(','),
+        ']'
+      ),
+
+    // A bare reference: an Agent Skills name, one token (ADR-081 D1) — the
+    // parser reads the same text from contiguous tokens.
+    skill_name: (_) => token(/[a-z0-9]+(-[a-z0-9]+)*/),
 
     tags_block: ($) => seq('tags', choice($.list_body, seq(':', $._value))),
 

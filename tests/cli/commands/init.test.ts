@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { initCommand } from '../../../src/cli/commands/init';
+import { parseArgv } from '../../../src/cli/surface';
 import { parse } from '../../../src/parser';
 import { analyze } from '../../../src/semantic';
 import type { PCLPackage } from '../../../src/build/package-format';
@@ -14,6 +15,32 @@ import type { PCLPackage } from '../../../src/build/package-format';
 // Mock modules
 vi.mock('node:fs');
 vi.mock('node:fs/promises');
+
+describe('the command line — pcl init --verbose', () => {
+  it('takes --verbose as a bare flag', () => {
+    const parsed = parseArgv(['init', 'my-project', '--verbose']);
+
+    expect(parsed.kind).toBe('command');
+    if (parsed.kind !== 'command') return;
+    expect(parsed.options.verbose).toBe(true);
+  });
+
+  it('takes the short form -v', () => {
+    const parsed = parseArgv(['init', '-v']);
+
+    expect(parsed.kind).toBe('command');
+    if (parsed.kind !== 'command') return;
+    expect(parsed.options.verbose).toBe(true);
+  });
+
+  it('is unset, rather than false, when absent', () => {
+    const parsed = parseArgv(['init']);
+
+    expect(parsed.kind).toBe('command');
+    if (parsed.kind !== 'command') return;
+    expect(parsed.options.verbose).toBeUndefined();
+  });
+});
 
 describe('PCL Init Command', () => {
   const mockCwd = '/test/project';
@@ -111,7 +138,8 @@ describe('PCL Init Command', () => {
       const pkgContent = JSON.parse(writeFileCall![1] as string);
       expect(pkgContent.version).toBe('1.0.0');
       expect(pkgContent.license).toBe('MIT');
-      expect(pkgContent.main).toBe('index.pcl');
+      // Relative to the project root (ADR-078 D3): the file init creates.
+      expect(pkgContent.main).toBe('src/index.pcl');
     });
 
     it('should use provided name option', async () => {
@@ -530,6 +558,83 @@ describe('PCL Init Command', () => {
       vi.mocked(mkdir).mockRejectedValue(new Error('Cannot create directory'));
 
       await expect(initCommand()).rejects.toThrow('Cannot create directory');
+    });
+  });
+
+  describe('Verbose Output', () => {
+    beforeEach(() => {
+      vi.mocked(existsSync).mockReturnValue(false);
+      vi.mocked(mkdir).mockResolvedValue(undefined);
+      vi.mocked(writeFile).mockResolvedValue(undefined);
+    });
+
+    it('is silent about paths without --verbose', async () => {
+      await initCommand();
+
+      expect(consoleLogSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining('Working directory:')
+      );
+    });
+
+    it('prints the working directory and manifest path with --verbose', async () => {
+      await initCommand({ verbose: true });
+
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`Working directory: ${mockCwd}`)
+      );
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`Package manifest:  ${mockPackagePath}`)
+      );
+    });
+
+    it('says whether the name was given or inferred', async () => {
+      await initCommand({ verbose: true, name: 'given-name' });
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Package name: "given-name" (from the name given on the command line)'
+        )
+      );
+
+      consoleLogSpy.mockClear();
+      await initCommand({ verbose: true });
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining('(inferred from the directory name)')
+      );
+    });
+
+    it('announces every file it writes', async () => {
+      await initCommand({ verbose: true });
+
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`Writing ${join(mockCwd, 'src', 'index.pcl')}`)
+      );
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`Writing ${join(mockCwd, '.gitignore')}`)
+      );
+    });
+
+    it('says why a file was left alone when it already exists', async () => {
+      vi.mocked(existsSync).mockImplementation(
+        (path) => !path.toString().endsWith('pcl.json')
+      );
+
+      await initCommand({ verbose: true });
+
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `${join(mockCwd, 'src')} already exists; left as it is.`
+        )
+      );
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `${join(mockCwd, 'src', 'index.pcl')} already exists; left as it is.`
+        )
+      );
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `${join(mockCwd, '.gitignore')} already exists; left as it is.`
+        )
+      );
     });
   });
 

@@ -3,8 +3,9 @@
 > **Status**: Implemented
 > **Last Updated**: 2026-09-14
 
-The PCL runtime emits a single, typed `RuntimeEvent` union covering persona,
-team, and workflow lifecycle, plus a catch-all `error` event. This guide
+The PCL runtime emits a single, typed `RuntimeEvent` union — persona, team and
+workflow lifecycle, and the governed decisions around them (approvals, routers,
+hooks, sessions, experiments, commands), plus a catch-all `error` event. This guide
 walks through subscribing to it, filtering, logging, sending events to
 analytics/error-tracking/database systems, writing your own handler, and
 testing handlers.
@@ -258,11 +259,11 @@ it to a support ticket; `tracker.clearBreadcrumbs()` empties it.
 ## Persisting runs and costs
 
 ```typescript
-import { createDatabaseAdapter } from '@pcl/sdk/runtime';
+import { createDatabaseAdapter, CostCalculator } from '@pcl/sdk/runtime';
 
 const db = createDatabaseAdapter({
   provider: postgresProvider, // { insert(table, data), insertMany?(table, rows), close?() }
-  costCalculator: myCostCalculator, // computes cost from provider/model/usage
+  costCalculator: new CostCalculator(), // computes cost from provider/model/usage; omit it and the pcl_costs table is never written
   batchSize: 25,
   flushInterval: 2000,
 });

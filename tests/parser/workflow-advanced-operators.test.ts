@@ -3,8 +3,12 @@
  * - Async pipe (~>)
  * - Bidirectional (<->)
  * - Accumulate (>>>)
- * - Composition (::)
- * - Break/Continue statements
+ * - Enhanced retry configuration
+ *
+ * Associativity and precedence of these operators are pinned in
+ * workflow-advanced-edge-cases.test.ts. `A :: B` is a module-qualified name,
+ * not a composition operator, and break/continue are refused (ADR-025):
+ * tests/semantic/loop-control.test.ts and imperative-surface-refused.test.ts.
  */
 
 import { parse } from '../../src/index';
@@ -28,44 +32,6 @@ describe('Advanced Workflow Operators', () => {
       const steps = stepsOf(workflow, 'WorkflowAsyncPipeExpr');
       expect(steps.left).toBeTruthy(); // Should have left operand
       expect(steps.right).toBeTruthy(); // Should have right operand
-    });
-
-    it.skip('should chain multiple async pipes', () => {
-      // TODO: Implement ~> operator parsing
-      const source = `
-        workflow MultiStage {
-          steps: A ~> B ~> C ~> D
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = workflowOf(result);
-
-      // Should create nested async pipe expressions
-      let steps = stepsOf(workflow, 'WorkflowAsyncPipeExpr');
-
-      // Verify chaining structure
-      expect(steps.right.kind).toBe('WorkflowAsyncPipeExpr');
-    });
-
-    it.skip('should have higher precedence than sequence operator', () => {
-      // TODO: Implement ~> operator precedence
-      const source = `
-        workflow Mixed {
-          steps: A ~> B -> C
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = workflowOf(result);
-
-      // Should parse as: (A ~> B) -> C
-      const steps = stepsOf(workflow, 'WorkflowSequenceExpr');
-      expect(steps.steps[0].kind, 'First step should be async pipe').toBe(
-        'WorkflowAsyncPipeExpr'
-      );
     });
   });
 
@@ -122,154 +88,6 @@ describe('Advanced Workflow Operators', () => {
       const steps = stepsOf(workflow, 'WorkflowAccumulateExpr');
       expect(Array.isArray(steps.steps)).toBeTruthy(); // Should have steps array
       expect(steps.steps.length, 'Should have 3 accumulated steps').toBe(3);
-    });
-
-    it.skip('should have correct precedence with other operators', () => {
-      // TODO: Implement >>> operator precedence
-      const source = `
-        workflow ComplexFlow {
-          steps: A >>> B ~> C
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = workflowOf(result);
-
-      // Should parse as: (A >>> B) ~> C
-      const steps = stepsOf(workflow, 'WorkflowAsyncPipeExpr');
-      expect(steps.left.kind, 'Left should be accumulate').toBe(
-        'WorkflowAccumulateExpr'
-      );
-    });
-  });
-
-  describe('Composition Operator (::)', () => {
-    it.skip('should parse composition operator', () => {
-      // TODO: Implement :: composition operator
-      const source = `
-        workflow ETL {
-          steps: Extract :: Transform :: Load
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = workflowOf(result);
-
-      const steps = stepsOf(workflow, 'WorkflowComposeExpr');
-      expect(Array.isArray(steps.workflows)).toBeTruthy(); // Should have workflows array
-      expect(steps.workflows.length, 'Should have 3 composed workflows').toBe(
-        3
-      );
-    });
-
-    it.skip('should have highest precedence', () => {
-      // TODO: Implement all advanced operators with correct precedence
-      const source = `
-        workflow AllOperators {
-          steps: A :: B >>> C <-> D ~> E -> F
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = workflowOf(result);
-
-      // Should parse with :: having highest precedence
-      // (A :: B) is evaluated first
-      const steps = stepsOf(workflow);
-
-      // Outer should be sequence (->)
-      expect(steps.kind, 'Outermost should be sequence').toBe(
-        'WorkflowSequenceExpr'
-      );
-    });
-  });
-
-  describe('Break Statement', () => {
-    it.skip('should parse break statement', () => {
-      // TODO: Implement loop with break statement
-      const source = `
-        workflow Search {
-          steps: loop {
-            break
-          } times 10
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = workflowOf(result);
-
-      const loop = stepsOf(workflow, 'WorkflowLoopExpr');
-      const body = asKind(loop.body, 'WorkflowBreakStmt', 'the loop body');
-      expect(body.label, 'Should have no label').toBe(null);
-    });
-
-    it.skip('should parse break with label', () => {
-      // TODO: Implement loop with labeled break
-      const source = `
-        workflow NestedSearch {
-          steps: loop {
-            break outer
-          } times 5
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = workflowOf(result);
-
-      const loop = stepsOf(workflow, 'WorkflowLoopExpr');
-      const breakStmt = asKind(loop.body, 'WorkflowBreakStmt', 'the loop body');
-      expect(present(breakStmt.label, 'the break label').name).toBe('outer');
-    });
-  });
-
-  describe('Continue Statement', () => {
-    it.skip('should parse continue statement', () => {
-      // TODO: Implement loop with continue statement
-      const source = `
-        workflow Filter {
-          steps: loop {
-            continue
-          } times 10
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = workflowOf(result);
-
-      const loop = stepsOf(workflow, 'WorkflowLoopExpr');
-      const body = asKind(loop.body, 'WorkflowContinueStmt', 'the loop body');
-      expect(body.label, 'Should have no label').toBe(null);
-    });
-
-    it.skip('should parse continue with label', () => {
-      // TODO: Implement loop with labeled continue
-      const source = `
-        workflow NestedFilter {
-          steps: loop {
-            continue outer
-          } times 5
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = workflowOf(result);
-
-      const loop = stepsOf(workflow, 'WorkflowLoopExpr');
-      const continueStmt = asKind(
-        loop.body,
-        'WorkflowContinueStmt',
-        'the loop body'
-      );
-      expect(present(continueStmt.label, 'the continueStmt label').name).toBe(
-        'outer'
-      );
     });
   });
 
@@ -451,8 +269,7 @@ describe('Advanced Workflow Operators', () => {
   });
 
   describe('Complex Workflow Combinations', () => {
-    it.skip('should parse workflow with all new features', () => {
-      // TODO: Implement all advanced workflow features
+    it('parses every workflow member alongside the advanced operators', () => {
       const source = `
         workflow CompleteExample {
           input: Request
@@ -468,37 +285,23 @@ describe('Advanced Workflow Operators', () => {
           fallback: BackupWorkflow
           when: is_enabled
 
-          steps: Validate :: (Fetch ~> Process) >>> Aggregate <-> Refine -> Store
+          steps: (Fetch ~> Process) >>> Aggregate <-> Refine -> Store
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]);
 
       const workflow = workflowOf(result);
-
-      // Verify all configuration blocks
-      const members = workflow.body.members;
-      expect(
-        members.find((m) => m.kind === 'WorkflowInputDeclaration')
-      ).toBeTruthy(); // Should have input
-      expect(
-        members.find((m) => m.kind === 'WorkflowOutputDeclaration')
-      ).toBeTruthy(); // Should have output
-      expect(
-        members.find((m) => m.kind === 'WorkflowTimeoutDeclaration')
-      ).toBeTruthy(); // Should have timeout
-      expect(
-        members.find((m) => m.kind === 'WorkflowRetryDeclaration')
-      ).toBeTruthy(); // Should have retry
-      expect(
-        members.find((m) => m.kind === 'WorkflowFallbackDeclaration')
-      ).toBeTruthy(); // Should have fallback
-      expect(
-        members.find((m) => m.kind === 'WorkflowConditionDeclaration')
-      ).toBeTruthy(); // Should have when
-      expect(
-        members.find((m) => m.kind === 'WorkflowStepsDeclaration')
-      ).toBeTruthy(); // Should have steps
+      expect(workflow.body.members.map((m) => m.kind)).toEqual([
+        'WorkflowInputDeclaration',
+        'WorkflowOutputDeclaration',
+        'WorkflowTimeoutDeclaration',
+        'WorkflowRetryDeclaration',
+        'WorkflowFallbackDeclaration',
+        'WorkflowConditionDeclaration',
+        'WorkflowStepsDeclaration',
+      ]);
+      expect(stepsOf(workflow).kind).toBe('WorkflowAccumulateExpr');
     });
 
     it('refuses block loops with break and continue inside', () => {

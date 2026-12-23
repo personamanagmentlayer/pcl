@@ -13,7 +13,6 @@
  */
 
 import { ScriptedProvider } from '../../../src/eval/scripted-provider';
-import { parse } from '../../../src/parser';
 import {
   createRuntime,
   type Message,
@@ -33,14 +32,15 @@ import { CostTrackerRegistry } from '../../../src/runtime/providers/cost-tracker
 import { MockProvider } from '../../../src/runtime/providers/mock';
 import { TokenBudget } from '../../../src/runtime/token-budget';
 import { WorkflowConfigurationError } from '../../../src/runtime/workflow/errors';
+import { parseAnalysed } from '../../helpers/analysed';
 
 function build(
   program: string,
   config: Partial<RuntimeConfig>,
   defaultProvider?: AIProvider
 ): Runtime {
-  const parsed = parse(program);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(program);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   const runtime = createRuntime(config);
   if (defaultProvider) runtime.setDefaultProvider(defaultProvider);

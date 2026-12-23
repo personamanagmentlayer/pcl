@@ -15,6 +15,7 @@
  * @version 1.0.0
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type * as AST from '../ast';
 import type {
@@ -50,9 +51,10 @@ import {
   PERSONA_TIERS,
   PERSONA_VARIANT_LIMITS,
   SLOT_LIMITS,
+  TEAM_CLAUSES,
   WORKFLOW_TIMEOUT_LIMITS_MS,
 } from '../types';
-import { dispatchRuntimeEvent } from './events/dispatch';
+import { dispatchRuntimeEvent, requireHandler } from './events/dispatch';
 import type { GateOutcome, Verifier, VerifierRegistry } from './gates';
 import type { IRegistry } from '../registry/interfaces';
 import { digestEvidence, runVerifier } from './gates';
@@ -84,12 +86,14 @@ import {
   describeCapabilityProblem,
   effectiveProviders,
   isCapabilityInheritanceProblem,
+  requireName,
   resolveEffectivePersona,
   resolveInterfaceCapabilities,
   unboundInheritedContracts,
   type CapabilitySource,
   type EffectiveMember,
   type EffectivePersona,
+  type EffectiveRequire,
   type PersonaLock,
 } from '../compose/persona-inheritance';
 import {
@@ -131,9 +135,9 @@ import {
 import {
   composeFragments,
   declaredPersonaConfig,
-  fragmentFromDeclaration,
   withPersonaDefaults,
 } from './persona-config';
+import { skillFragmentsOf } from './skill-fragments';
 import {
   buildSystemPrompt,
   capabilityRoundsOf,
@@ -172,6 +176,11 @@ import {
 import { shareKnowledgeDeclaration } from './session/share-tool';
 import {
   DEFAULT_MEMORY_SETTINGS,
+  MEMORY_MERGE_TOOL,
+  MEMORY_PRIORITY_TOOL,
+  MEMORY_SPLIT_TOOL,
+  MEMORY_TOOL_NAMES,
+  offeredMemoryTools,
   readSessionSettings,
   SHARE_KNOWLEDGE_TOOL,
   wideningOf,
@@ -179,6 +188,25 @@ import {
   type SessionSettings,
   type ShareSettings,
 } from '../compose/session-settings';
+import {
+  decideMerge,
+  decideRule,
+  decideSplit,
+  boundedFloor,
+  EMPTY_OVERLAY,
+  floorCapacity,
+  MEMORY_OVERLAY_LIMITS,
+  MEMORY_THREADS_SOURCE,
+  overlayProblem,
+  permittedOps,
+  ruleCount,
+  threadOpCount,
+  type MemoryOverlayOp,
+  type MemoryOverlayState,
+  type OverlayDecision,
+  type OverlayHandles,
+} from './session/overlay';
+import { memoryToolDeclaration } from './session/memory-tools';
 import {
   DiskMemoryPersistence,
   KnowledgeShareError,
@@ -203,6 +231,7 @@ import {
   type EnsembleHost,
 } from './providers/declared-ensemble';
 import { CostTrackerRegistry } from './providers/cost-tracker';
+import { TaskScheduler } from './scheduler';
 import {
   aggregateConfidence,
   assertConfidenceCapability,
@@ -237,6 +266,7 @@ import {
   retrievalShapeProblems,
   type RetrievalSettings,
 } from '../compose/retrieval';
+import type { PersonaMeta } from '../compose/persona-meta';
 import {
   describeViolation,
   modelInputShape,
@@ -247,6 +277,17 @@ import {
   validateShape,
   type CapabilityHandler,
 } from './capabilities';
+import {
+  isSkillTool,
+  LOAD_SKILL_FILE_TOOL,
+  LOAD_SKILL_TOOL,
+  loadSkillDeclaration,
+  loadSkillFileDeclaration,
+  skillBlock,
+  SkillCatalog,
+  skillFileBlock,
+  type SkillAdmission,
+} from './skill-loading';
 import { checkInput } from '../compose/input-type';
 import {
   parameterSpecs,
@@ -343,10 +384,16 @@ import {
   CheckpointJournal,
   planCheckpoint,
   unsafeResume,
+  type CheckpointMemoryRecord,
   type CheckpointPlan,
   type CheckpointStore,
   type StepEffects,
 } from './workflow/checkpoint';
+import {
+  openMemoryOps,
+  sealMemoryOps,
+  type SealBinding,
+} from './session/sealed-ops';
 import {
   WorkflowExecutor as WorkflowExecutorImpl,
   type PauseReason,
@@ -354,7 +401,30 @@ import {
   type WorkflowRunOptions,
 } from './workflow/executor';
 import { routerTargets, selectRoute, type RequestMetadata } from './router';
+import {
+  analysedOrigins,
+  isAnalysed,
+  originIntact,
+  programDigest,
+  replayOptions,
+  type AnalysisOrigin,
+} from '../compose/analysed';
+import { analyze } from '../semantic';
+import {
+  contextStatements,
+  inlineBoundsRefusal,
+  inlineDependents,
+  INLINE_WORKFLOW_LIMITS,
+  originStatement,
+  ownSpans,
+  syntheticProgram,
+} from './inline-context';
+import { RUNTIME_INTERNALS } from './internal';
 import { readExperiment, type ExperimentPlan } from '../compose/experiment';
+import {
+  routerRuleFaultMessage,
+  routerRuleFaults,
+} from '../compose/router-rules';
 import {
   assignArm,
   ExperimentCallerMissingError,
@@ -635,11 +705,6 @@ export interface InstanceParams {
   readonly function: readonly ParameterSpec[];
   /** Parameters a descendant fixed with a constant: name → member. */
   readonly fixed: ReadonlyMap<string, string>;
-  /** Every parameter's enum, open or fixed: member name → value. */
-  readonly members: ReadonlyMap<
-    string,
-    ReadonlyMap<string, AST.LiteralTypeValue | null>
-  >;
 }
 
 const NO_BINDINGS: ReadonlyMap<string, string> = new Map();
@@ -766,6 +831,19 @@ export interface PersonaConfig {
   /** Fragments composed into this persona, in declaration order (ADR-009). */
   readonly composedFrom: readonly string[];
   /**
+   * The composed fragments read from a SKILL.md, each with the reference
+   * written, the file read and its SHA-256 (ADR-081 D10) — what `explain`
+   * prints as `python-basics → applied: composed from <file> (sha256 …)`.
+   */
+  readonly composedSources?: readonly {
+    readonly fragment: string;
+    readonly specifier: string;
+    readonly file: string;
+    readonly digest: string | null;
+    /** The identity read — `@org/package/name@version` for a remote skill. */
+    readonly skillProvenance?: string;
+  }[];
+  /**
    * Ancestors this persona inherits from, nearest parent first (ADR-010 D1).
    *
    * Kept apart from `composedFrom` because the two are different relationships:
@@ -793,6 +871,13 @@ export interface PersonaConfig {
    * into either would misreport what governs the persona.
    */
   readonly fragmentInstructions: readonly FragmentInstruction[];
+  /**
+   * The composed skills marked `on_demand` (ADR-053 A3), in composition
+   * order: tier 1 of each is written into the system prompt, tiers 2 and 3
+   * are served by `load_skill` and `load_skill_file`. The file's, like the
+   * fragments it comes from — `configure` refuses it and `restore` keeps it.
+   */
+  readonly onDemandSkills: readonly OnDemandSkillConfig[];
   /** What happens when the contract is violated (ADR-005 D4b). */
   readonly onViolation: ViolationPolicy;
   /** How `processStream` behaves when it cannot stream incrementally. */
@@ -825,6 +910,13 @@ export interface PersonaConfig {
    * file's, like `access` — `configure` refuses it and `restore` keeps it.
    */
   readonly retrieval: RetrievalSettings | null;
+  /**
+   * The persona's own `meta { }` (ADR-085): who wrote it, under which
+   * licence, and when — frozen, never inherited, never in a prompt. Only
+   * `explain` reads it here. The file's alone: `configure` refuses it and
+   * `restore` never brings it back from a snapshot.
+   */
+  readonly meta: PersonaMeta | null;
 }
 
 /**
@@ -865,6 +957,64 @@ export interface SkillFragment {
   readonly preconditions: readonly ComparisonConstraint[];
   readonly verify: readonly PersonaContractBinding[];
   readonly tools: readonly string[];
+  /**
+   * What the skill serves on request when it is marked `on_demand`
+   * (ADR-053 A3); null for a skill composed immediately. When non-null,
+   * `instructions` is null: nothing of it is composed into the prompt but
+   * tier 1. Digested whole by the signature manifest (R1 D2), so the
+   * tier-2 text and every tier-3 file are bound to the signature.
+   */
+  readonly onDemand: OnDemandSkill | null;
+  /**
+   * Where a fragment read from a SKILL.md came from (ADR-081 D10): the
+   * reference as written, the file read, its canonical SHA-256. Absent for a
+   * skill declared in a `.pcl`. What `pcl explain` reports per reference.
+   */
+  readonly source?: {
+    readonly specifier: string;
+    readonly file: string;
+    readonly digest: string | null;
+    /**
+     * The identity read, when the file does not say it: a remote skill's
+     * `@org/package/name@version` (its file is the cache), a standard
+     * library skill's `stdlib/<category>/<name>`. Left out of the signature
+     * digest, like the AST's `skillProvenance` it is copied from.
+     */
+    readonly skillProvenance?: string;
+  };
+}
+
+/**
+ * One served skill load, as `persona:capability` records it (ADR-053 A3 D9,
+ * R1): the skill and the path in clear — values of the closed list read at
+ * load, never what the model wrote — the SHA-256 the loader took of the text,
+ * which joins the audit to the signed manifest, and the bytes served. Never
+ * the text.
+ */
+export interface CapabilitySkillRecord {
+  readonly name: string;
+  /** The tier-3 path; null for `load_skill`. */
+  readonly path: string | null;
+  readonly sha256: string;
+  readonly bytes: number;
+}
+
+/** Tiers 2 and 3 of an `on_demand` skill, read at load (ADR-053 A3 D5). */
+export interface OnDemandSkill {
+  /** Tier 1: what the prompt says the skill is for. */
+  readonly description: string;
+  /** Tier 2: the skill's text, served by `load_skill`. */
+  readonly instructions: string;
+  /** SHA-256 of `instructions` (UTF-8), hex. */
+  readonly instructionsSha256: string;
+  /** Tier 3: the files listed at tier 1 and served by `load_skill_file`. */
+  readonly files: readonly AST.BundledSkillFile[];
+}
+
+/** One composed on-demand skill, as a persona carries it (ADR-053 A3). */
+export interface OnDemandSkillConfig extends OnDemandSkill {
+  /** The fragment's name, as `requires(...)` composed it. */
+  readonly name: string;
 }
 
 /** Prose one composed fragment contributes to the system prompt. */
@@ -956,6 +1106,13 @@ export interface PersonaMemory {
   readonly shortTerm: readonly Message[];
   readonly context: Map<string, unknown>;
   readonly facts: Map<string, unknown>;
+  /**
+   * The persona's own reshaping of its view, under `memory { manage }`
+   * (ADR-020 A1): committed operations and the floor, by message id. Absent
+   * when the persona declares no `manage` or has done nothing. Carried by a
+   * snapshot; never written to disk by the runtime.
+   */
+  readonly overlay?: MemoryOverlayState;
 }
 
 /**
@@ -1259,6 +1416,11 @@ interface PreparedSwap {
   readonly overridden: readonly string[];
   readonly messagesKept: number;
   readonly active: boolean;
+  /**
+   * The persona's own memory calque lost operations the new declaration no
+   * longer permits (ADR-020 A1.7, C19): announced once the swap is installed.
+   */
+  readonly memoryCleared?: boolean;
 }
 
 /**
@@ -1618,6 +1780,34 @@ export type RuntimeEvent =
   | { type: 'persona:deactivated'; persona: PersonaState }
   | {
       /**
+       * A program was loaded with `{ analysed: 'by-host' }` (ADR-080 D3): the
+       * host, not `analyze()`, vouched for it. `origin` is `generated` when the
+       * call carried the digest the TypeScript target emitted (C5), `host`
+       * otherwise; `digest` is the program's canonical digest; `declarations`
+       * its top-level count. Never the program's content.
+       */
+      type: 'runtime:load-unanalysed';
+      origin: 'generated' | 'host';
+      digest: string;
+      declarations: number;
+    }
+  | {
+      /**
+       * An inline workflow was analysed in the runtime's context, or saved
+       * (ADR-080 D6, B4): its name (null past the bound), its digest when
+       * accepted, whether a save replaced an inline workflow of that name,
+       * and the outcome. Never its steps.
+       */
+      type: 'workflow:inline';
+      origin: 'inline';
+      action: 'analysed' | 'saved';
+      workflow: string | null;
+      digest: string | null;
+      replaced: boolean;
+      outcome: 'accepted' | 'refused';
+    }
+  | {
+      /**
        * `spawn N x P` created `count` extra instances of `P` (ROADMAP 7.3).
        * `instances` names them, so an operator can address one directly; each
        * carries its own memory and statistics.
@@ -1838,6 +2028,13 @@ export type RuntimeEvent =
        * persona's `retrieval { }` (ADR-066 D6); absent when the model asked.
        */
       readonly origin?: 'retrieval';
+      /**
+       * What a **served** `load_skill` or `load_skill_file` served
+       * (ADR-053 A3 D9, R1): absent on every refusal, which carries digests
+       * only. The audit journal keeps this event only when the policy sets
+       * `recordToolCalls`.
+       */
+      readonly skill?: CapabilitySkillRecord;
     }
   | ({
       /**
@@ -1937,7 +2134,8 @@ export type RuntimeEvent =
        * A declared memory layer changed what the model sees (ADR-020 D6):
        * entries excluded, out of the thread, deduplicated, compressed into a
        * fabricated summary, left out by priority or the window — or shared
-       * entries brought in. Counters only, never content.
+       * entries, or the entries of a handover lineage (ADR-020 D4), brought
+       * in. Counters only, never content.
        */
       type: 'persona:memory-view';
       readonly persona: string;
@@ -1948,9 +2146,50 @@ export type RuntimeEvent =
         | 'compress'
         | 'prioritize'
         | 'window'
-        | 'shared';
+        | 'shared'
+        | 'lineage';
       readonly dropped: number;
       readonly added: number;
+      /**
+       * `managed` when the persona's own declared `manage` calque decided the
+       * change (ADR-020 A1.8); absent when the declaration alone did.
+       */
+      readonly origin?: 'managed';
+    }
+  | {
+      /**
+       * One operation of a persona's own `memory { manage }` (ADR-020 A1.8):
+       * applied when its send succeeded, refused when it was called, replayed
+       * by a resume, cleared when a restore or a hot swap drops what the
+       * declaration no longer permits. Counters and closed vocabularies only
+       * — never a topic, a keyword or an identifier.
+       */
+      type: 'persona:memory-managed';
+      readonly persona: string;
+      /** `pin`: the floor (A1.6) could not keep an entry within its bound. */
+      readonly operation: 'merge' | 'split' | 'rule' | 'clear' | 'pin';
+      readonly outcome:
+        | 'applied'
+        | 'refused'
+        | 'cap-reached'
+        | 'replayed'
+        | 'cleared';
+      readonly reason:
+        | null
+        | 'unknown'
+        | 'invalid'
+        | 'cap'
+        | 'locked'
+        | 'window'
+        | 'floor'
+        | 'settings-removed';
+      /** Thread operations and rules the persona holds after this one. */
+      readonly threadOps: number;
+      readonly rules: number;
+      /** The operation reaches an entry the floor keeps: an alert. */
+      readonly touchesFloor: boolean;
+      /** On a refusal: how many memory calls this send refused so far. */
+      readonly refusalsThisSend?: number;
     }
   | {
       /**
@@ -2042,6 +2281,28 @@ export type RuntimeEvent =
       readonly topic: string;
       readonly source: 'model' | 'host';
       readonly id: string;
+    }
+  | {
+      /**
+       * A write to a persona's memory (ADR-083): a judgement set or replaced
+       * by `remember` / `setContext`, the memory a snapshot put back, or
+       * entries retention removed from `store: disk(…)` or `share { }`.
+       * Counters and closed vocabularies only — never a key, never a value:
+       * a key is host text, and a digest of a short one is recovered by
+       * hashing guesses. A handover's move is `persona:handover`'s, a hot
+       * swap's carry `persona:swapped`'s; neither is written here twice.
+       */
+      type: 'persona:memory-written';
+      readonly persona: string;
+      readonly operation: 'set' | 'replace' | 'restore' | 'expire';
+      /** `judgements`: facts and context together; `shared`: `share { }` entries. */
+      readonly slot: 'facts' | 'context' | 'judgements' | 'shared';
+      /** Judgements or shared entries the write concerns. */
+      readonly entries: number;
+      /** Conversation messages a `restore` replaced; 0 otherwise. */
+      readonly conversation: number;
+      /** The write reached a store that outlives the process. */
+      readonly durable: boolean;
     }
   | {
       /** An erasure ran (ADR-020 D8, GDPR art. 17): what went, counted. */
@@ -2467,10 +2728,60 @@ function buildManifestContracts(
  */
 const BUILDING = new WeakSet<object>();
 
+/**
+ * The handler of each instance's memory tools (ADR-020 A1.3), by instance.
+ * Module-private, like {@link BUILDING}: the handler is an ES private method,
+ * and only `buildPersona` registers it as the capability handler of the
+ * tools it declares. That handler map is TypeScript-private only — reflection
+ * reaches it — so {@link MEMORY_CALL} is what refuses a call from there.
+ */
+const MEMORY_TOOL_HANDLERS = new WeakMap<
+  PersonaInstance,
+  (
+    tool: string,
+    args: Readonly<Record<string, unknown>>
+  ) => { readonly status: string }
+>();
+
+/**
+ * The memory tool call `serveCapability` is serving now, per async context
+ * (ADR-020 A1.3): the handler runs only inside it, for that instance and that
+ * tool — a call made from anywhere else, while a send is in flight or not,
+ * is refused before anything is staged.
+ */
+const MEMORY_CALL = new AsyncLocalStorage<{
+  readonly instance: PersonaInstance;
+  readonly tool: string;
+}>();
+
+/**
+ * The (skill, path, digest) key of each skill block a skill tool served
+ * (ADR-053 A3 R1 D6), by object identity like the authentic mark: a message
+ * read back from a snapshot is a new object, unkeyed and neutralised, so the
+ * skill can be loaded again rather than read from a block that lost its tags.
+ */
+const SKILL_BLOCK_KEYS = new WeakMap<Message, string>();
+
+/** What a floor entry costs against `floorMaxChars` (ADR-020 A1.7). */
+function floorSize(message: Message): number {
+  return message.content.length;
+}
+
 /** The canonical key of `name` declared in the module path `namespace`. */
 function keyIn(namespace: string, name: string): string {
   return namespace === '' ? name : `${namespace}::${name}`;
 }
+
+/**
+ * Captures what a load may change in place on an instance it did not build —
+ * a persona's state (a variant a swap retires is deactivated), a team's
+ * members and lead (a swap refreshes them) — and returns the function that
+ * puts it back: what `Runtime.load` runs when the program is refused
+ * (ROADMAP P1). Assigned by each class's static block, so the private state
+ * stays private and no method on the public classes can restore one.
+ */
+let capturePersonaState!: (instance: PersonaInstance) => () => void;
+let captureTeamState!: (instance: TeamInstance) => () => void;
 
 /** Runs `body` with `target` inside its build window, then closes it. */
 function asRuntime<T>(target: object, body: () => T): T {
@@ -2499,6 +2810,15 @@ type AuditGate = (
 ) => void;
 
 export class PersonaInstance {
+  static {
+    capturePersonaState = (instance) => {
+      const state = instance.state;
+      return () => {
+        instance.state = state;
+      };
+    };
+  }
+
   private state: PersonaState;
   /**
    * The configuration this instance was **declared** with.
@@ -2518,6 +2838,23 @@ export class PersonaInstance {
   private tokenBudget: TokenBudget | null = null;
   /** The host's cost registry (`RuntimeConfig.costRegistry`); null when none. */
   private costRegistry: CostTrackerRegistry | null = null;
+  /** The host's provider bulkhead (`RuntimeConfig.scheduler`); null when none. */
+  private scheduler: TaskScheduler | null = null;
+  /** The handles of this send's view, for the memory tools (ADR-020 A1.4). */
+  private memoryHandles: OverlayHandles | null = null;
+  /** This send's view after `see` / `exclude`, which the handles name. */
+  private memorySeen: readonly Message[] = [];
+  /** Decided during this send; effective from the next (A1.7). */
+  private stagedMemoryOps: {
+    readonly op: MemoryOverlayOp;
+    readonly touchesFloor: boolean;
+  }[] = [];
+  /** Memory calls this send refused: three or more is an alert (A1.8). */
+  private memoryRefusals = 0;
+  /** Where committed operations go with their step, for a checkpoint (A1.9). */
+  private memoryOpSink:
+    | ((stepId: string | null, ops: readonly MemoryOverlayOp[]) => void)
+    | null = null;
   /** See {@link PersonaInstance.setRequireModelOwnership}. Off by default. */
   private requireModelOwnership = false;
   /** The host's confidence declarations (ADR-052); none by default. */
@@ -2548,6 +2885,20 @@ export class PersonaInstance {
    */
   private capabilityImplementations: ReadonlyMap<string, CapabilityProvenance> =
     new Map();
+  /**
+   * The on-demand skills `load_skill` and `load_skill_file` serve from
+   * (ADR-053 A3), validated at load; null for a persona that composes none.
+   */
+  private skillCatalog: SkillCatalog | null = null;
+  /**
+   * The (skill, path, digest) keys of the skill blocks the last request
+   * carried **inside its fitted history**, and those served since it was
+   * built (R1 D6): a reload is refused while its block is still read by the
+   * model, and allowed again once trimming dropped it. Both are recomputed
+   * from the request itself, so neither outlives the conversation it reads.
+   */
+  private skillKeysSent: ReadonlySet<string> = new Set();
+  private readonly skillKeysPending = new Set<string>();
   /**
    * Contracts derived from the persona's own ARAL sections (ADR-005 D8).
    *
@@ -2618,6 +2969,9 @@ export class PersonaInstance {
       assertConfidenceCapability(provider);
       this.provider = provider;
     }
+    MEMORY_TOOL_HANDLERS.set(this, (tool, args) =>
+      this.#manageMemory(tool, args)
+    );
     // A model handed to the constructor is the host's choice; the runtime
     // binds a declared or a tier's model through `bindModel`.
     this.modelOrigin =
@@ -2812,6 +3166,40 @@ export class PersonaInstance {
   }
 
   /**
+   * The host's provider bulkhead (`RuntimeConfig.scheduler`): every call to
+   * a provider waits for one of its slots. Shared across personas and
+   * runtimes like the cost registry. Null bounds nothing.
+   */
+  setScheduler(scheduler: TaskScheduler | null): void {
+    this.refuseIfLocked('setScheduler');
+    this.scheduler = scheduler;
+  }
+
+  /**
+   * A slot for one provider call, or a no-op release when no scheduler is
+   * set. Only the call itself is held — never a capability round, which may
+   * call another persona and would wait on the slot it holds. Refused while
+   * it waits (aborted, or the host cancelled the queue): nothing reached the
+   * provider, so the reservation goes back whole and the call is a
+   * cancellation.
+   */
+  private async providerSlot(
+    signal: AbortSignal | undefined,
+    reservation: { release(): void } | null | undefined
+  ): Promise<() => void> {
+    if (this.scheduler === null) return () => undefined;
+    try {
+      return await this.scheduler.acquire({
+        priority: 'normal',
+        ...(signal !== undefined && { signal }),
+      });
+    } catch {
+      reservation?.release();
+      throw new WorkflowCancelledError();
+    }
+  }
+
+  /**
    * Records one answered call on the cost registry — unless the provider is a
    * composite whose members record their own calls (`cost-meter.ts`), which
    * would count the call twice. Counters and identifiers only.
@@ -2868,6 +3256,83 @@ export class PersonaInstance {
     AST.CapabilityDeclaration
   > {
     return this.capabilityDeclarations;
+  }
+
+  /**
+   * The on-demand skills this persona serves (ADR-053 A3), built from its
+   * composed configuration and validated by {@link SkillCatalog.of} — set by
+   * the runtime with the two tools' declarations, or null for none.
+   */
+  setSkillCatalog(catalog: SkillCatalog | null): void {
+    this.refuseIfLocked('setSkillCatalog');
+    this.skillCatalog = catalog;
+  }
+
+  /**
+   * Admits one call of a skill tool before access, approval or audit
+   * intent: the skill by exact name, the path by exact key, and no reload
+   * of a block the model still reads (R1 D4, D6). Fails closed when no
+   * catalog was set.
+   */
+  private admitSkillCall(
+    tool: string,
+    args: Readonly<Record<string, unknown>>
+  ): SkillAdmission {
+    if (this.skillCatalog === null) {
+      return {
+        ok: false,
+        outcome: 'unknown-skill',
+        reason: `"${tool}": this persona serves no skill on request`,
+      };
+    }
+    return this.skillCatalog.admit(
+      tool,
+      args,
+      (key) => this.skillKeysSent.has(key) || this.skillKeysPending.has(key)
+    );
+  }
+
+  /**
+   * Notes which skill blocks a request carries in its fitted history, and
+   * forgets those served before it: from now on "still loaded" means "in
+   * this request" (R1 D6).
+   */
+  private noteSkillBlocksSent(history: readonly Message[]): void {
+    if (this.skillCatalog === null) return;
+    const sent = new Set<string>();
+    for (const entry of history) {
+      const key = SKILL_BLOCK_KEYS.get(entry);
+      if (key !== undefined) sent.add(key);
+    }
+    this.skillKeysSent = sent;
+    this.skillKeysPending.clear();
+  }
+
+  /**
+   * The block an admitted, served skill call reaches the conversation in:
+   * `<skill>` for tier 2, `<skill_file>` for tier 3, built here and marked
+   * authentic — never `resultBlock`, which truncates and calls everything
+   * data (R1 D3).
+   */
+  private skillMessage(
+    tool: string,
+    admitted: Extract<SkillAdmission, { ok: true }>
+  ): Message {
+    const { skill, file } = admitted;
+    const message = markAuthentic({
+      id: generateId(),
+      from: tool,
+      to: this.state.name,
+      content:
+        file === null
+          ? skillBlock(skill.name, skill.instructionsSha256, skill.instructions)
+          : skillFileBlock(skill.name, file.path, file.sha256, file.text),
+      metadata: {},
+      timestamp: new Date(),
+    });
+    SKILL_BLOCK_KEYS.set(message, admitted.key);
+    this.skillKeysPending.add(admitted.key);
+    return message;
   }
 
   /**
@@ -3315,6 +3780,10 @@ export class PersonaInstance {
   async end(graceMs: number): Promise<number> {
     this.lifetime ??= new AbortController();
     this.lifetime.abort();
+    // An ended instance reshapes nothing more, and keeps no calque
+    // (ADR-020 A1.7).
+    this.stagedMemoryOps = [];
+    this.setOverlay(EMPTY_OVERLAY);
     const deadline = Date.now() + graceMs;
     while (this.inflight.size > 0) {
       const left = deadline - Date.now();
@@ -3987,6 +4456,8 @@ export class PersonaInstance {
       reservation?.release();
       throw error;
     }
+    // Held for the whole stream: the provider is busy until its last chunk.
+    const releaseSlot = await this.providerSlot(options.signal, reservation);
 
     let failure: 'exception' | 'finish-error' = 'exception';
     try {
@@ -4137,6 +4608,7 @@ export class PersonaInstance {
         cause: error,
       });
     } finally {
+      releaseSlot();
       // A stream that failed, or that its consumer abandoned, reached the
       // provider: what it billed is unknown, so the worst case stays charged.
       // A no-op when the stream completed and was settled on its cost.
@@ -4246,7 +4718,7 @@ export class PersonaInstance {
    * Subscribe to events
    */
   on(handler: RuntimeEventHandler): () => void {
-    this.eventHandlers.add(handler);
+    this.eventHandlers.add(requireHandler(handler, 'persona.on()'));
     return () => this.eventHandlers.delete(handler);
   }
 
@@ -4283,6 +4755,21 @@ export class PersonaInstance {
     if ('retrieval' in config) {
       throw new WorkflowConfigurationError(
         `Persona "${this.state.name}": retrieval is declared in the file and cannot be configured (ADR-066)`
+      );
+    }
+    // Provenance is a static declaration (ADR-085 D7): a setter would let a
+    // run rewrite who wrote the persona, or when, without editing the file.
+    if ('meta' in config) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}": meta { } is declared in the file and cannot be configured (ADR-085)`
+      );
+    }
+    // What a skill serves on request is the file's, read at load and bound
+    // to its signature (ADR-053 A3 R1 D2): a setter would hand the model
+    // text no one signed, served from a catalog built for other text.
+    if ('onDemandSkills' in config) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}": on-demand skills are composed from the file and cannot be configured (ADR-053 A3)`
       );
     }
     // The tier is resolved to a model when the persona is built, from the
@@ -4348,6 +4835,7 @@ export class PersonaInstance {
         },
       };
     }
+    this.reconcileFloor();
 
     if ('manifestPolicy' in config) {
       this.manifestContracts = buildManifestContracts(
@@ -4395,6 +4883,30 @@ export class PersonaInstance {
     // and the instance is left as it was (ADR-046 D7).
     const broken = this.comparisonRefusal(session);
     if (broken !== null) return Err(broken);
+    // A snapshot is untrusted: a calque outside the shapes of ADR-020 A1 is
+    // refused whole, before anything changes (A1.9).
+    const incomingOverlay = incoming.memory?.overlay;
+    if (incomingOverlay !== undefined) {
+      const problem = overlayProblem(incomingOverlay);
+      if (problem !== null) {
+        return Err(
+          new Error(
+            `Snapshot of persona "${this.state.name}" carries a memory overlay that ${problem} (ADR-020 A1.9)`
+          )
+        );
+      }
+      // The floor is bounded by the window the persona will run with (A1.7).
+      const capacity = floorCapacity(
+        contextWindow({ ...contract, ...session })
+      );
+      if (incomingOverlay.floor.length > capacity) {
+        return Err(
+          new Error(
+            `Snapshot of persona "${this.state.name}" carries a memory floor of ${incomingOverlay.floor.length} entries, beyond its bound of ${capacity} (half its window, ADR-020 A1.7)`
+          )
+        );
+      }
+    }
     this.state = {
       ...this.state,
       active: incoming.active,
@@ -4406,6 +4918,10 @@ export class PersonaInstance {
       },
       stats: { ...incoming.stats },
     };
+    // Kept to what this persona's declaration permits; what it drops is
+    // announced (ADR-020 A1.9, C19).
+    this.installOverlay(incomingOverlay);
+    this.stagedMemoryOps = [];
 
     const window = contextWindow(this.state.config);
     if (this.state.memory.shortTerm.length > window) {
@@ -4417,7 +4933,19 @@ export class PersonaInstance {
         },
       };
     }
+    this.reconcileFloor();
 
+    // A hot swap carries memory through here inside the build window, and
+    // `persona:swapped` journals it; a snapshot a host puts back is a write.
+    if (!BUILDING.has(this)) {
+      this.emitMemoryWritten({
+        operation: 'restore',
+        slot: 'judgements',
+        entries: this.state.memory.facts.size + this.state.memory.context.size,
+        conversation: this.state.memory.shortTerm.length,
+        durable: false,
+      });
+    }
     return Ok(undefined);
   }
 
@@ -4425,9 +4953,7 @@ export class PersonaInstance {
    * Set context value
    */
   setContext(key: string, value: unknown): void {
-    this.assertLive();
-    this.state.memory.context.set(key, value);
-    this.session?.remember('context', key, value);
+    this.writeJudgement('context', key, value);
   }
 
   /**
@@ -4441,9 +4967,44 @@ export class PersonaInstance {
    * Store a fact
    */
   remember(key: string, value: unknown): void {
+    this.writeJudgement('facts', key, value);
+  }
+
+  /**
+   * One judgement written, and journalled (ADR-083). The durable store
+   * first: a value it refuses changes nothing, so no write ever happens
+   * without its entry, nor an entry without its write.
+   */
+  private writeJudgement(
+    slot: 'facts' | 'context',
+    key: string,
+    value: unknown
+  ): void {
     this.assertLive();
-    this.state.memory.facts.set(key, value);
-    this.session?.remember('facts', key, value);
+    const durable = this.session?.remember(slot, key, value) ?? false;
+    const held = this.state.memory[slot];
+    const replaced = held.has(key);
+    held.set(key, value);
+    this.emitMemoryWritten({
+      operation: replaced ? 'replace' : 'set',
+      slot,
+      entries: 1,
+      conversation: 0,
+      durable,
+    });
+  }
+
+  private emitMemoryWritten(
+    write: Omit<
+      Extract<RuntimeEvent, { type: 'persona:memory-written' }>,
+      'type' | 'persona'
+    >
+  ): void {
+    this.emit({
+      type: 'persona:memory-written',
+      persona: this.state.name,
+      ...write,
+    });
   }
 
   /**
@@ -4467,6 +5028,10 @@ export class PersonaInstance {
    * the next message, the very answer a contract refused.
    */
   private recordResponse(response: Response, topic?: string): void {
+    // The send succeeded: what its memory calls staged takes effect from the
+    // next one (ADR-020 A1.7).
+    const stepId = response.metadata.context?.stepId;
+    this.commitMemoryOps(typeof stepId === 'string' ? stepId : null);
     this.addToMemory(
       {
         id: response.id,
@@ -4512,7 +5077,12 @@ export class PersonaInstance {
         shortTerm,
         window,
         (entry) => historyRole(entry, this.state.name),
-        (text) => this.countTokens(text)
+        (text) => this.countTokens(text),
+        // The floor survives the permanent trim too (ADR-020 A1.6); the
+        // calque's rules never reach it (C9).
+        this.session.manages
+          ? new Set(this.overlayState().floor)
+          : new Set<string>()
       );
       kept = trimmed.kept;
       if (trimmed.action) this.emitView(trimmed.action);
@@ -4535,6 +5105,11 @@ export class PersonaInstance {
    */
   private async historyFor(message: Message): Promise<readonly Message[]> {
     if (!this.session) return this.state.memory.shortTerm;
+    // A new send: what a failed one staged is discarded, never applied
+    // (ADR-020 A1.9).
+    this.stagedMemoryOps = [];
+    this.memoryRefusals = 0;
+    const overlay = this.overlayState();
     const view = await this.session.view({
       own: this.state.memory.shortTerm,
       window: contextWindow(this.state.config),
@@ -4542,8 +5117,32 @@ export class PersonaInstance {
       countTokens: (text) => this.countTokens(text),
       providerWindow: this.provider?.capabilities.maxContextWindow ?? null,
       roleOf: (entry) => historyRole(entry, this.state.name),
+      ...(this.session.manages && {
+        overlay: { ops: overlay.ops, floor: new Set(overlay.floor) },
+      }),
     });
     for (const action of view.actions) this.emitView(action);
+    if (view.expiredShared > 0) {
+      this.emitMemoryWritten({
+        operation: 'expire',
+        slot: 'shared',
+        entries: view.expiredShared,
+        conversation: 0,
+        durable: true,
+      });
+    }
+    this.memoryHandles = view.handles;
+    this.memorySeen = view.seen;
+    if (this.session.manages) {
+      // The floor names entries of the view; one that left it names nothing
+      // — and a guarantee that goes is announced, never dropped in silence.
+      const present = new Set(view.seen.map((entry) => entry.id));
+      const floor = overlay.floor.filter((id) => present.has(id));
+      if (floor.length !== overlay.floor.length) {
+        this.setOverlay({ ...overlay, floor });
+        this.emitMemoryManaged('pin', 'cleared', 'window', true);
+      }
+    }
     return view.history;
   }
 
@@ -4555,7 +5154,297 @@ export class PersonaInstance {
       layer: action.layer,
       dropped: action.dropped,
       added: action.added,
+      ...('origin' in action &&
+        action.origin !== undefined && { origin: action.origin }),
     });
+  }
+
+  // ── ADR-020 A1: the persona's own reshaping of its view ──────────────────
+
+  private overlayState(): MemoryOverlayState {
+    return this.state.memory.overlay ?? EMPTY_OVERLAY;
+  }
+
+  private setOverlay(overlay: MemoryOverlayState): void {
+    const empty = overlay.ops.length === 0 && overlay.floor.length === 0;
+    const { overlay: _previous, ...memory } = this.state.memory;
+    this.state = {
+      ...this.state,
+      memory: empty ? memory : { ...memory, overlay },
+    };
+  }
+
+  /**
+   * Keeps `message` in the floor (A1.6): a runtime-written entry the window
+   * and the context fit never drop. Only under `manage`, which is what can
+   * threaten it. Bounded (A1.7): at most the declared window in entries and
+   * `floorMaxChars` in characters — an entry that would cross either is not
+   * kept, and that is announced, never a floor that grows without end.
+   */
+  private pinFloor(message: Message): boolean {
+    if (!this.session?.manages) return false;
+    const overlay = this.overlayState();
+    if (overlay.floor.includes(message.id)) return true;
+    // The same refusal kept twice guarantees nothing more: one copy holds
+    // the guarantee, and the copies would only crowd the conversation out.
+    const held = new Set(overlay.floor);
+    if (
+      this.state.memory.shortTerm.some(
+        (m) =>
+          m.id !== message.id &&
+          held.has(m.id) &&
+          m.from === message.from &&
+          m.content === message.content
+      )
+    ) {
+      return true;
+    }
+    const room = this.floorRoom();
+    if (room.entries < 1 || room.chars < floorSize(message)) {
+      this.emitMemoryManaged('pin', 'cap-reached', 'floor', false);
+      return false;
+    }
+    this.setOverlay({ ...overlay, floor: [...overlay.floor, message.id] });
+    return true;
+  }
+
+  /**
+   * Holds the floor to what the conversation still has and to its bound
+   * after the window changed (A1.7): an entry no longer in the conversation,
+   * or beyond half the new window — the oldest first — leaves the floor, and
+   * that is announced (`pin`, `cleared`, `window`), never silent.
+   */
+  private reconcileFloor(): void {
+    if (!this.session?.manages) return;
+    const overlay = this.overlayState();
+    if (overlay.floor.length === 0) return;
+    const floor = boundedFloor(
+      overlay.floor,
+      this.state.memory.shortTerm,
+      contextWindow(this.state.config)
+    );
+    if (floor.length === overlay.floor.length) return;
+    this.setOverlay({ ...overlay, floor });
+    this.emitMemoryManaged('pin', 'cleared', 'window', true);
+  }
+
+  /**
+   * What the floor can still keep, in entries and characters (A1.7). At
+   * most half the window: the other half stays the conversation's, so no
+   * run of refusals — steered by injected text or not — can evict every
+   * exchange for good. Under a window of 2, one entry.
+   */
+  private floorRoom(): { readonly entries: number; readonly chars: number } {
+    const floor = new Set(this.overlayState().floor);
+    const held = this.state.memory.shortTerm.filter((m) => floor.has(m.id));
+    return {
+      entries: floorCapacity(contextWindow(this.state.config)) - floor.size,
+      chars:
+        MEMORY_OVERLAY_LIMITS.floorMaxChars -
+        held.reduce((total, m) => total + floorSize(m), 0),
+    };
+  }
+
+  /** Whether `id` is an entry the floor keeps. */
+  private inFloor(id: string): boolean {
+    return (
+      this.session?.manages === true && this.overlayState().floor.includes(id)
+    );
+  }
+
+  /** Where committed operations go, with the step they belong to (A1.9). */
+  setMemoryOpSink(
+    sink:
+      | ((stepId: string | null, ops: readonly MemoryOverlayOp[]) => void)
+      | null
+  ): void {
+    this.memoryOpSink = sink;
+  }
+
+  private emitMemoryManaged(
+    operation: 'merge' | 'split' | 'rule' | 'clear' | 'pin',
+    outcome: 'applied' | 'refused' | 'cap-reached' | 'replayed' | 'cleared',
+    reason:
+      | null
+      | 'unknown'
+      | 'invalid'
+      | 'cap'
+      | 'locked'
+      | 'window'
+      | 'floor'
+      | 'settings-removed',
+    touchesFloor: boolean,
+    refusalsThisSend?: number
+  ): void {
+    const ops = this.overlayState().ops;
+    this.emit({
+      type: 'persona:memory-managed',
+      persona: this.state.name,
+      operation,
+      outcome,
+      reason,
+      threadOps: threadOpCount(ops),
+      rules: ruleCount(ops),
+      touchesFloor,
+      ...(refusalsThisSend !== undefined && { refusalsThisSend }),
+    });
+  }
+
+  /**
+   * The handler of a memory tool (A1.3): decides the call against this
+   * send's view, stages what it allows — effective from the next send — and
+   * refuses the rest with a fixed text, never an echo of what was sent.
+   *
+   * ES-private, reached only through {@link MEMORY_TOOL_HANDLERS} by the
+   * capability path, and refused unless `serveCapability` is serving this
+   * very tool on this instance: nothing outside the governed loop — a host
+   * holding the instance included — stages an operation.
+   */
+  #manageMemory(
+    tool: string,
+    args: Readonly<Record<string, unknown>>
+  ): { readonly status: string } {
+    const serving = MEMORY_CALL.getStore();
+    if (serving?.instance !== this || serving.tool !== tool) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}": ${tool} runs only inside the persona's own capability loop (ADR-020 A1.3)`
+      );
+    }
+    const session = this.session;
+    const operation =
+      tool === MEMORY_MERGE_TOOL
+        ? 'merge'
+        : tool === MEMORY_SPLIT_TOOL
+          ? 'split'
+          : 'rule';
+    if (session === null || !session.manages || this.memoryHandles === null) {
+      throw new RuntimeToolRefusal('this persona does not manage its view');
+    }
+    // An accepted call keeps its result and its request in the floor: with
+    // no room for both, it is refused at the bound — announced, alerted —
+    // rather than accepted into a floor that would have to drop a guarantee.
+    const room = this.floorRoom();
+    if (room.entries < 2 || room.chars <= 0) {
+      this.memoryRefusals += 1;
+      this.emitMemoryManaged(
+        operation,
+        'cap-reached',
+        'floor',
+        false,
+        this.memoryRefusals
+      );
+      throw new RuntimeToolRefusal(
+        'the entries your view must keep are at their bound: no further reshaping this session'
+      );
+    }
+    const committed = this.overlayState();
+    const context = {
+      settings: session.settings.memory,
+      handles: this.memoryHandles,
+      ops: [...committed.ops, ...this.stagedMemoryOps.map((s) => s.op)],
+      history: this.memorySeen,
+      floor: new Set(committed.floor),
+      window: contextWindow(this.state.config),
+      locked: this.declared.lock !== null,
+    };
+    const decision: OverlayDecision =
+      operation === 'merge'
+        ? decideMerge(args, context)
+        : operation === 'split'
+          ? decideSplit(args, context)
+          : decideRule(args, context);
+    if (!decision.ok) {
+      this.memoryRefusals += 1;
+      this.emitMemoryManaged(
+        operation,
+        decision.reason === 'cap' ? 'cap-reached' : 'refused',
+        decision.reason,
+        false,
+        this.memoryRefusals
+      );
+      throw new RuntimeToolRefusal(decision.text);
+    }
+    this.stagedMemoryOps.push({
+      op: decision.op,
+      touchesFloor: decision.touchesFloor,
+    });
+    return { status: 'recorded: it takes effect from your next message' };
+  }
+
+  /**
+   * Commits what this send staged, now that it succeeded (A1.7): each
+   * operation announced, and handed to the sink with the send's step.
+   */
+  private commitMemoryOps(stepId: string | null): void {
+    const staged = this.stagedMemoryOps;
+    this.stagedMemoryOps = [];
+    if (staged.length === 0) return;
+    const overlay = this.overlayState();
+    const ops = staged.map((entry) => entry.op);
+    this.setOverlay({ ...overlay, ops: [...overlay.ops, ...ops] });
+    for (const entry of staged) {
+      this.emitMemoryManaged(
+        entry.op.kind,
+        'applied',
+        null,
+        entry.touchesFloor
+      );
+    }
+    this.memoryOpSink?.(stepId, ops);
+  }
+
+  /**
+   * Re-applies operations a resumed run's completed step recorded (A1.9).
+   * Refused — the resume fails, named — when they no longer fit what this
+   * persona declares.
+   */
+  replayMemoryOps(ops: readonly MemoryOverlayOp[]): void {
+    // A sealed persona refuses every operation live (A1.7), so a record of
+    // one is not its own: the resume is refused, as `restore` refuses.
+    if (ops.length > 0) {
+      const locked = this.lockRefusal('replayMemoryOps');
+      if (locked !== null) throw locked;
+    }
+    const memory = this.session?.settings.memory ?? DEFAULT_MEMORY_SETTINGS;
+    const overlay = this.overlayState();
+    // A resume in the process that ran the step already holds them.
+    const held = new Set(overlay.ops.map((op) => JSON.stringify(op)));
+    const fresh = ops.filter((op) => !held.has(JSON.stringify(op)));
+    const next = { ...overlay, ops: [...overlay.ops, ...fresh] };
+    const problem = overlayProblem(next);
+    if (problem !== null || permittedOps(ops, memory).length !== ops.length) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}": the resumed run recorded memory operations its declaration no longer permits (${problem ?? 'manage, threads or prioritize changed'}): the resume is refused rather than run on a different view (ADR-020 A1.9)`
+      );
+    }
+    this.setOverlay(next);
+    for (const op of fresh) {
+      this.emitMemoryManaged(op.kind, 'replayed', null, false);
+    }
+  }
+
+  /**
+   * The calque a restore or a hot swap brings, kept to what this persona's
+   * declaration permits (C19, A1.9); what it drops is announced.
+   */
+  private installOverlay(incoming: MemoryOverlayState | undefined): void {
+    if (incoming === undefined) {
+      this.setOverlay(EMPTY_OVERLAY);
+      return;
+    }
+    const memory = this.session?.settings.memory ?? DEFAULT_MEMORY_SETTINGS;
+    if (memory.manage.length === 0) {
+      this.setOverlay(EMPTY_OVERLAY);
+      if (incoming.ops.length > 0) {
+        this.emitMemoryManaged('clear', 'cleared', 'settings-removed', false);
+      }
+      return;
+    }
+    const kept = permittedOps(incoming.ops, memory);
+    this.setOverlay({ ops: kept, floor: [...incoming.floor] });
+    if (kept.length !== incoming.ops.length) {
+      this.emitMemoryManaged('clear', 'cleared', 'settings-removed', false);
+    }
   }
 
   /** The provider's token estimate, or the four-characters rule without one. */
@@ -4616,6 +5505,9 @@ export class PersonaInstance {
       ...this.state,
       memory: { ...this.state.memory, shortTerm: [] },
     };
+    // Erasure takes the calque too (ADR-020 A1.7).
+    this.setOverlay(EMPTY_OVERLAY);
+    this.stagedMemoryOps = [];
     const erased = this.session
       ? await this.session.forget()
       : {
@@ -4714,11 +5606,20 @@ export class PersonaInstance {
       conversation = [...conversation, request];
       this.addToMemory(request, message.metadata.topic);
 
+      // The memory calls themselves are kept (ADR-020 A1.6) — an **accepted**
+      // one only: a refused call changed nothing, and its request is the
+      // model's raw text, which the floor never holds. The request is kept
+      // only when every call it carries is an accepted memory call.
+      let requestKept = true;
       for (const call of asked) {
         const served = await this.serveCapability(call, declared, options);
-        conversation = [...conversation, served];
-        this.addToMemory(served, message.metadata.topic);
+        conversation = [...conversation, served.message];
+        this.addToMemory(served.message, message.metadata.topic);
+        const memoryCall = MEMORY_TOOL_NAMES.includes(call.name);
+        if (memoryCall && served.served) this.pinFloor(served.message);
+        if (!memoryCall || !served.served) requestKept = false;
       }
+      if (requestKept) this.pinFloor(request);
     }
 
     // Unreachable: the loop either returns a response or throws at the bound.
@@ -4767,20 +5668,98 @@ export class PersonaInstance {
     call: ToolCall,
     declared: ReadonlyMap<string, AST.CapabilityDeclaration>,
     options: CallOptions
-  ): Promise<Message> {
-    const verdict = await this.invokeGoverned(
-      call,
-      {
-        declarations: declared,
-        handlers: this.capabilityHandlers,
-        implementations: this.capabilityImplementations,
-      },
-      options,
-      { origin: 'model', timeoutMs: null }
+  ): Promise<{ readonly message: Message; readonly served: boolean }> {
+    // A skill tool (ADR-053 A3) goes through the same governance, with three
+    // additions: it is admitted first — skill and path by exact key, no
+    // reload of a block still read — its result must be exactly what was
+    // read at load, and it is served in a block of its own.
+    const skill: {
+      admitted: Extract<SkillAdmission, { ok: true }> | null;
+    } = { admitted: null };
+    const skillTool = isSkillTool(call.name);
+    const memoryTool = MEMORY_TOOL_NAMES.includes(call.name);
+    const invoke = () =>
+      this.invokeGoverned(
+        call,
+        {
+          declarations: declared,
+          handlers: this.capabilityHandlers,
+          implementations: this.capabilityImplementations,
+        },
+        options,
+        {
+          origin: 'model',
+          timeoutMs: null,
+          ...(skillTool
+            ? {
+                admit: (args: Readonly<Record<string, unknown>>) => {
+                  const admission = this.admitSkillCall(call.name, args);
+                  if (!admission.ok) return admission;
+                  skill.admitted = admission;
+                  return null;
+                },
+                accept: (result: unknown) =>
+                  skill.admitted === null
+                    ? 'was served without being admitted'
+                    : SkillCatalog.resultProblem(skill.admitted, result),
+                served: () =>
+                  skill.admitted === null
+                    ? {}
+                    : {
+                        skill: {
+                          name: skill.admitted.skill.name,
+                          path: skill.admitted.file?.path ?? null,
+                          sha256:
+                            skill.admitted.file?.sha256 ??
+                            skill.admitted.skill.instructionsSha256,
+                          bytes: Buffer.byteLength(
+                            skill.admitted.file?.text ??
+                              skill.admitted.skill.instructions,
+                            'utf8'
+                          ),
+                        },
+                      },
+              }
+            : {}),
+        }
+      );
+    // A memory tool's handler runs only inside this scope (ADR-020 A1.3).
+    const verdict = memoryTool
+      ? await MEMORY_CALL.run({ instance: this, tool: call.name }, invoke)
+      : await invoke();
+    if (verdict.ok && skillTool && skill.admitted !== null) {
+      return {
+        message: this.skillMessage(call.name, skill.admitted),
+        served: true,
+      };
+    }
+    if (verdict.ok) {
+      return {
+        message: this.capabilityMessage(call.name, null, verdict.result),
+        served: true,
+      };
+    }
+    // A result not served — refused, denied, undeclared, an approval
+    // declined — is a guarantee the floor keeps (ADR-020 A1.6). A refused
+    // memory call is not: it changed nothing, and counting it toward no bound
+    // while pinning it is what let the floor grow without end.
+    const refusedMessage = this.capabilityMessage(
+      call.name,
+      `REFUSED: ${verdict.reason}`
     );
-    return verdict.ok
-      ? this.capabilityMessage(call.name, null, verdict.result)
-      : this.capabilityMessage(call.name, `REFUSED: ${verdict.reason}`);
+    if (!memoryTool) this.pinFloor(refusedMessage);
+    return { message: refusedMessage, served: false };
+  }
+
+  /**
+   * The arguments digest an event and the audit carry: omitted for the
+   * memory tools (ADR-020 A1.8, user decision) — an unkeyed SHA-256 of a
+   * short keyword is recovered by trying a list of guesses.
+   */
+  private argumentsDigestOf(call: ToolCall): string {
+    return MEMORY_TOOL_NAMES.includes(call.name)
+      ? 'omitted:memory-tool'
+      : digestEvidence(call.arguments);
   }
 
   /**
@@ -4805,6 +5784,19 @@ export class PersonaInstance {
       readonly timeoutMs: number | null;
       /** A further bound on a result of the declared shape; a reason refuses it. */
       readonly accept?: (result: unknown) => string | null;
+      /**
+       * A runtime-owned tool's own admission of the model's arguments
+       * (ADR-053 A3): after the shape, before access, approval and the audit
+       * intent — a human is never asked about a call refused anyway. A
+       * refusal carries its own outcome (`not-listed`, …).
+       */
+      readonly admit?: (
+        args: Readonly<Record<string, unknown>>
+      ) => { readonly outcome: string; readonly reason: string } | null;
+      /** What a served event adds, in clear: closed-list values only (R1 D9). */
+      readonly served?: () => {
+        readonly skill?: CapabilitySkillRecord;
+      };
     }
   ): Promise<GovernedVerdict> {
     const decl = catalog.declarations.get(call.name);
@@ -4831,7 +5823,7 @@ export class PersonaInstance {
         capability: call.name,
         implementation: catalog.implementations.get(call.name)?.key ?? null,
         outcome,
-        argumentsDigest: digestEvidence(call.arguments),
+        argumentsDigest: this.argumentsDigestOf(call),
         resultDigest: null,
         durationMs: Date.now() - started,
         ...bound,
@@ -4870,8 +5862,13 @@ export class PersonaInstance {
         'unbound-argument'
       );
     }
-    // The bound arguments join the model's under the member's declared
-    // value, and the whole is checked against the declared shape once more:
+    const admission =
+      how.admit?.(call.arguments as Readonly<Record<string, unknown>>) ?? null;
+    if (admission !== null) {
+      return refuse(admission.reason, admission.outcome);
+    }
+    // The bound arguments join the model's under the member's name, and the
+    // whole is checked against the declared shape once more:
     // the handler receives nothing the declaration does not type.
     const args = {
       ...(call.arguments as Readonly<Record<string, unknown>>),
@@ -4938,7 +5935,7 @@ export class PersonaInstance {
       // `search` and an override of it are one tool and two implementations
       // (ADR-040).
       implementation: catalog.implementations.get(call.name)!.key,
-      argumentsDigest: digestEvidence(call.arguments),
+      argumentsDigest: this.argumentsDigestOf(call),
       ...bound,
       ...origin,
     });
@@ -4991,11 +5988,12 @@ export class PersonaInstance {
       outcome: 'served',
       // Digests, not values: arguments and results may carry personal data and
       // the run record is designed to be exportable (ADR-013 D6).
-      argumentsDigest: digestEvidence(call.arguments),
+      argumentsDigest: this.argumentsDigestOf(call),
       resultDigest: digestEvidence(result as never),
       durationMs: Date.now() - started,
       ...bound,
       ...origin,
+      ...(how.served?.() ?? {}),
     });
 
     return { ok: true, result };
@@ -5081,7 +6079,11 @@ export class PersonaInstance {
     return out;
   }
 
-  /** Field → the declared value of its bound member (ADR-043 D3). */
+  /**
+   * Field → its bound member's **name** (ADR-043 D3): a capability argument
+   * typed by an enum carries the name on the wire, as every one does
+   * (ADR-043 D7, F-U4) — the handler is given what its shape declares.
+   */
   private boundValues(
     decl: AST.CapabilityDeclaration,
     members: ReadonlyMap<string, string>
@@ -5089,10 +6091,7 @@ export class PersonaInstance {
     const out: Record<string, unknown> = {};
     for (const field of decl.input?.fields ?? []) {
       if (field.bound === null) continue;
-      const member = members.get(field.name.name)!;
-      out[field.name.name] = this.params?.members
-        .get(field.bound.name)
-        ?.get(member);
+      out[field.name.name] = members.get(field.name.name)!;
     }
     return out;
   }
@@ -5287,6 +6286,9 @@ export class PersonaInstance {
 
     let result: GenerationResponse;
     const request = this.buildRequest(message, history, options);
+    // What the model reads from here on: the skill blocks inside this
+    // request's fitted history (ADR-053 A3 R1 D6).
+    this.noteSkillBlocksSent(request.history ?? []);
 
     // `cache: exact(…)` (ADR-020 D9): the key is the SHA-256 of the whole
     // request as the provider would read it, so only the same request replays.
@@ -5369,6 +6371,7 @@ export class PersonaInstance {
       throw error;
     }
 
+    const releaseSlot = await this.providerSlot(options.signal, reservation);
     try {
       result = await provider.generateResponse(request);
     } catch (error) {
@@ -5400,6 +6403,8 @@ export class PersonaInstance {
       throw new ProviderInvocationError(this.state.name, provider.name, {
         cause: error,
       });
+    } finally {
+      releaseSlot();
     }
 
     // What the call cost: the provider's count, or — for a provider that
@@ -5615,7 +6620,8 @@ export class PersonaInstance {
     while (
       index < history.length &&
       isAuthentic(history[index]!) &&
-      history[index]!.from === SHARED_KNOWLEDGE_SOURCE
+      (history[index]!.from === SHARED_KNOWLEDGE_SOURCE ||
+        history[index]!.from === MEMORY_THREADS_SOURCE)
     ) {
       leading.push(history[index]!);
       index++;
@@ -5638,6 +6644,9 @@ export class PersonaInstance {
           images: options.images,
           history: trimmable,
           pinned: { leading, trailing },
+          // The floor of a managing persona (ADR-020 A1.6): kept in place,
+          // never trimmed; a request it does not fit in fails closed.
+          floor: (entry) => this.inFloor(entry.id),
           // A window holds the prompt and the completion, so a declared
           // `max_tokens` is counted against it — it is the ceiling the request
           // will actually carry.
@@ -5670,6 +6679,21 @@ export class PersonaInstance {
     // and then refused (ADR-013 D3): a model shown a tool it may not use will
     // ask for it, and every such round is a model call spent on a refusal.
     const tools = this.offeredTools();
+    // A request that offers a tool to a provider that cannot call one is
+    // refused here, every time (ADR-053 A3 D8, R1): the model would answer
+    // without the capability — or without the skill it was told to load —
+    // and nothing would say so. Checked per request, like the images, because
+    // the provider can change after load; deterministic, so never retried.
+    if (
+      tools.length > 0 &&
+      this.provider !== null &&
+      !this.provider.capabilities.toolCalling
+    ) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}" offers ${tools.map((tool) => `"${tool.name}"`).join(', ')}, and its provider "${this.provider.name}" declares no tool calling: ` +
+          'the model could never call them. Run it on a provider that calls tools, or remove the capabilities (and on_demand skills) it would be offered.'
+      );
+    }
 
     return {
       prompt,
@@ -5890,6 +6914,11 @@ export class PersonaInstance {
     /** The shared rule, run against the declarations loaded now (C1). */
     readonly check: () => string | null;
   } | null = null;
+
+  /** The instance `on_low_confidence: escalate(…)` hands to, or null. */
+  escalationInstance(): PersonaInstance | null {
+    return this.escalation?.resolve() ?? null;
+  }
 
   /**
    * What this persona does with a confidence (ADR-067 D10, D11), for
@@ -6113,12 +7142,16 @@ export class PersonaInstance {
         `Persona "${this.state.name}" receives memory only through Runtime.handover (ADR-016 D4)`
       );
     }
+    // The calque is the receiving persona's own and stays; nothing of the
+    // source's travels — `handoverMemory` carries none (ADR-020 A1.7).
+    const own = this.state.memory.overlay;
     this.state = {
       ...this.state,
       memory: {
         shortTerm: [...memory.shortTerm],
         context: new Map(memory.context),
         facts: new Map(memory.facts),
+        ...(own !== undefined && { overlay: own }),
       },
     };
   }
@@ -6321,6 +7354,17 @@ const DEFAULT_TEAM_CONFIG: TeamConfig = {
  * Team instance - orchestrates multiple personas
  */
 export class TeamInstance {
+  static {
+    captureTeamState = (instance) => {
+      const state = instance.state;
+      const declaredPrimary = instance.declaredPrimary;
+      return () => {
+        instance.state = state;
+        instance.declaredPrimary = declaredPrimary;
+      };
+    };
+  }
+
   private state: TeamState;
   /** The session journal its members record into (ADR-020 D1). */
   private session: SessionConversation | null = null;
@@ -6745,7 +7789,7 @@ export class TeamInstance {
    * Subscribe to events
    */
   on(handler: RuntimeEventHandler): () => void {
-    this.eventHandlers.add(handler);
+    this.eventHandlers.add(requireHandler(handler, 'team.on()'));
     return () => this.eventHandlers.delete(handler);
   }
 
@@ -7992,6 +9036,18 @@ export interface RuntimeConfig {
    */
   readonly costRegistry?: CostTrackerRegistry;
   /**
+   * A bulkhead over provider calls: each call any persona of this runtime
+   * makes — buffered or streamed — waits for one of the scheduler's
+   * `maxConcurrent` slots, in priority then arrival order, and holds it until
+   * the provider has answered. Only the provider call is held, never a
+   * capability round, so a call that leads to another persona cannot
+   * deadlock on its own slot. The slot sets no timer: the call's own signal
+   * and timeout bound it. Shareable across runtimes (`pcl serve http` shares
+   * one); bridge it to `pcl_scheduler_*` with `recordSchedulerMetrics`.
+   * Absent, calls are not bounded.
+   */
+  readonly scheduler?: TaskScheduler;
+  /**
    * What a declared `capability` actually runs (ADR-013 D1).
    *
    * Host-supplied, like verifiers, providers and skill fragments: a PCL file
@@ -8114,6 +9170,136 @@ const ESCALATION_HANDOFFS = new WeakMap<
 /** `RuntimeConfig.retireGraceMs` by default (ADR-044 D5). */
 const DEFAULT_RETIRE_GRACE_MS = 30_000;
 
+/**
+ * The second argument of `Runtime.load` (ADR-080 D3). Absent: the program
+ * must be one `analyze()` accepted. `{ analysed: 'by-host' }`: the host
+ * analysed it elsewhere and says so at this call — never globally. `digest`
+ * is the canonical digest the TypeScript target emits beside the program it
+ * generated (C5): the program must still have it.
+ */
+export interface RuntimeLoadOptions {
+  readonly analysed: 'by-host';
+  readonly digest?: string;
+}
+
+const LOAD_OPTION_KEYS: ReadonlySet<string> = new Set(['analysed', 'digest']);
+
+/**
+ * The refusal of a swap or a save handed a declaration `analyze()` did not
+ * accept — or one changed since — or null (ADR-080 D2, C1). Only the
+ * top-level declarations of an accepted program carry the mark: a
+ * declaration taken from inside a module is refused, closed.
+ */
+function unanalysedDeclarationRefusal(
+  decls: readonly AST.Statement[],
+  consumer: string
+): WorkflowConfigurationError | null {
+  // A refused form, or a declaration read past an error, is named first:
+  // its own refusal says what to fix (ADR-039, ADR-076).
+  try {
+    assertNoRefusedForms(
+      decls,
+      consumer,
+      (message) => new WorkflowConfigurationError(message)
+    );
+  } catch (error) {
+    return error as WorkflowConfigurationError;
+  }
+  if (decls.every((decl) => isAnalysed(decl))) return null;
+  return new WorkflowConfigurationError(
+    `${consumer} refuses a declaration analyze() did not accept as a top-level declaration of a program, or one changed since (ADR-080). ` +
+      'Take it from the program loadProgramFile() or compile() returns.'
+  );
+}
+
+/**
+ * Reads `load`'s options strictly (ADR-080 C7): exactly `'by-host'`, no
+ * coercion, no unknown key, a digest of 64 lower-case hex digits. Null when
+ * none were given. The refusals copy no value.
+ */
+function readLoadOptions(
+  options: unknown
+): { readonly digest: string | null } | null {
+  if (options === undefined) return null;
+  const refuse = (why: string): never => {
+    throw new WorkflowConfigurationError(
+      `Runtime.load refuses its options: ${why}. The only option is { analysed: 'by-host', digest? } (ADR-080 D3)`
+    );
+  };
+  if (
+    typeof options !== 'object' ||
+    options === null ||
+    Array.isArray(options) ||
+    Object.getPrototypeOf(options) !== Object.prototype
+  ) {
+    return refuse('they are not a plain object');
+  }
+  const record = options as Record<string, unknown>;
+  if (Object.getOwnPropertySymbols(record).length > 0) {
+    return refuse('they carry a key that is not an option');
+  }
+  for (const key of Object.keys(record)) {
+    if (!LOAD_OPTION_KEYS.has(key)) {
+      return refuse('they carry a key that is not an option');
+    }
+  }
+  if (record.analysed !== 'by-host') {
+    return refuse("analysed is not exactly 'by-host'");
+  }
+  const digest = record.digest;
+  if (digest === undefined) return { digest: null };
+  if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) {
+    return refuse('digest is not 64 lower-case hexadecimal digits');
+  }
+  return { digest };
+}
+
+/**
+ * Why a router cannot be loaded, or null. Re-checked here as well as in the
+ * analyzer, for the reason ADR-002 A1 gives: an AST can be built by hand,
+ * read from a document or loaded without analysis. A router with no fallback
+ * would return nothing on the first unanticipated request; a rule with no
+ * predicate matches every request, and one whose predicate is unknown,
+ * unroutable, empty or out of vocabulary dispatches on nothing the file
+ * meant — read by `routerRuleFaults`, the one reading the analyzer applies
+ * (ADR-076 C2).
+ */
+function routerShapeRefusal(
+  decl: AST.RouterDeclaration,
+  name: string
+): WorkflowConfigurationError | null {
+  if (decl.fallback === null) {
+    return new WorkflowConfigurationError(
+      `Router "${name}" declares no fallback, so a request matching no rule would reach nobody (E_SEMANTIC_047)`
+    );
+  }
+  const fault = routerRuleFaults(decl)[0];
+  return fault === undefined
+    ? null
+    : new WorkflowConfigurationError(routerRuleFaultMessage(name, fault));
+}
+
+/**
+ * Why a team cannot be loaded for its shape, or null. A team has no
+ * property (E_SEMANTIC_139): it is its clauses, and nothing here reads a
+ * property — `config { quorum: 2/2 }` loaded a team with no quorum at all
+ * (ADR-076 C3). The property's name is not copied (C5).
+ */
+function teamShapeRefusal(
+  decl: AST.TeamDeclaration,
+  name: string
+): WorkflowConfigurationError | null {
+  if (
+    !decl.body.members.some((member) => member.kind === 'PropertyDeclaration')
+  ) {
+    return null;
+  }
+  return new WorkflowConfigurationError(
+    `Team "${name}" carries a property, and a team has none: nothing would apply it (E_SEMANTIC_139). ` +
+      `Write its settings as clauses — ${TEAM_CLAUSES.join(', ')}`
+  );
+}
+
 export class Runtime {
   private readonly config: RuntimeConfig;
   /**
@@ -8128,6 +9314,14 @@ export class Runtime {
   /** Executors of the runs in progress, keyed by run id. */
   private readonly runningWorkflows: Map<string, WorkflowExecutorImpl> =
     new Map();
+  /**
+   * Memory operations committed during a workflow step, by step id, until
+   * the step's checkpoint record takes them (ADR-020 A1.9).
+   */
+  private readonly memoryOpsByStep = new Map<
+    string,
+    CheckpointMemoryRecord[]
+  >();
   private readonly workflowDeclarations: Map<string, AST.WorkflowDeclaration> =
     new Map();
   /**
@@ -8322,6 +9516,30 @@ export class Runtime {
   private readonly enumKeys = new Set<string>();
   /** What each loaded workflow's input denotes for the run's check (D7). */
   private readonly workflowInputs = new Map<string, InputTypeReading | null>();
+
+  // ── The context of an inline workflow's analysis (ADR-080 D6) ──────────
+  /** The origins of every program loaded, in load order. */
+  private contextOrigins: AnalysisOrigin[] = [];
+  /** A program was loaded on the host's word: no context can be analysed (I2). */
+  private contextUnanalysed = false;
+  /** Top-level declarations swapped or saved since, in their accepted form. */
+  private readonly contextOverrides = new Map<string, AST.Statement>();
+  /** Top-level names the runtime no longer holds. */
+  private readonly contextRemoved = new Set<string>();
+  /** Workflows a loaded program declared: never replaced by a save (I4). */
+  private readonly programWorkflows = new Set<string>();
+  /** Inline workflows saved, by name (B2). */
+  private readonly inlineWorkflows = new Set<string>();
+  /**
+   * The generation of the runtime's declarations an inline declaration was
+   * analysed against (I1): a run refuses it once anything it was analysed
+   * against changed.
+   */
+  private readonly inlineGenerations = new WeakMap<object, number>();
+  /** Bumped by every change of the declarations an inline analysis reads. */
+  private declarationGeneration = 0;
+  /** The context analysed clean at this generation, or null (a cache). */
+  private contextCleanAt: number | null = null;
   /**
    * What each executable workflow's `output:` denotes for the check of its
    * result, by the executable declaration itself — the object the executor
@@ -8351,8 +9569,26 @@ export class Runtime {
   private defaultProvider: AIProvider | null = null;
   private readonly providerMap: Map<string, AIProvider> = new Map();
   private workflowRunSequence = 0;
+  /**
+   * What a load holds back until it commits (ROADMAP P1): the events it
+   * emits, each with its journal entry resolved when it was emitted, and the
+   * audit intents it writes. A refused load drops both — it emitted,
+   * journalled and triggered nothing. Null outside a load.
+   */
+  private loadHeld: {
+    readonly events: { event: RuntimeEvent; journal: () => void }[];
+    readonly intents: (() => void)[];
+  } | null = null;
 
   constructor(config: Partial<RuntimeConfig> = {}) {
+    // What PCL's command language may ask of this runtime, and nothing else
+    // can reach (ADR-080 D6): not on the class, so not in the public API.
+    RUNTIME_INTERNALS.set(this, {
+      analyseInContext: (declaration, intent) =>
+        this.analyseInContext(declaration, intent),
+      saveInlineWorkflow: (declaration) => this.saveInlineWorkflow(declaration),
+      saveNameRefusal: (name) => this.inlineNameRefusal(name),
+    });
     // A host written in JavaScript is not held by the type: a removed option
     // ignored in silence would leave its personas composed of less than it
     // believes (ADR-053 A1).
@@ -8384,6 +9620,14 @@ export class Runtime {
     ) {
       throw new WorkflowConfigurationError(
         'RuntimeConfig.costRegistry must be a CostTrackerRegistry (new CostTrackerRegistry()), or absent'
+      );
+    }
+    if (
+      this.config.scheduler !== undefined &&
+      !(this.config.scheduler instanceof TaskScheduler)
+    ) {
+      throw new WorkflowConfigurationError(
+        'RuntimeConfig.scheduler must be a TaskScheduler (new TaskScheduler({ maxConcurrent })), or absent'
       );
     }
     const allowlist = this.config.modelAllowlist;
@@ -8525,9 +9769,18 @@ export class Runtime {
   }
 
   /**
-   * Load a program into the runtime
+   * Load a program into the runtime.
+   *
+   * The program must be one `analyze()` accepted — as `loadProgramFile()`,
+   * `compile()` and `checkSource()` hand it over — and unchanged since
+   * (ADR-080 D2, C1). A host that analysed it elsewhere says so at this call:
+   * `load(program, { analysed: 'by-host' })`, which emits
+   * `runtime:load-unanalysed` and skips that one check; every other check of
+   * `load` stays (D3).
    */
-  load(input: AST.Program): void {
+  load(input: AST.Program, options?: RuntimeLoadOptions): void {
+    const byHost = readLoadOptions(options);
+
     // The five forms ADR-039 refuses are searched before anything is loaded.
     // analyze() reports them; a program that skipped it — built by hand, or
     // read past the parser — is refused whole rather than loaded with the
@@ -8537,6 +9790,11 @@ export class Runtime {
       'Runtime.load',
       (message) => new WorkflowConfigurationError(message)
     );
+
+    // A program the compiler refused does not run because its host did not
+    // read `value.errors` (ADR-080 D2). Checked against the digest taken when
+    // it was accepted: a program accepted and then changed is refused too.
+    this.assertAnalysedProgram(input, byHost);
 
     // An `import` is resolved by the loader, which hands over the program of
     // every file it reaches (ADR-037 D7). One still here was never resolved:
@@ -8614,6 +9872,11 @@ export class Runtime {
       }
     }
     this.assertAutonomyKeys(program.statements);
+    // A router rule nothing may dispatch on, and a team carrying a property,
+    // refused before anything is installed (ADR-076 C2, C3): a load that
+    // stopped at them would leave the personas of the file installed and
+    // their router missing.
+    this.assertGroupShapes(program.statements, '');
     // An agent's name is the host's (ADR-044 D5): a declaration that takes
     // one is refused before anything is loaded, whatever its kind.
     const taken = scopes.file
@@ -8625,117 +9888,141 @@ export class Runtime {
       );
     }
 
-    // Everything `load` records before it installs — scopes, fragments,
-    // capabilities, interfaces, persona sources, the input reader — is kept
-    // as it was, and put back whole if the program is refused before its
-    // first install (ADR-046 D7). Every persona is built and judged before
-    // that point, so a refusal there leaves the runtime as it was: a refused
-    // file's skill, capability shape, interface or parent never becomes what
-    // a later load resolves against.
-    const restoreCollected = this.collectedRegistries();
+    // From here the program is installed whole or not at all (ROADMAP P1,
+    // decided 2026-12-18): one rule for every refusal in or after
+    // collection — a persona's, a team's, a workflow's, an escalation's, a
+    // group hook's, an audit intent the log refuses. Everything the runtime
+    // holds is checkpointed first, the events and intents of the load are
+    // held back, and a refusal puts the checkpoint back and drops what was
+    // held: no declaration key, instance, binding, event or journal entry of
+    // a refused program survives it, and the instances the host held are the
+    // very ones it holds after.
     const replacedFragments = new Map<string, SkillFragment>();
-    const phase: { installing: boolean; rebuilt: readonly string[] } = {
-      installing: false,
-      rebuilt: [],
-    };
     try {
-      // What the scope rule reads (ADR-041 D4): every declaration by
-      // canonical key, whether a module exports it. Recorded before any
-      // reference of the program is resolved, so declaration order never
-      // decides a resolution.
-      this.registerScopes(scopes);
-      // Fragments first, in a pass of their own: `requires(...)` must
-      // resolve whatever the declaration order in the file is.
-      this.loadCollected(program, replacedFragments, phase);
-      // Escalations hold against the whole loaded program (ADR-067 C1): an
-      // AST that never went through `pcl check` gets the same refusals.
-      const declared = this.escalationDeclarations();
-      const escalation = this.escalationsRefusal(
-        (n) => declared.get(n),
-        declared.keys()
-      );
-      if (escalation !== null) {
-        throw new WorkflowConfigurationError(escalation);
-      }
-    } catch (error) {
-      if (!phase.installing) {
-        restoreCollected();
-        throw error;
-      }
-      // Installing had begun: the installed personas run what is now
-      // registered, so nothing is put back — and the refusal says the load
-      // was partly applied, rather than reporting a load that changed
-      // nothing (THREAT-MODEL-RUNTIME O5).
-      throw this.partlyApplied(error, program, phase.rebuilt);
+      this.atomically(() => {
+        // What the scope rule reads (ADR-041 D4): every declaration by
+        // canonical key, whether a module exports it. Recorded before any
+        // reference of the program is resolved, so declaration order never
+        // decides a resolution.
+        this.registerScopes(scopes);
+        // Fragments first, in a pass of their own: `requires(...)` must
+        // resolve whatever the declaration order in the file is.
+        this.loadCollected(program, replacedFragments);
+        // Escalations hold against the whole loaded program (ADR-067 C1):
+        // an AST that never went through `pcl check` gets the same refusals.
+        const declared = this.escalationDeclarations();
+        const escalation = this.escalationsRefusal(
+          (n) => declared.get(n),
+          declared.keys()
+        );
+        if (escalation !== null) {
+          throw new WorkflowConfigurationError(escalation);
+        }
+        this.bindGroupHooks(program.statements, '');
+        this.recordLoadedContext(input, byHost);
+      });
     } finally {
       this.redeclared = null;
     }
-    this.bindGroupHooks(program.statements, '');
   }
 
   /**
-   * A copy of every registry `load` writes before it installs, and the
-   * function that puts it back.
+   * Runs `body` as one transaction of the runtime (ROADMAP P1): it applies
+   * whole, or — when it throws, or when `refused` says its result is a
+   * refusal — the checkpoint is put back and what it held is dropped. Its
+   * audit intents are written when it commits, before its events; an intent
+   * the log refuses refuses the transaction. Its events then reach the
+   * journal, the handlers and the hooks in the order they were emitted,
+   * under the policy each was emitted under. Inside a transaction already
+   * open — a swap during a load — the outer one decides.
    */
-  private collectedRegistries(): () => void {
-    const live: Map<unknown, unknown>[] = [
-      this.skillFragments,
-      this.capabilityDeclarations,
-      this.capabilityRunKeys,
-      this.interfaceDeclarations,
-      this.personaSources,
-      this.scopeEntries,
-    ] as Map<unknown, unknown>[];
-    const maps = live.map((map) => [map, new Map(map)] as const);
-    const enumKeys = new Set(this.enumKeys);
-    const scopeNames = this.scopeNames;
-    const inputReader = this.inputReader;
-    return () => {
-      for (const [current, kept] of maps) {
-        current.clear();
-        for (const [key, value] of kept) current.set(key, value);
+  private atomically<T>(
+    body: () => T,
+    refused: (value: T) => boolean = () => false
+  ): T {
+    if (this.loadHeld !== null) return body();
+    const restore = this.loadCheckpoint();
+    const held: NonNullable<Runtime['loadHeld']> = { events: [], intents: [] };
+    this.loadHeld = held;
+    let value: T;
+    try {
+      value = body();
+      if (refused(value)) {
+        restore();
+        return value;
       }
-      this.enumKeys.clear();
-      for (const key of enumKeys) this.enumKeys.add(key);
-      this.scopeNames = scopeNames;
-      this.inputReader = inputReader;
-    };
+      // Journalled before anything is visible (ADR-029 D3).
+      for (const write of held.intents) write();
+    } catch (error) {
+      restore();
+      throw error;
+    } finally {
+      this.loadHeld = null;
+    }
+    for (const { event, journal } of held.events) this.deliver(event, journal);
+    return value;
   }
 
-  /** A refusal after the first install, naming what that load installed. */
-  private partlyApplied(
-    error: unknown,
-    program: AST.Program,
-    rebuilt: readonly string[]
-  ): unknown {
-    if (!(error instanceof Error)) return error;
-    const installed = this.declaredPersonas(program.statements, '')
-      .filter(
-        (entry) => this.personaDeclarations.get(entry.name) === entry.decl
-      )
-      .map((entry) => entry.name);
-    if (installed.length === 0 && rebuilt.length === 0) return error;
-    const parts = [
-      ...(installed.length > 0
-        ? [`installed before the refusal: ${installed.join(', ')}`]
-        : []),
-      // A persona the file does not declare, rebuilt against a skill or an
-      // interface it re-declares: its tools or its bounds changed too.
-      ...(rebuilt.length > 0
-        ? [`rebuilt against what it re-declares: ${rebuilt.join(', ')}`]
-        : []),
-    ];
-    error.message +=
-      ` — the load was partly applied, ${parts.join('; ')}. ` +
-      'Fix the refused declaration and load the file again.';
-    return error;
+  /**
+   * Everything a transaction — a load, a swap — may change, and the
+   * function that puts it back.
+   *
+   * Every registry of the runtime by reflection — each `Map`, `Set` and
+   * array field copied, every field's reference kept — so a registry added
+   * later is covered without being listed (a list is what let `load` grow
+   * registries its earlier rollback forgot). A `WeakMap` cannot be copied
+   * and needs no copy: each is keyed by a declaration object, and one of a
+   * refused program is reached by nothing. Beside them, what an install
+   * changes in place: the hook bindings, and the state of every persona and
+   * team instance already installed. A transaction is synchronous, so
+   * nothing else runs between the checkpoint and its restore. The host's
+   * event subscriptions are its own: never put back.
+   */
+  private loadCheckpoint(): () => void {
+    const self = this as unknown as Record<string, unknown>;
+    const restores: (() => void)[] = [];
+    for (const key of Object.keys(self)) {
+      if (key === 'eventHandlers') continue;
+      const value = self[key];
+      if (value instanceof Map) {
+        const kept = [...(value as Map<unknown, unknown>)];
+        restores.push(() => {
+          value.clear();
+          for (const [k, v] of kept) value.set(k, v);
+        });
+      } else if (value instanceof Set) {
+        const kept = [...(value as Set<unknown>)];
+        restores.push(() => {
+          value.clear();
+          for (const item of kept) value.add(item);
+        });
+      } else if (Array.isArray(value)) {
+        const kept = [...(value as unknown[])];
+        restores.push(() => {
+          value.length = 0;
+          value.push(...kept);
+        });
+      }
+      restores.push(() => {
+        self[key] = value;
+      });
+    }
+    restores.push(this.hookRunner.snapshotBindings());
+    for (const instance of this.personas.values()) {
+      restores.push(capturePersonaState(instance));
+    }
+    for (const team of this.teams.values()) {
+      restores.push(captureTeamState(team));
+    }
+    return () => {
+      for (const restore of restores) restore();
+    };
   }
 
   /** `load` past the refusals that change nothing: collection, then loading. */
   private loadCollected(
     program: AST.Program,
-    replacedFragments: Map<string, SkillFragment>,
-    phase: { installing: boolean; rebuilt: readonly string[] }
+    replacedFragments: Map<string, SkillFragment>
   ): void {
     this.collectFragments(program.statements, '', replacedFragments);
     // Capabilities likewise: `capabilities: [Search]` must resolve whatever
@@ -8777,19 +10064,10 @@ export class Runtime {
     ]);
     this.dryBuildDeclared(program.statements, '');
     // From here the program installs. A declaration that is not a persona —
-    // a team, a workflow, a limit — can still refuse part-way (Runtime.load is
-    // not transactional across every registry); the rebuild is installed
-    // regardless, so every loaded persona runs the skills the registry holds.
-    phase.installing = true;
-    phase.rebuilt = rebuilt.map((entry) => entry.name);
-    let refused: unknown = null;
-    try {
-      this.loadStatements(program.statements, '');
-    } catch (error) {
-      refused = error;
-    }
+    // a team, a workflow, a limit — can still refuse part-way: `load` then
+    // puts its checkpoint back, the rebuild with the rest.
+    this.loadStatements(program.statements, '');
     this.installRebuild(rebuilt);
-    if (refused !== null) throw refused;
   }
 
   /**
@@ -9212,31 +10490,19 @@ export class Runtime {
     namespace: string,
     replaced: Map<string, SkillFragment>
   ): void {
-    for (const stmt of statements) {
-      if (stmt.kind === 'SkillDeclaration') {
-        const decl = stmt as AST.SkillDeclaration;
-        const name =
-          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
-        const fragment = fragmentFromDeclaration(decl, name);
-        // A re-declared skill: its composers are rebuilt.
-        const previous = this.skillFragments.get(name);
-        if (
-          previous !== undefined &&
-          !replaced.has(name) &&
-          JSON.stringify(previous) !== JSON.stringify(fragment)
-        ) {
-          replaced.set(name, previous);
-        }
-        this.skillFragments.set(name, fragment);
-      } else if (stmt.kind === 'ModuleDeclaration') {
-        const module = stmt as AST.ModuleDeclaration;
-        const name = module.id.name;
-        this.collectFragments(
-          module.body,
-          namespace === '' ? name : `${namespace}::${name}`,
-          replaced
-        );
+    // The one reading `pcl sign` shares (`skill-fragments.ts`): what is
+    // composed here is what a signature digests.
+    for (const [name, fragment] of skillFragmentsOf(statements, namespace)) {
+      // A re-declared skill: its composers are rebuilt.
+      const previous = this.skillFragments.get(name);
+      if (
+        previous !== undefined &&
+        !replaced.has(name) &&
+        JSON.stringify(previous) !== JSON.stringify(fragment)
+      ) {
+        replaced.set(name, previous);
       }
+      this.skillFragments.set(name, fragment);
     }
   }
 
@@ -9287,15 +10553,12 @@ export class Runtime {
     replaced: ReadonlyMap<string, SkillFragment>
   ): boolean {
     const namespace = name.split('::').slice(0, -1).join('::');
+    // Each entry's key: `skillKey` of these lookups is `fragmentKeyOf`, from
+    // the module of the clause that writes it.
     const now = resolveEffectivePersona(
       decl,
       this.capabilityLookups(namespace)
-    ).requires.map((entry) =>
-      this.fragmentKeyOf(
-        entry.reference.typeName.parts.map((part) => part.name).join('::'),
-        this.namespaceOfSource(entry.declaredBy) ?? namespace
-      )
-    );
+    ).requires.map((entry) => entry.key);
     if (now.some((key) => key !== null && replaced.has(key))) return true;
     const built = this.builtInstanceOf(name)?.getState().config.composedFrom;
     if (built === undefined) return false;
@@ -9550,6 +10813,9 @@ export class Runtime {
       interfaceCapabilities: (decl) => this.loadedInterfaceCapabilities(decl),
       capability: (key, decl) => this.resolveCapability(key, from(decl)),
       capabilityKey: (decl) => this.capabilityRunKeys.get(decl) ?? null,
+      // The resolution `composedFragmentOf` runs, so an entry's key is the
+      // fragment it composes; a path it refuses is refused there.
+      skillKey: (written, decl) => this.fragmentKeyOf(written, from(decl)),
     };
   }
 
@@ -9585,6 +10851,8 @@ export class Runtime {
         local.capability(key, from) ?? loaded.capability(key, from),
       capabilityKey: (decl) =>
         local.capabilityKey(decl) ?? loaded.capabilityKey(decl),
+      skillKey: (written, from) =>
+        local.skillKey(written, from) ?? loaded.skillKey(written, from),
     };
   }
 
@@ -9787,6 +11055,22 @@ export class Runtime {
       this.skillFragments.has(found)
     );
     return key !== null ? this.skillFragments.get(key)! : null;
+  }
+
+  /**
+   * The fragment one effective `requires(...)` entry composes: resolved in
+   * the module of the declaration that writes it (ADR-041 D3), else the
+   * persona's. The one resolution composition, the contract check and the
+   * signature manifest share.
+   */
+  private composedFragmentOf(
+    entry: EffectiveRequire,
+    namespace: string
+  ): SkillFragment | null {
+    return this.resolveFragment(
+      requireName(entry),
+      this.namespaceOfSource(entry.declaredBy) ?? namespace
+    );
   }
 
   /**
@@ -10193,21 +11477,32 @@ export class Runtime {
     decl: AST.PersonaDeclaration,
     effective: EffectivePersona
   ): SignatureManifest {
+    const namespace = this.namespaceOfDeclared(name);
+    const fragments: { name: string; declaration: SkillFragment }[] = [];
+    for (const entry of effective.requires) {
+      // The resolution `composeFragments` runs, and its failure: a fragment
+      // left out of the manifest would run unsigned under a signed persona.
+      const fragment = this.composedFragmentOf(entry, namespace);
+      if (fragment === null) {
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" composes skill "${requireName(entry)}", which this runtime cannot resolve, so its signature cannot cover it (ADR-012 D1). ` +
+            'Declare the skill, or remove it from requires(...).'
+        );
+      }
+      // `requires(A, A)` composes A once, so it is signed once.
+      if (fragments.some((signed) => signed.name === fragment.name)) continue;
+      fragments.push({ name: fragment.name, declaration: fragment });
+    }
     return buildManifest({
       persona: name,
       own: decl,
-      // Nearest ancestor first, the order `resolveEffectivePersona` reports.
-      ancestors: effective.ancestry.flatMap((ancestor) => {
-        const declaration = this.resolvePersonaDeclaration(ancestor, '');
-        return declaration ? [{ name: ancestor, declaration }] : [];
-      }),
-      fragments: effective.requires.flatMap((entry) => {
-        const fragmentName = entry.reference.typeName.parts
-          .map((part) => part.name)
-          .join('::');
-        const fragment = this.skillFragments.get(fragmentName);
-        return fragment ? [{ name: fragmentName, declaration: fragment }] : [];
-      }),
+      // The declarations the inheritance merged, nearest first — never the
+      // names resolved again, which could reach another persona of one name.
+      ancestors: effective.ancestors.map((declaration, index) => ({
+        name: effective.ancestry[index]!,
+        declaration,
+      })),
+      fragments,
       // What it may invoke, interfaces' and overrides' included (ADR-040).
       capabilities: effective.capabilities.flatMap((capability) =>
         capability.declaration
@@ -10275,15 +11570,24 @@ export class Runtime {
       );
     }
 
-    const effective = resolveEffectivePersona(decl, this.capabilityLookups(''));
-
-    return Ok(
-      verifySignature(
-        signature,
-        this.signatureManifestOf(name, decl, effective),
-        this.config.trustedSigners ?? []
-      )
+    // Resolved from the persona's own module, as `buildPersona` resolves it.
+    const effective = resolveEffectivePersona(
+      decl,
+      this.capabilityLookups(this.namespaceOfDeclared(name))
     );
+    try {
+      // A chain cut short would be a manifest built short (ADR-012 D1).
+      this.assertInheritanceSound(name, effective);
+      return Ok(
+        verifySignature(
+          signature,
+          this.signatureManifestOf(name, decl, effective),
+          this.config.trustedSigners ?? []
+        )
+      );
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    }
   }
 
   private assertInheritanceSound(
@@ -12116,6 +13420,9 @@ export class Runtime {
         const persona = this.personas.get(instance);
         for (const capability of persona?.describeCapabilities().declared ??
           []) {
+          // A memory tool reaches nothing outside the process, and what an
+          // interrupted step staged is discarded with it (ADR-020 A1.9).
+          if (MEMORY_TOOL_NAMES.includes(capability)) continue;
           into.add(`capability ${capability} of ${name}`);
         }
         for (const hook of this.getHooks('persona', instance)) {
@@ -12180,6 +13487,36 @@ export class Runtime {
         new WorkflowConfigurationError(`Unknown workflow: ${String(workflow)}`)
       );
     }
+    // A declaration handed in is one analyze() accepted, unchanged since
+    // (ADR-080 D2) — an inline one, analysed in context, for the generation
+    // of declarations it was analysed against (D6, I1). A saved inline
+    // workflow run by name is held to the same generation.
+    if (typeof workflow !== 'string') {
+      try {
+        assertNoRefusedForms(
+          workflow,
+          'Runtime.runWorkflow',
+          (message) => new WorkflowConfigurationError(message)
+        );
+      } catch (error) {
+        return Err(error as WorkflowConfigurationError);
+      }
+      if (!isAnalysed(workflow)) {
+        return Err(
+          new WorkflowConfigurationError(
+            'Runtime.runWorkflow refuses a declaration analyze() did not accept, or one changed since it was accepted (ADR-080). Run a workflow the runtime loaded by its name, or one taken from the program loadProgramFile() or compile() returns.'
+          )
+        );
+      }
+    }
+    const stored =
+      typeof workflow === 'string' && this.inlineWorkflows.has(workflow)
+        ? this.workflowDeclarations.get(workflow)
+        : typeof workflow === 'string'
+          ? undefined
+          : workflow;
+    const stale = stored === undefined ? null : this.inlineStaleness(stored);
+    if (stale !== null) return Err(stale);
     // A declaration handed in directly never went through `load` or
     // `saveWorkflow`: it is held to the same rules (ADR-039 D6), and its
     // names resolve from the top level, as a saved workflow's do (ADR-041).
@@ -12279,6 +13616,36 @@ export class Runtime {
           this.checkWorkflowOutput(declared, value),
       },
       verifiers: this.config.verifiers,
+      // What each completed step's personas committed to their own views,
+      // into its checkpoint record; re-applied on a replay (ADR-020 A1.9).
+      memoryOps: {
+        take: (stepId, at) => this.takeMemoryOps(stepId, at),
+        replay: (records, step) => {
+          const reachable = this.stepPersonas(step);
+          for (const record of records) {
+            const persona = this.personas.get(record.persona);
+            if (persona === undefined) {
+              throw new WorkflowConfigurationError(
+                `The resumed run recorded memory operations of persona "${record.persona}", which this runtime no longer loads: the resume is refused (ADR-020 A1.9)`
+              );
+            }
+            // A record belongs to a persona the step ran: one naming any
+            // other is not the step's, and nothing of it is applied.
+            if (!reachable.has(record.persona)) {
+              throw new WorkflowConfigurationError(
+                `The resumed run recorded memory operations of persona "${record.persona}" under ${step.kind} step "${step.name}", which does not run it: the resume is refused (ADR-020 A1.9)`
+              );
+            }
+            persona.replayMemoryOps(
+              this.recordedOps(record, {
+                persona: record.persona,
+                runId: step.runId,
+                stepKey: step.stepKey,
+              })
+            );
+          }
+        },
+      },
       // A replay's virtual clock, fixed jitter and recorded-not-slept retry
       // delays; absent, the wall clock and real waits.
       ...this.config.workflowTiming,
@@ -12347,6 +13714,16 @@ export class Runtime {
       const release = (): void => {
         unsubscribe();
         this.runningWorkflows.delete(key);
+        // A step that committed and then failed left its operations here:
+        // they belong to no record now (ADR-020 A1.9).
+        const runId = executor.getState()?.id;
+        if (runId !== undefined) {
+          for (const stepId of [...this.memoryOpsByStep.keys()]) {
+            if (stepId.startsWith(`${runId}:`)) {
+              this.memoryOpsByStep.delete(stepId);
+            }
+          }
+        }
       };
       if (executor.hasBackgroundWork()) {
         void executor.backgroundSettled().then(release, release);
@@ -12358,7 +13735,7 @@ export class Runtime {
    * Subscribe to runtime events
    */
   on(handler: RuntimeEventHandler): () => void {
-    this.eventHandlers.add(handler);
+    this.eventHandlers.add(requireHandler(handler, 'runtime.on()'));
     return () => this.eventHandlers.delete(handler);
   }
 
@@ -12461,6 +13838,133 @@ export class Runtime {
   /**
    * Clear all state
    */
+  /**
+   * The persona instances a workflow step can run (ADR-020 A1.9): the
+   * persona it ran and its variants, or a team's members — a route step is
+   * named after the target its router or experiment arm chose — each with
+   * the target of its `on_low_confidence: escalate(…)`, which answers inside
+   * the same step and never escalates in turn. A gate or an approval step
+   * runs none.
+   */
+  private stepPersonas(step: {
+    readonly kind: string;
+    readonly name: string;
+  }): ReadonlySet<string> {
+    const named =
+      step.kind === 'persona' || step.kind === 'team' || step.kind === 'route'
+        ? [step.name]
+        : [];
+    const instances: PersonaInstance[] = [];
+    for (const name of named) {
+      const team = this.teams.get(name);
+      if (team !== undefined) {
+        for (const member of team.getState().members) {
+          instances.push(...this.instancesOf(member.name));
+        }
+      } else {
+        instances.push(...this.instancesOf(name));
+      }
+    }
+    const reachable = new Set<string>();
+    for (const instance of instances) {
+      reachable.add(instance.getState().name);
+      const target = instance.escalationInstance();
+      if (target !== null) reachable.add(target.getState().name);
+    }
+    return reachable;
+  }
+
+  /** Keeps what a persona committed during a workflow step (ADR-020 A1.9). */
+  private recordMemoryOps(
+    persona: string,
+    stepId: string | null,
+    ops: readonly MemoryOverlayOp[]
+  ): void {
+    if (stepId === null) return;
+    const records = this.memoryOpsByStep.get(stepId) ?? [];
+    records.push({ persona, ops: [...ops] });
+    this.memoryOpsByStep.set(stepId, records);
+  }
+
+  /**
+   * A completed step's records as its checkpoint holds them: a persona that
+   * declares its own encrypted store has its operations sealed even in a
+   * `plaintext` checkpoint store (ADR-020 A1.7), bound to the run and the
+   * step's occurrence key.
+   */
+  private takeMemoryOps(
+    stepId: string,
+    at: { readonly runId: string; readonly stepKey: string }
+  ): readonly CheckpointMemoryRecord[] {
+    const records = this.memoryOpsByStep.get(stepId) ?? [];
+    this.memoryOpsByStep.delete(stepId);
+    return records.map((record) => {
+      const key = this.sealingKeyOf(record.persona);
+      if (key === null || !('ops' in record)) return record;
+      return {
+        persona: record.persona,
+        sealed: sealMemoryOps(
+          key,
+          { persona: record.persona, ...at },
+          record.ops
+        ),
+      };
+    });
+  }
+
+  /**
+   * The operations of a checkpoint record, opened when sealed (A1.7). A
+   * persona that declares an encrypted store accepts only a sealed record:
+   * one in clear is not what this runtime wrote for it, and the resume is
+   * refused rather than replayed.
+   */
+  private recordedOps(
+    record: CheckpointMemoryRecord,
+    binding: SealBinding
+  ): readonly MemoryOverlayOp[] {
+    const persona = binding.persona;
+    const key = this.sealingKeyOf(persona);
+    if (!('sealed' in record)) {
+      if (key !== null) {
+        throw new WorkflowConfigurationError(
+          `The resumed run recorded memory operations of persona "${persona}" in clear, and the persona declares an encrypted memory store: the resume is refused (ADR-020 A1.7)`
+        );
+      }
+      return record.ops;
+    }
+    if (key === null) {
+      throw new WorkflowConfigurationError(
+        `The resumed run recorded sealed memory operations of persona "${persona}", which no longer declares an encrypted memory store: the resume is refused (ADR-020 A1.7)`
+      );
+    }
+    const opened = openMemoryOps(key, binding, record.sealed);
+    if (!opened.ok) {
+      throw new WorkflowConfigurationError(
+        `The resumed run's sealed memory operations of persona "${persona}" ${opened.reason}: the resume is refused (ADR-020 A1.7)`
+      );
+    }
+    return opened.ops;
+  }
+
+  /**
+   * The key a persona's checkpointed memory operations are sealed with: the
+   * host's memory key when the persona declares `store: disk(…)` without
+   * `plaintext` — load refuses that declaration without a memory store and a
+   * key — and null otherwise, when the store's own mode applies.
+   */
+  private sealingKeyOf(persona: string): Buffer | null {
+    const store =
+      this.personas.get(persona)?.sessionSettings()?.memory.store ?? null;
+    if (store === null || store.plaintext) return null;
+    const key = this.config.memoryStore?.key ?? null;
+    if (key === null) {
+      throw new WorkflowConfigurationError(
+        `Persona "${persona}" declares an encrypted memory store and this runtime holds no memory key: its memory operations are not written to a checkpoint in clear (ADR-020 A1.7)`
+      );
+    }
+    return key;
+  }
+
   reset(): void {
     // Unloading a locked persona is leaving its frame (ADR-016 D2): refused
     // before anything is cleared. A host done with a sealed runtime drops it.
@@ -12524,6 +14028,16 @@ export class Runtime {
     // view of the next caller's persona would read the previous caller's
     // conversation, and the holder would refuse the next caller outright.
     this.session.end();
+    // With the personas whose views they reshaped (ADR-020 A1.7).
+    this.memoryOpsByStep.clear();
+    // The context of an inline analysis goes with the programs (ADR-080 D6).
+    this.contextOrigins = [];
+    this.contextUnanalysed = false;
+    this.contextOverrides.clear();
+    this.contextRemoved.clear();
+    this.programWorkflows.clear();
+    this.inlineWorkflows.clear();
+    this.declarationsChanged();
   }
 
   private loadPersona(
@@ -12551,7 +14065,7 @@ export class Runtime {
       instanceName === undefined &&
       (this.personas.has(name) || this.paramPersonas.has(name))
     ) {
-      const swapped = this.replacePersona(decl, namespace);
+      const swapped = this.swapDeclarations([decl], namespace);
       if (!swapped.ok) throw swapped.error;
       return;
     }
@@ -12618,7 +14132,7 @@ export class Runtime {
       );
     }
     if (loaded !== undefined) {
-      const swapped = this.replacePersona(decl, namespace);
+      const swapped = this.swapDeclarations([decl], namespace);
       if (!swapped.ok) throw swapped.error;
       return true;
     }
@@ -12781,12 +14295,6 @@ export class Runtime {
         effective.params.flatMap((param) =>
           param.fixed?.member != null ? [[param.name, param.fixed.member]] : []
         )
-      ),
-      members: new Map(
-        effective.params.map((param) => [
-          param.name,
-          new Map(param.members.map((member) => [member.name, member.value])),
-        ])
       ),
     };
   }
@@ -12977,11 +14485,7 @@ export class Runtime {
     return composedContract(
       decl,
       effective,
-      (entry) =>
-        this.resolveFragment(
-          entry.reference.typeName.parts.map((part) => part.name).join('::'),
-          this.namespaceOfSource(entry.declaredBy) ?? namespace
-        )?.verify ?? null
+      (entry) => this.composedFragmentOf(entry, namespace)?.verify ?? null
     );
   }
 
@@ -13128,11 +14632,7 @@ export class Runtime {
       {
         // Where the clause was written: an inherited `requires(Careful)`
         // names its ancestor's module's Careful (ADR-041 D3).
-        resolve: (fragment, entry) =>
-          this.resolveFragment(
-            fragment,
-            this.namespaceOfSource(entry.declaredBy) ?? namespace
-          ),
+        resolve: (_written, entry) => this.composedFragmentOf(entry, namespace),
         known: () => [...this.skillFragments.keys()],
       }
     );
@@ -13262,6 +14762,7 @@ export class Runtime {
     instance.setResolvers(this.resolverRegistry);
     instance.setTokenBudget(this.tokenBudgetTracker);
     instance.setCostRegistry(this.config.costRegistry ?? null);
+    instance.setScheduler(this.config.scheduler ?? null);
     instance.setRequireModelOwnership(
       this.config.requireModelOwnership ?? false
     );
@@ -13292,7 +14793,88 @@ export class Runtime {
     // The tools, in offer order, by the function the prompt target names them
     // from (ADR-045 D5); it refuses a declared capability named like the
     // governed tool, which must never stand in for the store's handler.
-    const tools = declaredToolNames(name, effective);
+    const onDemandSkills = config.onDemandSkills ?? [];
+    const tools = declaredToolNames(name, effective, {
+      onDemandSkills,
+      manifestPolicy: config.manifestPolicy ?? null,
+    });
+    // The on-demand skills (ADR-053 A3): validated here, at load and at every
+    // hot swap — a dry build runs this same function — so a persona whose
+    // listed paths, sizes or digests do not hold is refused before it runs.
+    const skillCatalog =
+      onDemandSkills.length === 0
+        ? null
+        : SkillCatalog.of(name, onDemandSkills);
+    for (const tool of [LOAD_SKILL_TOOL, LOAD_SKILL_FILE_TOOL]) {
+      if (!tools.includes(tool)) continue;
+      // The two governed tools that serve tiers 2 and 3, offered and invoked
+      // through the one capability path like `share_knowledge`: the tool
+      // policy, the shapes, the round bound, the approvals and the audit.
+      declarations.set(
+        tool,
+        tool === LOAD_SKILL_TOOL
+          ? loadSkillDeclaration()
+          : loadSkillFileDeclaration()
+      );
+      handlers.set(tool, async (args) => {
+        // Admitted before the handler, with the reload rule; looked up again
+        // here by the same exact keys, so the handler serves nothing the
+        // admission did not.
+        const admitted = skillCatalog!.admit(tool, args, () => false);
+        if (!admitted.ok) throw new RuntimeToolRefusal(admitted.reason);
+        return SkillCatalog.result(admitted);
+      });
+      implementations.set(tool, {
+        key: tool,
+        from: { kind: 'own', name },
+        replaces: [],
+      });
+    }
+    instance.setSkillCatalog(skillCatalog);
+    // The governed memory tools of `memory { manage }` (ADR-020 A1.3),
+    // offered by the one capability path: the tool policy, the shapes, the
+    // round bound, the approvals and the audit apply. A governed persona does
+    // not reshape its own view (A1.2): refused here too, fail closed.
+    const memoryTools = offeredMemoryTools(sessionSettings.memory);
+    if (memoryTools.length > 0) {
+      const level = ownRisk(
+        effective.members.map((entry) => entry.member)
+      )?.level;
+      if (level !== undefined && riskRank(level) >= riskRank('high')) {
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" runs at risk ${level} and declares memory { manage: … }: a governed persona does not reshape its own view (ADR-020 A1.2, E_SEMANTIC_082)`
+        );
+      }
+    }
+    for (const tool of memoryTools) {
+      if (!tools.includes(tool)) continue;
+      declarations.set(tool, memoryToolDeclaration(tool));
+      const manage = MEMORY_TOOL_HANDLERS.get(instance)!;
+      handlers.set(tool, async (args) => manage(tool, args));
+      implementations.set(tool, {
+        key: tool,
+        from: { kind: 'own', name },
+        replaces: [],
+      });
+    }
+    instance.setMemoryOpSink((stepId, ops) =>
+      this.recordMemoryOps(name, stepId, ops)
+    );
+    // A provider that cannot call a tool is refused at load when it would be
+    // offered one (A3 D8): the request-time check stays, for a provider
+    // changed afterwards.
+    if (
+      provider &&
+      !provider.capabilities.toolCalling &&
+      offeredCapabilityNames(tools, {
+        manifestPolicy: config.manifestPolicy ?? null,
+      }).length > 0
+    ) {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" would be offered ${tools.map((tool) => `"${tool}"`).join(', ')}, and its provider "${provider.name}" declares no tool calling (ADR-053 A3 D8): ` +
+          'run it on a provider that calls tools, or remove what it would be offered. An on-demand skill is never composed immediately instead.'
+      );
+    }
     if (tools.includes(SHARE_KNOWLEDGE_TOOL)) {
       // The governed tool of `share { publish }` (ADR-020 D7, decision D13):
       // offered and invoked through the one capability path — the tool policy,
@@ -13340,22 +14922,24 @@ export class Runtime {
         retrieval.implementation
       );
     }
-    instance.bindSession(
-      new PersonaSessionBinding(
-        name,
-        {
-          memory: sessionSettings.memory ?? DEFAULT_MEMORY_SETTINGS,
-          share: sessionSettings.share,
-          cache: sessionSettings.cache,
-        },
-        {
-          conversation: this.session,
-          knowledge: this.knowledge(),
-          longTerm: this.longTermFor(name, sessionSettings.memory),
-        },
-        this.config.workflowTiming?.now
-      )
+    const sessionBinding = new PersonaSessionBinding(
+      name,
+      {
+        memory: sessionSettings.memory ?? DEFAULT_MEMORY_SETTINGS,
+        share: sessionSettings.share,
+        cache: sessionSettings.cache,
+      },
+      {
+        conversation: this.session,
+        knowledge: this.knowledge(),
+        longTerm: this.longTermFor(name, sessionSettings.memory),
+      },
+      this.config.workflowTiming?.now
     );
+    instance.bindSession(sessionBinding);
+    if (!this.dryBuilding && !templateProbe) {
+      this.purgeExpiredJudgements(name, sessionBinding);
+    }
     this.assertAccessGoverned(name, config.access ?? null, [
       ...declarations.values(),
     ]);
@@ -13622,13 +15206,19 @@ export class Runtime {
     if (plan.autonomy === null || !log) return null;
 
     const level = plan.level;
-    for (const requirement of plan.waived) {
-      log.intent('risk:bypass', name, {
-        requirement,
-        level,
-        written: plan.written,
-      });
-    }
+    const waivers = () => {
+      for (const requirement of plan.waived) {
+        log.intent('risk:bypass', name, {
+          requirement,
+          level,
+          written: plan.written,
+        });
+      }
+    };
+    // Under a load, written when it commits and before any of its events:
+    // a refused load leaves no waiver on the log (ROADMAP P1).
+    if (this.loadHeld !== null) this.loadHeld.intents.push(waivers);
+    else waivers();
     this.autonomousPersonas.add(name);
     this.emit({
       type: 'persona:autonomous',
@@ -13670,6 +15260,337 @@ export class Runtime {
    * program is loaded (ADR-030 D24): a file key with no host key, or a host
    * key with nothing to open, refuses the whole program.
    */
+  /**
+   * ADR-080 D2, D3: `input` is a program `analyze()` accepted and nobody
+   * changed since — or the host vouched for it at this call, which is said on
+   * the event stream. With a digest (the TypeScript target's, C5), the
+   * program must still be, to the byte, the one the digest was taken over.
+   */
+  private assertAnalysedProgram(
+    input: AST.Program,
+    byHost: { readonly digest: string | null } | null
+  ): void {
+    if (byHost === null) {
+      if (!isAnalysed(input)) {
+        throw new WorkflowConfigurationError(
+          'Runtime.load refuses a program analyze() did not accept, or one changed since it was accepted (ADR-080). ' +
+            'Load it with loadProgramFile() or compile(), or call analyze() and act on its errors; ' +
+            "a host that analysed it elsewhere passes load(program, { analysed: 'by-host' })."
+        );
+      }
+      return;
+    }
+    const digest = programDigest(input);
+    if (byHost.digest !== null && byHost.digest !== digest) {
+      throw new WorkflowConfigurationError(
+        'Runtime.load refuses a program whose digest is not the one it was generated with (ADR-080 C5): ' +
+          'it was changed after generation. Regenerate it with pcl gen --target typescript.'
+      );
+    }
+    this.emit({
+      type: 'runtime:load-unanalysed',
+      origin: byHost.digest !== null ? 'generated' : 'host',
+      digest,
+      declarations: input.statements.length,
+    });
+  }
+
+  /**
+   * After a load: the program joins the context an inline workflow is
+   * analysed in (ADR-080 D6) — its origins, or, loaded on the host's word,
+   * the fact that no context can be analysed any more (I2). A name it
+   * declares is held again, and replaces a swap or a save of that name.
+   */
+  private recordLoadedContext(
+    input: AST.Program,
+    byHost: { readonly digest: string | null } | null
+  ): void {
+    const origins = byHost === null ? analysedOrigins(input) : null;
+    if (origins === null || origins.length === 0) {
+      this.contextUnanalysed = true;
+    } else {
+      for (const origin of origins) {
+        if (!this.contextOrigins.includes(origin))
+          this.contextOrigins.push(origin);
+        for (const statement of origin.program.statements) {
+          const name = (statement as { id?: { name?: unknown } }).id?.name;
+          if (typeof name === 'string') {
+            this.contextOverrides.delete(name);
+            this.contextRemoved.delete(name);
+          }
+        }
+      }
+    }
+    this.declarationsChanged();
+  }
+
+  /** Every inline analysis made before this is stale (I1). */
+  private declarationsChanged(): void {
+    this.declarationGeneration += 1;
+    this.contextCleanAt = null;
+  }
+
+  /**
+   * A workflow was saved or deleted: only the inline workflows whose steps
+   * reach it — directly or through another inline workflow — are stale
+   * (I1). The others analysed against the same declarations but this one,
+   * which they cannot depend on: they stay current.
+   */
+  private workflowChanged(changed: string): void {
+    const before = this.declarationGeneration;
+    const inline = new Map<string, AST.WorkflowDeclaration>();
+    for (const name of this.inlineWorkflows) {
+      const decl = this.workflowDeclarations.get(name);
+      if (decl !== undefined) inline.set(name, decl);
+    }
+    const affected = inlineDependents(inline, changed);
+    this.declarationsChanged();
+    for (const [name, decl] of inline) {
+      if (!affected.has(name) && this.inlineGenerations.get(decl) === before) {
+        this.inlineGenerations.set(decl, this.declarationGeneration);
+      }
+    }
+  }
+
+  /**
+   * ADR-080 D6: analyses an inline workflow in the runtime's context — the
+   * programs loaded, as `analyze()` accepted them, the swaps and saves since,
+   * and `declaration` — with every resolution replayed from their journals.
+   * No file is read. On success `declaration` is marked, for this generation
+   * of the runtime's declarations.
+   */
+  private analyseInContext(
+    declaration: AST.WorkflowDeclaration,
+    intent: { readonly save: boolean }
+  ): Result<void, Error> {
+    const name = declaration.id.name;
+    const refuse = (why: string): Result<void, Error> => {
+      this.emit({
+        type: 'workflow:inline',
+        origin: 'inline',
+        action: 'analysed',
+        workflow: name.length <= INLINE_WORKFLOW_LIMITS.maxName ? name : null,
+        digest: null,
+        replaced: false,
+        outcome: 'refused',
+      });
+      return Err(new WorkflowConfigurationError(why));
+    };
+
+    // B1, before any analysis: bounds and an approval's own timeout.
+    const bounds = inlineBoundsRefusal(declaration);
+    if (bounds !== null) {
+      return refuse(`An inline workflow is refused: ${bounds} (ADR-080 D6).`);
+    }
+    // I4: an inline workflow replaces only an inline workflow.
+    const taken = this.inlineNameRefusal(name);
+    if (taken !== null) return refuse(taken);
+    // B2, before any analysis: a runtime keeps at most so many, and evicts
+    // none.
+    if (
+      intent.save &&
+      !this.inlineWorkflows.has(name) &&
+      this.inlineWorkflows.size >= INLINE_WORKFLOW_LIMITS.maxSaved
+    ) {
+      return refuse(
+        `This runtime keeps at most ${INLINE_WORKFLOW_LIMITS.maxSaved} inline workflows, and none is evicted (ADR-080 B2). Delete one first.`
+      );
+    }
+    // I2: a context of accepted programs, unchanged since.
+    if (this.contextUnanalysed) {
+      return refuse(
+        "An inline workflow is refused: this runtime holds a program loaded on the host’s word ({ analysed: 'by-host' }), which no analysis in context can read (ADR-080 D6). Declare the workflow in a file and load it."
+      );
+    }
+    const broken = this.contextOrigins.find((origin) => !originIntact(origin));
+    if (broken !== undefined) {
+      return refuse(
+        'An inline workflow is refused: a program this runtime loaded was changed after it was accepted (ADR-080 C1, D6). Load it again.'
+      );
+    }
+    const replay = replayOptions(this.contextOrigins);
+    if (!replay.ok) {
+      return refuse(
+        `An inline workflow is refused: the programs this runtime loaded resolved ${replay.question} two different ways (ADR-080 D6).`
+      );
+    }
+    const context = {
+      origins: this.contextOrigins,
+      overrides: this.contextOverrides,
+      removed: this.contextRemoved,
+    };
+    // The context alone first, once per generation: an error there is not
+    // the command's, and is said without its content.
+    if (this.contextCleanAt !== this.declarationGeneration) {
+      const alone = analyze(
+        syntheticProgram(contextStatements(context), null),
+        replay.options
+      );
+      if (!alone.ok || alone.value.errors.length > 0) {
+        return refuse(
+          'An inline workflow is refused: the declarations this runtime holds do not analyse together again (ADR-080 D6). Declare the workflow in a file and load it with the others.'
+        );
+      }
+      this.contextCleanAt = this.declarationGeneration;
+    }
+    // Then with the new declaration, in place of the inline workflow it
+    // replaces (I4). The context analysed clean, so every error is the new
+    // declaration's doing — but one that falls on a context declaration (a
+    // composer of the workflow replaced) is said without its content.
+    const without = new Set(this.inlineWorkflows.has(name) ? [name] : []);
+    const analysis = analyze(
+      syntheticProgram(contextStatements(context, without), declaration),
+      replay.options
+    );
+    const errors = analysis.ok ? analysis.value.errors : analysis.error;
+    const own = ownSpans(declaration);
+    if (
+      errors.some((error) => error.span === undefined || !own.has(error.span))
+    ) {
+      return refuse(
+        `An inline workflow is refused: declarations this runtime holds do not analyse with "${name}" (ADR-080 D6, I4). Declare the workflow in a file and load it with the others.`
+      );
+    }
+    if (errors.length > 0 || !isAnalysed(declaration)) {
+      return refuse(
+        `An inline workflow is refused by the analysis (ADR-080 D6): ${errors
+          .slice(0, 3)
+          .map((error) => `${error.code} ${error.message.split('\n')[0]}`)
+          .join('; ')}`
+      );
+    }
+    this.inlineGenerations.set(declaration, this.declarationGeneration);
+    this.emit({
+      type: 'workflow:inline',
+      origin: 'inline',
+      action: 'analysed',
+      workflow: name,
+      digest: programDigest(declaration),
+      replaced: false,
+      outcome: 'accepted',
+    });
+    return Ok(undefined);
+  }
+
+  /**
+   * I4: a save never replaces a workflow a loaded program declared, nor
+   * takes the name of a persona, a team or a router — or null when the name
+   * is free or held by a saved workflow.
+   */
+  private inlineNameRefusal(name: string): string | null {
+    if (this.programWorkflows.has(name) && !this.inlineWorkflows.has(name)) {
+      return `"${name}" is a workflow a loaded program declares: a saved workflow never replaces it (ADR-080 I4). Choose another name.`;
+    }
+    if (
+      this.personas.has(name) ||
+      this.paramPersonas.has(name) ||
+      this.templates.has(name) ||
+      this.teams.has(name) ||
+      this.routerDeclarations.has(name)
+    ) {
+      return `"${name}" names a persona, a team or a router: a saved workflow takes no such name (ADR-080 I4). Choose another name.`;
+    }
+    return null;
+  }
+
+  /** ADR-080 D6, I4, B2, B4: saves a workflow analysed in context. */
+  private saveInlineWorkflow(
+    declaration: AST.WorkflowDeclaration
+  ): Result<{ readonly replaced: boolean }, Error> {
+    const name = declaration.id.name;
+    const stale = this.inlineStaleness(declaration);
+    if (stale !== null) return Err(stale);
+    const replaced = this.inlineWorkflows.has(name);
+    if (
+      !replaced &&
+      this.inlineWorkflows.size >= INLINE_WORKFLOW_LIMITS.maxSaved
+    ) {
+      this.emit({
+        type: 'workflow:inline',
+        origin: 'inline',
+        action: 'saved',
+        workflow: name,
+        digest: null,
+        replaced: false,
+        outcome: 'refused',
+      });
+      return Err(
+        new WorkflowConfigurationError(
+          `This runtime keeps at most ${INLINE_WORKFLOW_LIMITS.maxSaved} inline workflows, and none is evicted (ADR-080 B2). Delete one first.`
+        )
+      );
+    }
+    try {
+      this.saveWorkflow(declaration);
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    }
+    this.inlineWorkflows.add(name);
+    // The save is itself the change: this declaration is current for the
+    // generation it opened, and every other inline analysis is stale (I1).
+    this.inlineGenerations.set(declaration, this.declarationGeneration);
+    this.emit({
+      type: 'workflow:inline',
+      origin: 'inline',
+      action: 'saved',
+      workflow: name,
+      digest: programDigest(declaration),
+      replaced,
+      outcome: 'accepted',
+    });
+    return Ok({ replaced });
+  }
+
+  /**
+   * I1: an inline declaration analysed against declarations that changed
+   * since is refused — never run on a stale analysis. Null when current, or
+   * when the declaration is not an inline one.
+   */
+  private inlineStaleness(
+    declaration: AST.WorkflowDeclaration
+  ): WorkflowConfigurationError | null {
+    const generation = this.inlineGenerations.get(declaration);
+    if (generation === undefined || generation === this.declarationGeneration) {
+      return null;
+    }
+    return new WorkflowConfigurationError(
+      `Workflow "${declaration.id.name}" was analysed against declarations this runtime has changed since (ADR-080 I1): re-save the workflow.`
+    );
+  }
+
+  /**
+   * Every router and team of a program, modules included, held to the shape
+   * `loadRouter` and `loadTeam` refuse — here, before anything is installed.
+   */
+  private assertGroupShapes(
+    statements: readonly AST.Statement[],
+    namespace: string
+  ): void {
+    for (const stmt of statements) {
+      if (stmt.kind === 'ModuleDeclaration') {
+        const name = stmt.id.name;
+        this.assertGroupShapes(
+          stmt.body,
+          namespace === '' ? name : `${namespace}::${name}`
+        );
+        continue;
+      }
+      if (
+        stmt.kind !== 'RouterDeclaration' &&
+        stmt.kind !== 'TeamDeclaration'
+      ) {
+        continue;
+      }
+      const name =
+        namespace === '' ? stmt.id.name : `${namespace}::${stmt.id.name}`;
+      const refusal =
+        stmt.kind === 'RouterDeclaration'
+          ? routerShapeRefusal(stmt, name)
+          : teamShapeRefusal(stmt, name);
+      if (refusal !== null) throw refusal;
+    }
+  }
+
   private assertAutonomyKeys(statements: readonly AST.Statement[]): void {
     const declared = autonomousPersonasIn(statements);
     if (declared.length > 0 && this.config.allowAutonomous !== true) {
@@ -13752,7 +15673,7 @@ export class Runtime {
     granted: ReadonlySet<string>,
     autonomy: AutonomyGrant | null
   ): ApprovalSetup | null {
-    this.assertApprovalBlocksWellFormed(name, namespace, decl, effective);
+    this.assertApprovalBlocksWellFormed(name, decl, effective);
     const policy = effective.approvals;
     if (policy === null || policy.entries.length === 0) return null;
 
@@ -13829,19 +15750,14 @@ export class Runtime {
    */
   private assertApprovalBlocksWellFormed(
     name: string,
-    namespace: string,
     decl: AST.PersonaDeclaration,
     effective: EffectivePersona
   ): void {
-    const levels = [
-      decl,
-      // An unresolvable ancestor is refused earlier, by assertInheritanceSound.
-      ...effective.ancestry.map((ancestor) =>
-        this.resolvePersonaDeclaration(ancestor, namespace)
-      ),
-    ];
+    // The ancestors the inheritance merged, never their names resolved again
+    // from this persona's module: a grandparent named from its own module is
+    // another persona, or none, from here (ADR-041 D3).
+    const levels = [decl, ...effective.ancestors];
     for (const level of levels) {
-      if (level === null) continue;
       const [problem] = ownApproval(level)?.problems ?? [];
       if (problem === undefined) continue;
       const where =
@@ -13948,6 +15864,11 @@ export class Runtime {
       ancestry: effective.ancestry,
       members: effective.members.map((entry) => entry.member),
       requires: effective.requires,
+      // What each entry composes, not only how it is written: a re-declared
+      // skill changes the decider's checks under the same `requires(...)`.
+      fragments: effective.requires.map((entry) =>
+        this.composedFragmentOf(entry, this.namespaceOfDeclared(key))
+      ),
       access: effective.access,
       approvals: effective.approvals,
       lock: effective.lock,
@@ -14411,6 +16332,11 @@ export class Runtime {
     namespace = '',
     interfaces: readonly InterfaceReplacement[] = []
   ): Result<void, Error> {
+    const unanalysed = unanalysedDeclarationRefusal(
+      decls,
+      'Runtime.canReplacePersonas'
+    );
+    if (unanalysed !== null) return Err(unanalysed);
     const batch = this.qualifyBatch(decls, namespace);
     if (!batch.ok) return batch;
 
@@ -14823,6 +16749,55 @@ export class Runtime {
      */
     interfaces: readonly InterfaceReplacement[] = []
   ): Result<readonly PersonaSwap[], Error> {
+    // Each declaration one that analyze() accepted, unchanged since
+    // (ADR-080 D2, C1): the swap is a load of one declaration.
+    const unanalysed = unanalysedDeclarationRefusal(
+      decls,
+      'Runtime.replacePersonas'
+    );
+    if (unanalysed !== null) return Err(unanalysed);
+    // One transaction, like a load (ROADMAP P1): a batch refused part-way —
+    // its third entry after the first two were built — leaves no risk
+    // record, waiver, audit policy or event of the first two behind.
+    const swapped = this.atomically(
+      () => this.swapDeclarations(decls, namespace, interfaces),
+      (result) => !result.ok
+    );
+    if (swapped.ok && namespace === '') {
+      // The context of an inline analysis holds the swapped declarations in
+      // their accepted form, and every inline analysis before is stale
+      // (ADR-080 D6, I1).
+      for (const decl of decls) {
+        const accepted = originStatement(
+          analysedOrigins(decl) ?? [],
+          decl.id.name,
+          'PersonaDeclaration'
+        );
+        if (accepted !== null)
+          this.contextOverrides.set(decl.id.name, accepted);
+        else this.contextUnanalysed = true;
+      }
+      this.declarationsChanged();
+    } else if (swapped.ok) {
+      // A swap inside a module: its accepted form is not a top-level one,
+      // so no context can reproduce it — closed (I2).
+      this.contextUnanalysed = true;
+      this.declarationsChanged();
+    }
+    return swapped;
+  }
+
+  /**
+   * The swap itself, for a batch whose provenance is already settled: the
+   * public entry above checks the analysis mark; `load`, which re-declares a
+   * loaded persona as a swap, has checked its program (or the host vouched
+   * for it, ADR-080 D3) before it reaches here.
+   */
+  private swapDeclarations(
+    decls: readonly AST.PersonaDeclaration[],
+    namespace: string,
+    interfaces: readonly InterfaceReplacement[] = []
+  ): Result<readonly PersonaSwap[], Error> {
     // A template swap's revalidated values live for this swap only (D11).
     try {
       return this.replacePersonasNow(decls, namespace, interfaces);
@@ -14905,6 +16880,31 @@ export class Runtime {
             ? this.installTemplateSwap(swap)
             : this.installSwap(swap);
       teams.set(swap.name, new Set(touched));
+    }
+    // A calque the new declaration no longer permits was cut down while the
+    // replacement was built, before anything listened to it: announced here
+    // (ADR-020 A1.7, C19).
+    for (const swap of prepared) {
+      const rebuilt =
+        swap.kind === 'variants'
+          ? swap.instances
+          : swap.kind === 'instance'
+            ? [swap]
+            : [];
+      for (const instance of rebuilt) {
+        if (instance.memoryCleared !== true) continue;
+        const ops = instance.instance.getState().memory.overlay?.ops ?? [];
+        this.emit({
+          type: 'persona:memory-managed',
+          persona: instance.name,
+          operation: 'clear',
+          outcome: 'cleared',
+          reason: 'settings-removed',
+          threadOps: threadOpCount(ops),
+          rules: ruleCount(ops),
+          touchesFloor: false,
+        });
+      }
     }
 
     const swaps: PersonaSwap[] = [];
@@ -15580,6 +17580,9 @@ export class Runtime {
         instance.releaseJudgementsFromDisk();
         if (!staying.has(instance)) instance.deactivate();
       });
+      // Its conversation is emptied: a cede point of its lineage (ADR-020
+      // D4), so nothing it held comes back through an earlier handover.
+      this.session.recordRelease(instance.getState().name);
     }
     for (const instance of joining) {
       if (!instance.getState().active)
@@ -15688,6 +17691,9 @@ export class Runtime {
       overridden,
       messagesKept: before.memory.shortTerm.length,
       active: before.active,
+      memoryCleared:
+        (before.memory.overlay?.ops.length ?? 0) >
+        (replacement.getState().memory.overlay?.ops.length ?? 0),
     };
   }
 
@@ -16097,6 +18103,11 @@ export class Runtime {
       throw new Error(`Maximum teams reached: ${this.config.maxTeams}`);
     }
 
+    // `load` refuses this before anything moves; repeated here for a team
+    // loaded by any other path (ADR-076 C3).
+    const shapeRefusal = teamShapeRefusal(decl, name);
+    if (shapeRefusal !== null) throw shapeRefusal;
+
     // Before anything of the team is built (ADR-067 U5): a team's members,
     // merge and weights — a pinned table's digest included — are attested
     // like a persona's identity.
@@ -16437,15 +18448,10 @@ export class Runtime {
       throw new WorkflowConfigurationError(`Duplicate router: ${name}`);
     }
 
-    // Re-checked here as well as in the analyzer, for the reason ADR-002 A1
-    // gives: an AST can be built programmatically or loaded without analysis,
-    // and a router with no fallback would then return nothing on the first
-    // unanticipated request — the exact failure D4 exists to prevent.
-    if (decl.fallback === null) {
-      throw new WorkflowConfigurationError(
-        `Router "${name}" declares no fallback, so a request matching no rule would reach nobody (E_SEMANTIC_047)`
-      );
-    }
+    // `load` refuses this before anything moves; repeated here for a router
+    // loaded by any other path.
+    const refusal = routerShapeRefusal(decl, name);
+    if (refusal !== null) throw refusal;
 
     this.routerDeclarations.set(name, decl);
     this.executableRouters.set(
@@ -16494,6 +18500,8 @@ export class Runtime {
     const output = this.assertWorkflowOutput(name, decl);
     this.assertGateVerifiersRegistered(name, decl);
     this.workflowDeclarations.set(name, decl);
+    // A loaded program's workflow: a save never replaces it (ADR-080 I4).
+    this.programWorkflows.add(name);
     const executable = canonicalWorkflow(
       decl,
       this.referenceResolver(namespace)
@@ -16614,9 +18622,8 @@ export class Runtime {
   /**
    * The member one step argument names (ADR-043 D7): an enum member written
    * in the step — its enum compared with the parameter's by key, which the
-   * load canonicalised — or `input.<field>`, whose value (an enum-typed
-   * input holds the enum's values, as every value of that type does) maps
-   * back to the one member that has it. Anything else is refused.
+   * load canonicalised — or `input.<field>`, which holds a member's name, as
+   * an enum-typed input does (F-U4). Anything else is refused.
    */
   private stepMember(
     name: string,
@@ -16645,14 +18652,15 @@ export class Runtime {
       return refuse('not-a-member');
     }
     if (value.object.kind === 'Identifier' && value.object.name === 'input') {
+      // An enum-typed input holds a member's **name** (ADR-043 D7, F-U4):
+      // handed to the parameter as it is, never mapped from a value.
       const field =
         typeof input === 'object' && input !== null && !Array.isArray(input)
           ? (input as Record<string, unknown>)[value.property.name]
           : undefined;
-      for (const [member, memberValue] of spec.members) {
-        if (memberValue === field) return member;
-      }
-      return refuse('not-a-member');
+      return typeof field === 'string' && spec.members.has(field)
+        ? field
+        : refuse('not-a-member');
     }
     if (
       value.object.kind === 'Identifier' &&
@@ -16918,6 +18926,17 @@ export class Runtime {
       'Runtime.saveWorkflow',
       (message) => new WorkflowConfigurationError(message)
     );
+    // A workflow that analyze() accepted, unchanged since (ADR-080 D2, C1).
+    const unanalysed = unanalysedDeclarationRefusal(
+      [decl],
+      'Runtime.saveWorkflow'
+    );
+    if (unanalysed !== null) throw unanalysed;
+    // An inline declaration analysed against declarations changed since is
+    // refused (ADR-080 I1). The rule on names a command may save under
+    // (I4) is the command language's: saveInlineWorkflow and workflow import.
+    const stale = this.inlineStaleness(decl);
+    if (stale !== null) throw stale;
     // A saved workflow names its agent deciders under the same checks a
     // loaded one does (ADR-038): pinned before anything is replaced.
     const agents = this.pinWorkflowAgents(decl.id.name, '', decl);
@@ -16937,6 +18956,17 @@ export class Runtime {
       reading: output,
     });
     this.workflowAgents.set(decl.id.name, agents);
+    // The context of an inline analysis holds it in its accepted form
+    // (ADR-080 D6), and every inline analysis before is stale (I1).
+    const accepted = originStatement(
+      analysedOrigins(decl) ?? [],
+      decl.id.name,
+      'WorkflowDeclaration'
+    );
+    if (accepted !== null) this.contextOverrides.set(decl.id.name, accepted);
+    else this.contextUnanalysed = true;
+    this.contextRemoved.delete(decl.id.name);
+    this.workflowChanged(decl.id.name);
     return { replaced };
   }
 
@@ -16947,6 +18977,12 @@ export class Runtime {
     // Its input reading goes with it: left behind, a declaration handed in
     // later under the same name would be checked against a deleted type.
     this.workflowInputs.delete(name);
+    // Gone from the context of an inline analysis too (ADR-080 D6).
+    this.contextOverrides.delete(name);
+    this.contextRemoved.add(name);
+    this.workflowChanged(name);
+    this.inlineWorkflows.delete(name);
+    this.programWorkflows.delete(name);
     return this.workflowDeclarations.delete(name);
   }
 
@@ -17042,6 +19078,9 @@ export class Runtime {
     if (team.sealedBy() !== null) throw this.sealRefusal(team, 'unloadTeam');
     this.teams.delete(name);
     this.emit({ type: 'team:disbanded', team: team.getState() });
+    // Gone from the context of an inline analysis too (ADR-080 D6).
+    this.contextRemoved.add(name);
+    this.declarationsChanged();
     return true;
   }
 
@@ -17157,6 +19196,32 @@ export class Runtime {
         `Persona "${persona}" declares memory { store: disk(…) } that cannot be opened: ${error instanceof Error ? error.message : String(error)}`
       );
     }
+  }
+
+  /**
+   * Deletes what retention removed from `persona`'s `store: disk(…)`, and
+   * journals it (ADR-083). Under a load, when it commits — with its audit
+   * intents, before its events — so a refused load deletes nothing.
+   */
+  private purgeExpiredJudgements(
+    persona: string,
+    binding: PersonaSessionBinding
+  ): void {
+    const purge = () => {
+      const entries = binding.purgeExpired();
+      if (entries === 0) return;
+      this.emit({
+        type: 'persona:memory-written',
+        persona,
+        operation: 'expire',
+        slot: 'judgements',
+        entries,
+        conversation: 0,
+        durable: true,
+      });
+    };
+    if (this.loadHeld !== null) this.loadHeld.intents.push(purge);
+    else purge();
   }
 
   private async publishKnowledge(
@@ -17438,10 +19503,14 @@ export class Runtime {
    * Journals an event's outcome, as the minimised summary every logger gets.
    * A write that fails leaves the log failed — every later intent is refused —
    * and is reported as an `error` event to the handlers, never to the log.
+   *
+   * Resolved now, written when the returned function runs: an event a load
+   * holds back is journalled under the policy it was emitted under — a
+   * variant's deactivation under the policy its retirement then removes.
    */
-  private journal(event: RuntimeEvent): void {
+  private journalEntry(event: RuntimeEvent): () => void {
     const log = this.config.audit;
-    if (!log) return;
+    if (!log) return () => undefined;
     const summary = describeRuntimeEvent(event);
     // Every persona the event concerns — a handover has two — and the
     // strictest of their policies applies.
@@ -17457,26 +19526,39 @@ export class Runtime {
       : concerned
           .map((name) => this.auditPolicyOf(name))
           .reduce(strictest, this.auditPolicyOf(null));
-    try {
-      log.event(event.type, entity, summary.data, policy);
-    } catch (error) {
-      if (event.type === 'error') return;
-      dispatchRuntimeEvent(
-        this.eventHandlers,
-        {
-          type: 'error',
-          error: error instanceof Error ? error : new Error(String(error)),
-          context: { event: event.type, audit: 'unavailable' },
-        },
-        (handlerError) => console.error('Event handler error:', handlerError)
-      );
-    }
+    return () => {
+      try {
+        log.event(event.type, entity, summary.data, policy);
+      } catch (error) {
+        if (event.type === 'error') return;
+        dispatchRuntimeEvent(
+          this.eventHandlers,
+          {
+            type: 'error',
+            error: error instanceof Error ? error : new Error(String(error)),
+            context: { event: event.type, audit: 'unavailable' },
+          },
+          (handlerError) => console.error('Event handler error:', handlerError)
+        );
+      }
+    };
   }
 
   private emit(event: RuntimeEvent): void {
+    const journal = this.journalEntry(event);
+    // A load's events wait for it to commit (ROADMAP P1): a refused load
+    // journals nothing, reaches no handler and triggers no hook.
+    if (this.loadHeld !== null) {
+      this.loadHeld.events.push({ event, journal });
+      return;
+    }
+    this.deliver(event, journal);
+  }
+
+  private deliver(event: RuntimeEvent, journal: () => void): void {
     // On disk before any handler sees it (ADR-029): a handler that acts on an
     // event acts on one the log already holds.
-    this.journal(event);
+    journal();
     dispatchRuntimeEvent(this.eventHandlers, event, (error, failed) => {
       // A handler that fails on an error event must not trigger another one.
       if (failed.type === 'error') {
@@ -17759,6 +19841,13 @@ export * from './snapshot.js';
 
 // Export Event System (Phase 2)
 export * from './events/index.js';
+// What `createDatabaseAdapter({ costCalculator })` takes, handed out beside it.
+export {
+  CostCalculator,
+  KNOWN_MODEL_PRICING,
+  type CostBreakdown,
+  type ModelPricing,
+} from './providers/cost-tracker.js';
 
 // Governed execution (ADR-003): failure classes, gates, policies
 export * from './workflow/errors.js';

@@ -16,7 +16,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../../src/parser';
 import {
   createRuntime,
   type Message,
@@ -41,6 +40,7 @@ import {
   DEFAULT_MEMORY_SETTINGS,
   type MemorySettings,
 } from '../../../src/compose/session-settings';
+import { parseAnalysed } from '../../helpers/analysed';
 
 function message(content: string, from: string | null = null): Message {
   return {
@@ -54,8 +54,8 @@ function message(content: string, from: string | null = null): Message {
 }
 
 function setUp(source: string, script: Script) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   const provider = new ScriptedProvider({ script });
   const sent: GenerationRequest[] = [];

@@ -106,7 +106,7 @@ highlighted so a legacy body remains readable while the server reports it.")
     "on_violation" "on_stream" "on_failure" "when" "description"
     "instructions" "items" "category" "examples" "tools" "dependencies"
     "gate" "access" "audit_values" "subject" "request" "images" "route" "memory"
-    "share" "retrieval" "cache" "approval" "role" "agent" "requester" "state_machine"
+    "share" "retrieval" "meta" "cache" "approval" "role" "agent" "requester" "state_machine"
     "initial" "max_transitions" "states" "transitions" "on_transition" "run"
     "outcomes" "arms" "assign_by" "seed" "calibration" "on_low_confidence" "table")
   "Words the lexer does not reserve but the parser gives a meaning.

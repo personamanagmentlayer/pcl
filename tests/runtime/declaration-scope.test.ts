@@ -14,13 +14,13 @@
 
 import type * as AST from '../../src/ast';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { analyze } from '../../src/semantic';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 function programOf(source: string, analysed = true): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   if (analysed) {
     const analysis = analyze(parsed.value.program);
@@ -95,34 +95,40 @@ module A {
 });
 
 describe('scenario 16 — a path to a member that is not exported fails the load', () => {
-  it('with the analyzer’s code, for an AST nobody analysed', () => {
+  itByHost('with the analyzer’s code, for an AST nobody analysed', () => {
     const program = programOf(
       `module Review { persona Critic { intent: "c" } }
 team T { members: [Review::Critic] }`,
       false
     );
-    expect(() => createRuntime().load(program)).toThrow(/E_SEMANTIC_137/);
-    expect(() => createRuntime().load(program)).toThrow(
+    expect(() => createRuntime().load(program, hostVouched())).toThrow(
+      /E_SEMANTIC_137/
+    );
+    expect(() => createRuntime().load(program, hostVouched())).toThrow(
       /'Critic' is declared in module Review but not exported/
     );
   });
 
-  it('as does a path through a persona', () => {
+  itByHost('as does a path through a persona', () => {
     const program = programOf(
       `persona Critic { intent: "c" }
 persona P extends Critic::X { intent: "p" }`,
       false
     );
-    expect(() => createRuntime().load(program)).toThrow(/E_SEMANTIC_137/);
+    expect(() => createRuntime().load(program, hostVouched())).toThrow(
+      /E_SEMANTIC_137/
+    );
   });
 
-  it('and a module declared twice (E_SEMANTIC_104)', () => {
+  itByHost('and a module declared twice (E_SEMANTIC_104)', () => {
     const program = programOf(
       `module A { persona X { intent: "x" } }
 module A { persona Y { intent: "y" } }`,
       false
     );
-    expect(() => createRuntime().load(program)).toThrow(/E_SEMANTIC_104/);
+    expect(() => createRuntime().load(program, hostVouched())).toThrow(
+      /E_SEMANTIC_104/
+    );
   });
 });
 

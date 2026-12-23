@@ -4,7 +4,8 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  *
  * Six codes in the team family — `E_SEMANTIC_001` duplicate member,
- * `002` primary outside the members, `003` quorum, `004` circular reference,
+ * `002` primary outside the members, `003` quorum, `004` circular reference
+ * (since 2026-12-20 `232`, a member that is a team, which subsumes it),
  * `009` conflict order, and the zero-spawn case of `005` — were emitted by
  * `src/semantic/index.ts` and asserted by **nothing**. `validateTeamQuorum`
  * (`src/semantic/index.ts:4018`) and `validateTeamConflict` (`:4057`) were cold
@@ -207,48 +208,45 @@ describe('a conflict order covers the members and nothing else', () => {
   });
 });
 
-describe('a team cannot contain itself', () => {
-  it('refuses a team that lists itself as a member', () => {
+/**
+ * A team's members are personas (E_SEMANTIC_232, user decision 2026-12-20):
+ * the runtime runs personas and has no execution for a team inside a team.
+ * Refusing the member where it is written refuses every cycle of teams too —
+ * the separate cycle pass that answered E_SEMANTIC_004 on `team T {` is gone,
+ * and the code now names workflow composition cycles only.
+ */
+describe('a team member cannot be a team', () => {
+  it('refuses a team that lists itself, at the reference', () => {
     const source = `${PERSONAS}team T { members: [Alpha, T] }`;
     const { errors } = analysisOf(source);
 
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_CIRCULAR_REFERENCE]);
-    expect(errors[0].span?.start.offset).toBe(offsetOf(source, 'team T'));
+    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_NESTED_TEAM]);
+    expect(errors[0].span?.start.offset).toBe(offsetOf(source, 'T]'));
     expect(errors[0].message).toContain(
-      'Circular team reference detected: T -> T'
+      'T is a team, not a persona — nested teams are not supported'
     );
-    expect(errors[0].message).toContain('directly or through another team');
   });
 
-  /**
-   * A cycle through a second team is reported from both ends: each team is
-   * analyzed in turn and each one is genuinely unusable, so each gets a
-   * diagnostic on its own declaration rather than one report on whichever
-   * team happened to be visited first.
-   */
-  it('refuses a cycle that runs through another team, from both declarations', () => {
+  it('refuses a cycle through another team at each team member, once each', () => {
     const source = `${PERSONAS}team T1 { members: [Alpha, T2] }\nteam T2 { members: [Beta, T1] }`;
     const { errors } = analysisOf(source);
 
     expect(codes(errors)).toEqual([
-      ErrorCode.SEMANTIC_CIRCULAR_REFERENCE,
-      ErrorCode.SEMANTIC_CIRCULAR_REFERENCE,
+      ErrorCode.SEMANTIC_NESTED_TEAM,
+      ErrorCode.SEMANTIC_NESTED_TEAM,
     ]);
-    expect(errors[0].span?.start.offset).toBe(offsetOf(source, 'team T1'));
-    expect(errors[1].span?.start.offset).toBe(offsetOf(source, 'team T2'));
-    expect(errors[0].message).toContain(
-      'Circular team reference detected: T1 -> T2 -> T1'
-    );
-    expect(errors[1].message).toContain(
-      'Circular team reference detected: T2 -> T1 -> T2'
-    );
+    expect(errors[0].span?.start.offset).toBe(offsetOf(source, 'T2]'));
+    expect(errors[1].span?.start.offset).toBe(offsetOf(source, 'T1]'));
   });
 
-  it('accepts a team nested in another team without a cycle', () => {
-    const { errors } = analysisOf(
-      `${PERSONAS}team Inner { members: [Alpha] }\nteam Outer { members: [Beta, Inner] }`
-    );
+  it('refuses a team nested in another team without a cycle', () => {
+    const source = `${PERSONAS}team Inner { members: [Alpha] }\nteam Outer { members: [Beta, Inner] }`;
+    const { errors } = analysisOf(source);
 
-    expect(errors).toEqual([]);
+    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_NESTED_TEAM]);
+    expect(errors[0].span?.start.offset).toBe(offsetOf(source, 'Inner]'));
+    expect(errors[0].message).toContain(
+      "list Inner's members in team Outer instead, or name Inner as its own step in a workflow"
+    );
   });
 });

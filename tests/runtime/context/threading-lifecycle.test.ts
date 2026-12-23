@@ -404,6 +404,50 @@ describe('mergeThreads', () => {
 
     expect(merged!.messages).toHaveLength(1);
   });
+
+  it('at maxThreads, evicts no thread it was not asked to merge', () => {
+    const threads = manage({ autoSummarize: false, maxThreads: 3 });
+    const bystander = threads.createThread('Analyst', { n: 'bystander' });
+    const first = threads.createThread('Analyst');
+    const second = threads.createThread('Analyst');
+    threads.addMessage(first.id, message({ content: 'a' }));
+    threads.addMessage(second.id, message({ content: 'b' }));
+
+    const merged = threads.mergeThreads([first.id, second.id]);
+
+    expect(threads.getThread(bystander.id)).toBeDefined();
+    expect(
+      threads
+        .getPersonaThreads('Analyst')
+        .map((t) => t.id)
+        .sort()
+    ).toEqual([bystander.id, merged!.id].sort());
+  });
+
+  it('merges a thread named twice once, without duplicating it', () => {
+    const threads = manage({ autoSummarize: false });
+    const thread = threads.createThread('Analyst');
+    threads.addMessage(thread.id, message({ content: 'only' }));
+
+    const merged = threads.mergeThreads([thread.id, thread.id]);
+
+    expect(merged!.messages.map((m) => m.content)).toEqual(['only']);
+  });
+
+  it('refuses a merge past maxMessagesPerThread and keeps the sources', () => {
+    const threads = manage({ autoSummarize: false, maxMessagesPerThread: 2 });
+    const first = threads.createThread('Analyst');
+    const second = threads.createThread('Analyst');
+    threads.addMessage(first.id, message({ content: 'a1' }));
+    threads.addMessage(first.id, message({ content: 'a2' }));
+    threads.addMessage(second.id, message({ content: 'b1' }));
+
+    expect(() => threads.mergeThreads([first.id, second.id])).toThrow(
+      'Merging these threads would hold 3 messages; maxMessagesPerThread is 2'
+    );
+    expect(threads.getThread(first.id)?.messages).toHaveLength(2);
+    expect(threads.getThread(second.id)?.messages).toHaveLength(1);
+  });
 });
 
 describe('splitThread', () => {
@@ -459,6 +503,45 @@ describe('splitThread', () => {
     const threads = manage({ autoSummarize: false });
 
     expect(threads.splitThread('no-such-thread', 1)).toBe(null);
+  });
+
+  it.each([1.5, Number.NaN])('refuses a split index of %s', (index) => {
+    const threads = manage({ autoSummarize: false });
+    const thread = threads.createThread('Analyst');
+    for (const content of ['one', 'two', 'three']) {
+      threads.addMessage(thread.id, message({ content }));
+    }
+
+    expect(threads.splitThread(thread.id, index)).toBe(null);
+    expect(threads.getThread(thread.id)?.messages).toHaveLength(3);
+  });
+
+  it('at maxThreads, refuses rather than evict a thread nobody named', () => {
+    const threads = manage({ autoSummarize: false, maxThreads: 2 });
+    const bystander = threads.createThread('Analyst');
+    const thread = threads.createThread('Analyst');
+    threads.addMessage(thread.id, message({ content: 'one' }));
+    threads.addMessage(thread.id, message({ content: 'two' }));
+
+    expect(() => threads.splitThread(thread.id, 1)).toThrow(
+      'Splitting this thread would give persona "Analyst" 3 threads; maxThreads is 2'
+    );
+    expect(threads.getThread(bystander.id)).toBeDefined();
+    expect(threads.getThread(thread.id)?.messages).toHaveLength(2);
+  });
+
+  it('one below maxThreads, splits without evicting anything', () => {
+    const threads = manage({ autoSummarize: false, maxThreads: 3 });
+    const bystander = threads.createThread('Analyst');
+    const thread = threads.createThread('Analyst');
+    threads.addMessage(thread.id, message({ content: 'one' }));
+    threads.addMessage(thread.id, message({ content: 'two' }));
+
+    const split = threads.splitThread(thread.id, 1);
+
+    expect(threads.getThread(bystander.id)).toBeDefined();
+    expect(threads.getPersonaThreads('Analyst')).toHaveLength(3);
+    expect(split!.map((t) => t.messages.length)).toEqual([1, 1]);
   });
 });
 

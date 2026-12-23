@@ -1,0 +1,70 @@
+[build-system]
+# ADR-073 D7 names hatchling. It is not installed on this host and the host has no
+# route to a package index: an external blocker, recorded in the ADR. setuptools
+# builds the same wheel (`py -3.13 -m build --no-isolation --wheel sdk/python`).
+requires = ["setuptools>=70.2"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pcl-sdk"
+# In lockstep with the engine it embeds (ADR-073 D7): `pcl-sdk==X.Y.Z` carries
+# `@pcl/sdk@X.Y.Z`. `tests/test_packaging.py` pins this to `_version.py` and to
+# the root package.json.
+version = "26.2.2"
+description = "PCL for Python: a native SDK around the single PCL engine (import pcl_sdk)."
+readme = "README.md"
+requires-python = ">=3.13"
+license = { text = "Apache-2.0" }
+authors = [{ name = "PCL" }]
+keywords = ["pcl", "persona", "llm", "orchestration", "sdk"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3 :: Only",
+  "Typing :: Typed",
+]
+# The core is the standard library only (ADR-073 D4 amended L).
+dependencies = []
+
+[project.optional-dependencies]
+# RemoteRuntime and RegistryClient need an asynchronous HTTP client the standard
+# library does not have: named and pinned, in the SBOM, never written by hand.
+remote = ["httpx==0.28.1"]
+test = [
+  "pytest>=9.0",
+  "pytest-asyncio>=1.3",
+  "httpx==0.28.1",
+  "cryptography>=46",
+  "mypy>=1.19",
+]
+
+# No console script: a `pcl` command would shadow the npm CLI (ADR-073 D4 amended K).
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pcl_sdk = ["py.typed", "_engine/*"]
+
+[tool.mypy]
+strict = true
+python_version = "3.13"
+mypy_path = "src"
+packages = ["pcl_sdk"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+  "engine: needs the real engine (set PCL_TEST_ENGINE_DIR, or build dist/engine/<platform>-<arch>)",
+  "windows: runs on Windows only",
+  "posix: runs on Linux and macOS only (CI only on this host)",
+]

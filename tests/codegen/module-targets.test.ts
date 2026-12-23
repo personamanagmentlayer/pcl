@@ -113,7 +113,9 @@ describe('scenario 27 — TypeScript', () => {
       // generated workflow reads of it. The SDK's own type is held by
       // tests/codegen/generated-workflow-execution.test.ts.
       'type $PclRuntime = {\n' +
-      '  load(program: unknown): void;\n' +
+      // ADR-080: the generated module vouches for the program it embeds and
+      // passes its digest, so the stub takes the same two arguments.
+      '  load(program: unknown, options?: { analysed: "by-host"; digest?: string }): void;\n' +
       '  on(handler: (event: { type: string; workflow: { id: string; currentStep: number } }) => void): () => void;\n' +
       '  runWorkflow(name: string, input: unknown, options?: object): Promise<{ ok: true; value: unknown } | { ok: false; error: Error }>;\n' +
       '};\n';

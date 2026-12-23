@@ -17,7 +17,6 @@ import { CommandExecutor, parseCommand } from '../../src/commands';
 import { executeState } from '../../src/commands/families/state';
 import { CommandSession } from '../../src/commands/session';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
-import { parse } from '../../src/parser';
 import {
   createPersona,
   createRuntime,
@@ -29,6 +28,7 @@ import {
 } from '../../src/runtime';
 import { describeRuntimeEvent } from '../../src/runtime/events/summary';
 import { TokenBudget } from '../../src/runtime/token-budget';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 // Free is declared — and so iterated — before Sealed: a command applied to
 // every active persona would change Free before reaching the lock, which is
@@ -52,8 +52,8 @@ team Open {
 `;
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -137,16 +137,20 @@ describe('a locked persona is installed in its declared state', () => {
     expectLocked(() => child.configure({ tone: 'casual' }), 'configure');
   });
 
-  it('refuses lock: false under a locked parent even without the analyzer', () => {
-    const runtime = createRuntime();
-    expect(() =>
-      runtime.load(
-        program(
-          'persona Base { intent: "x" lock: "seal" }\npersona Child extends Base { intent: "y" lock: false }'
+  itByHost(
+    'refuses lock: false under a locked parent even without the analyzer',
+    () => {
+      const runtime = createRuntime();
+      expect(() =>
+        runtime.load(
+          program(
+            'persona Base { intent: "x" lock: "seal" }\npersona Child extends Base { intent: "y" lock: false }'
+          ),
+          hostVouched()
         )
-      )
-    ).toThrow(/E_SEMANTIC_074/);
-  });
+      ).toThrow(/E_SEMANTIC_074/);
+    }
+  );
 });
 
 describe('D2 — PersonaInstance', () => {
@@ -420,10 +424,13 @@ describe('D8 — a locked member seals its team', () => {
     ).toEqual(['Sealed', 'Free']);
   });
 
-  it('load refuses a program re-declaring a sealed team', () => {
+  itByHost('load refuses a program re-declaring a sealed team', () => {
     const { runtime } = sealed();
     expect(() =>
-      runtime.load(program('team Review { members: [Free] merge: vote }'))
+      runtime.load(
+        program('team Review { members: [Free] merge: vote }'),
+        hostVouched()
+      )
     ).toThrow(LockedPersonaError);
     expect(runtime.getTeam('Review')!.getState().config.mergeMode).toBe(
       'consensus'

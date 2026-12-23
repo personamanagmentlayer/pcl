@@ -20,9 +20,9 @@ import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { PclServer } from '../../src/mcp/server/pcl-server';
 import { MCP_VERSION, McpMethod } from '../../src/mcp/types/mcp';
 import type { McpResponse } from '../../src/mcp/types/mcp';
-import { parse } from '../../src/parser';
 import { createRuntime, type Runtime } from '../../src/runtime';
 import { resultOf, textOf, toolResultOf } from '../helpers/jsonrpc';
+import { parseAnalysed } from '../helpers/analysed';
 
 const SOURCE = `
 enum Language { TypeScript = "TypeScript", Python = "Python" }
@@ -52,8 +52,8 @@ const VARIANTS = [
 const DEFAULT = 'Reviewer[language=TypeScript,rigor=Quick]';
 
 function program(): AST.Program {
-  const parsed = parse(SOURCE);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(SOURCE);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }

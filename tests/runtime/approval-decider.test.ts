@@ -12,7 +12,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import {
   createRuntime,
@@ -45,6 +44,7 @@ import {
 } from '../../src/runtime/workflow/errors';
 import type * as AST from '../../src/ast';
 import { MemorySink } from '../audit/helpers';
+import { parseAnalysed, itByHost, hostVouched } from '../helpers/analysed';
 
 const CAPABILITIES = `capability Deploy {
   input { target: String }
@@ -84,8 +84,8 @@ const REFUSED =
   '{"verdict":"refused","rationale":"production is outside the window"}';
 
 function program(source: string, analysed = true): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   if (analysed) {
     const analysis = analyze(parsed.value.program);
@@ -179,7 +179,7 @@ function setUp(
   runtime.on((event) => {
     events.push(event);
   });
-  runtime.load(program(source, analysed));
+  runtime.load(program(source, analysed), hostVouched());
   const of = <T extends RuntimeEvent['type']>(type: T) =>
     events.filter(
       (e): e is Extract<RuntimeEvent, { type: T }> => e.type === type
@@ -388,27 +388,30 @@ describe('G3 — a decision is a fresh call with no history and no memory', () =
     );
   });
 
-  it('two decisions on the same subject are two calls: never replayed from a cache', async () => {
-    const source = OPERATOR.replace(
-      'persona SafetyReviewer {',
-      'persona SafetyReviewer {\n  cache: exact(ttl: 10m)'
-    );
-    // G2 refuses a cache on a decider; the runtime-side refusal is probed below.
-    expect(() => setUp({ SafetyReviewer: [] }, {}, source, false)).toThrow(
-      /E_SEMANTIC_122/
-    );
-    const t = setUp({
-      Operator: [
-        ...call('Notify', { channel: 'staging' }),
-        ...call('Notify', { channel: 'staging' }),
-      ],
-      SafetyReviewer: [{ content: APPROVED }, { content: APPROVED }],
-    });
-    await t.runtime.getPersona('Operator')!.process(message('notify'));
-    await t.runtime.getPersona('Operator')!.process(message('notify again'));
-    expect(t.toReviewer()).toHaveLength(2);
-    expect(t.handled).toEqual(['Notify', 'Notify']);
-  });
+  itByHost(
+    'two decisions on the same subject are two calls: never replayed from a cache',
+    async () => {
+      const source = OPERATOR.replace(
+        'persona SafetyReviewer {',
+        'persona SafetyReviewer {\n  cache: exact(ttl: 10m)'
+      );
+      // G2 refuses a cache on a decider; the runtime-side refusal is probed below.
+      expect(() => setUp({ SafetyReviewer: [] }, {}, source, false)).toThrow(
+        /E_SEMANTIC_122/
+      );
+      const t = setUp({
+        Operator: [
+          ...call('Notify', { channel: 'staging' }),
+          ...call('Notify', { channel: 'staging' }),
+        ],
+        SafetyReviewer: [{ content: APPROVED }, { content: APPROVED }],
+      });
+      await t.runtime.getPersona('Operator')!.process(message('notify'));
+      await t.runtime.getPersona('Operator')!.process(message('notify again'));
+      expect(t.toReviewer()).toHaveLength(2);
+      expect(t.handled).toEqual(['Notify', 'Notify']);
+    }
+  );
 });
 
 describe('G4 — a closed verdict, one bounded turn; anything else refuses', () => {
@@ -533,14 +536,14 @@ describe('the runtime re-checks an unanalysed program at load', () => {
     ).not.toThrow();
   });
 
-  it('G1: a persona naming itself is refused', () => {
+  itByHost('G1: a persona naming itself is refused', () => {
     const source = OPERATOR.replace('agent(SafetyReviewer)', 'agent(Operator)');
     expect(() => setUp({}, {}, source, false)).toThrow(
       /names itself as agent\(Operator\).*E_SEMANTIC_121/
     );
   });
 
-  it('G1: a persona naming its ancestor is refused', () => {
+  itByHost('G1: a persona naming its ancestor is refused', () => {
     const source = OPERATOR.replace(
       'persona Operator {',
       'persona Operator extends SafetyReviewer {'
@@ -550,7 +553,7 @@ describe('the runtime re-checks an unanalysed program at load', () => {
     );
   });
 
-  it('G2: a decider holding a capability is refused', () => {
+  itByHost('G2: a decider holding a capability is refused', () => {
     const source = OPERATOR.replace(
       'persona SafetyReviewer {',
       'persona SafetyReviewer {\n  capabilities: [Search]'
@@ -560,7 +563,7 @@ describe('the runtime re-checks an unanalysed program at load', () => {
     );
   });
 
-  it('120: a name no persona answers to is refused', () => {
+  itByHost('120: a name no persona answers to is refused', () => {
     const source = OPERATOR.replace('agent(SafetyReviewer)', 'agent(Nobody)');
     expect(() => setUp({}, {}, source, false)).toThrow(
       /agent\(Nobody\), and no persona of that name is declared \(E_SEMANTIC_120\)/
@@ -587,7 +590,7 @@ persona SafetyReviewer { intent: "judge" }
 describe('G5 — a persona named to decide is pinned', () => {
   const reviewer = (intent: string) =>
     (
-      parse(`persona SafetyReviewer { intent: "${intent}" }`) as {
+      parseAnalysed(`persona SafetyReviewer { intent: "${intent}" }`) as {
         value: { program: AST.Program };
       }
     ).value.program.statements[0] as AST.PersonaDeclaration;
@@ -763,12 +766,15 @@ workflow Release {
     expect(!result.ok && result.error).toBeInstanceOf(ApprovalRefusedError);
   });
 
-  it('G1: a step naming a persona of the same workflow is refused at load', () => {
-    const source = WORKFLOW.replace('agent(Gatekeeper)', 'agent(Writer)');
-    expect(() => setUp({}, {}, source, false)).toThrow(
-      /runs in the same workflow \(E_SEMANTIC_121/
-    );
-  });
+  itByHost(
+    'G1: a step naming a persona of the same workflow is refused at load',
+    () => {
+      const source = WORKFLOW.replace('agent(Gatekeeper)', 'agent(Writer)');
+      expect(() => setUp({}, {}, source, false)).toThrow(
+        /runs in the same workflow \(E_SEMANTIC_121/
+      );
+    }
+  );
 
   it('handover gaining: the source’s agent decides', async () => {
     const source = `capability Post {

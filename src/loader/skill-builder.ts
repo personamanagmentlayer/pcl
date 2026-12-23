@@ -34,6 +34,11 @@ import { ErrorCode } from '../types';
 import { field, type DocMap, type DocValue } from './document';
 import { readSharedBlocks, toIdentifier } from './persona-builder';
 import { readTemplate } from './named-value-builder';
+import {
+  expressionOfPlain,
+  readFrontmatter,
+  type FrontmatterValue,
+} from '../compose/skill-frontmatter';
 
 /**
  * Keys a skill document carries — the same table `skillToNative` writes, so a
@@ -52,9 +57,22 @@ export const SKILL_KEYS: readonly string[] = [
   'examples',
   'constraints',
   'verify',
+  // The SKILL.md fields a skill carries and never applies.
+  'frontmatter',
+  // `skill X … on_demand` (ADR-053 A3): served by load_skill, not composed.
+  'on_demand',
   // `skill X from "…"` (ADR-053 D5): the reference, alone.
   'from',
 ];
+
+/** A document value as plain data, every key kept as written. */
+function plainOfDoc(value: DocValue): FrontmatterValue {
+  if (value.kind === 'scalar') return value.value;
+  if (value.kind === 'seq') return value.items.map(plainOfDoc);
+  return Object.fromEntries(
+    value.entries.map((entry) => [entry.key, plainOfDoc(entry.value)])
+  );
+}
 
 /** Keys whose value is a list of plain strings. */
 const STRING_LIST_KEYS = new Map<
@@ -123,10 +141,34 @@ export function buildSkill(
   // `{ from: "code-review" }` — a skill whose text is a SKILL.md of the
   // project (ADR-053). The loader resolves it as it resolves the file's own
   // `skill X from "…"`; a second text beside it would be a second body.
+  // `on_demand: true` (ADR-053 A3): a boolean, nothing coerced.
+  const onDemandValue = field(root, 'on_demand');
+  let onDemand = false;
+  if (onDemandValue !== undefined) {
+    if (
+      onDemandValue.kind === 'scalar' &&
+      typeof onDemandValue.value === 'boolean'
+    ) {
+      onDemand = onDemandValue.value;
+    } else {
+      error(
+        ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        '"on_demand" must be true or false',
+        onDemandValue.span,
+        'on_demand: true'
+      );
+    }
+  }
+
   const from = field(root, 'from');
   if (from !== undefined) {
     for (const item of root.entries) {
-      if (item.key === 'from' || item.key === 'id' || item.key === 'name') {
+      if (
+        item.key === 'from' ||
+        item.key === 'id' ||
+        item.key === 'name' ||
+        item.key === 'on_demand'
+      ) {
         continue;
       }
       if (!SKILL_KEYS.includes(item.key)) continue; // reported above
@@ -167,6 +209,7 @@ export function buildSkill(
           file: null,
           span: sourceSpan,
         },
+        ...(onDemand ? { onDemand: true } : {}),
         span: root.span,
       },
       errors,
@@ -319,6 +362,37 @@ export function buildSkill(
         continue;
       }
 
+      case 'frontmatter': {
+        // The analyzer's own reading, so a document is refused for what the
+        // `.pcl` spelling is refused for.
+        const plain = plainOfDoc(value);
+        const reading = readFrontmatter(plain, value.span);
+        if (!reading.ok) {
+          for (const problem of reading.problems) {
+            error(
+              problem.kind === 'unknown-key'
+                ? ErrorCode.PARSE_UNKNOWN_FIELD
+                : ErrorCode.PARSE_INVALID_FIELD_TYPE,
+              problem.message,
+              problem.span ?? value.span,
+              problem.suggestion
+            );
+          }
+          continue;
+        }
+        members.push({
+          kind: 'PropertyDeclaration',
+          decorators: [],
+          modifiers: [],
+          name: { kind: 'Identifier', name: 'frontmatter', span: item.keySpan },
+          optional: false,
+          type: null,
+          initializer: expressionOfPlain(plain, value.span),
+          span: value.span,
+        });
+        continue;
+      }
+
       case 'examples': {
         if (value.kind !== 'seq') {
           error(
@@ -384,6 +458,7 @@ export function buildSkill(
     typeParameters: [],
     body: { kind: 'SkillBody', members, span: root.span },
     source: null,
+    ...(onDemand ? { onDemand: true } : {}),
     span: root.span,
   };
 

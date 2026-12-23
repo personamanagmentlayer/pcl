@@ -32,6 +32,7 @@ import type { MemorySettings } from '../../compose/session-settings';
 import { voteKey } from '../merge';
 import type { Message } from '../index';
 import type { SessionConversation } from './conversation';
+import { managedThread, managedWindow, type MemoryOverlayOp } from './overlay';
 
 /** Who a fabricated summary is attributed to: nobody who took part. */
 export const FABRICATED_SUMMARY_SOURCE = 'pcl:fabricated-summary';
@@ -44,10 +45,28 @@ export interface ViewAction {
     | 'dedupe'
     | 'compress'
     | 'prioritize'
-    | 'window';
+    | 'window'
+    | 'lineage';
   readonly dropped: number;
-  /** Messages the layer added — fabricated summaries. */
+  /**
+   * Messages the layer added — fabricated summaries, or the entries a
+   * handover lineage brought into an own view (ADR-020 D4).
+   */
   readonly added: number;
+  /**
+   * `managed` when the persona's own calque (ADR-020 A1) decided the change —
+   * a merge, a split or a rule — rather than the declaration alone.
+   */
+  readonly origin?: 'managed';
+}
+
+/**
+ * What a persona that declares `manage` brings to its view (ADR-020 A1): its
+ * committed operations, and the floor of runtime-written entries kept by id.
+ */
+export interface ViewOverlay {
+  readonly ops: readonly MemoryOverlayOp[];
+  readonly floor: ReadonlySet<string>;
 }
 
 export interface ViewInput {
@@ -65,11 +84,15 @@ export interface ViewInput {
   readonly providerWindow: number | null;
   /** Role of a message for this persona (`historyRole`). */
   readonly roleOf: (message: Message) => 'user' | 'assistant';
+  /** Present exactly when the persona declares `manage` (ADR-020 A1). */
+  readonly overlay?: ViewOverlay;
 }
 
 export function buildView(input: ViewInput): {
   readonly history: Message[];
   readonly actions: ViewAction[];
+  /** The view after `see` / `exclude`: what the overlay's handles name. */
+  readonly seen: readonly Message[];
 } {
   const { settings } = input;
   const actions: ViewAction[] = [];
@@ -82,16 +105,48 @@ export function buildView(input: ViewInput): {
       actions.push({ layer: 'exclude', dropped: view.excluded, added: 0 });
     }
   } else {
-    history = [...input.own];
+    // An own view holds the persona's handover lineage (ADR-020 D3, D4):
+    // what each predecessor said before it ceded the conversation on the
+    // way here, read from the journal — never a copy. Announced, as every
+    // change of what the model sees is (D6).
+    const lineage = input.session?.ownViewFor(input.persona, input.own) ?? null;
+    history = lineage === null ? [...input.own] : lineage.messages;
+    if (lineage !== null && lineage.added > 0) {
+      actions.push({ layer: 'lineage', dropped: 0, added: lineage.added });
+    }
   }
+  const seen = [...history];
+  const overlay = input.overlay;
+  const threadOps =
+    overlay === undefined ? [] : overlay.ops.filter((op) => op.kind !== 'rule');
 
   if (settings.threads === 'topic') {
     const before = history.length;
-    history = threadOf(history, input.topic, input.persona);
-    if (history.length < before) {
+    const declared = threadOf(history, input.topic, input.persona);
+    if (threadOps.length > 0) {
+      // The calque only ever adds to a thread: an alias joins, a split copies.
+      history = managedThread(
+        history,
+        input.topic ?? '',
+        input.persona,
+        threadOps
+      );
+      const added = history.length - declared.length;
+      if (added !== 0) {
+        actions.push({
+          layer: 'threads',
+          dropped: 0,
+          added,
+          origin: 'managed',
+        });
+      }
+    } else {
+      history = declared;
+    }
+    if (declared.length < before) {
       actions.push({
         layer: 'threads',
-        dropped: before - history.length,
+        dropped: before - declared.length,
         added: 0,
       });
     }
@@ -99,7 +154,7 @@ export function buildView(input: ViewInput): {
 
   if (settings.dedupe !== null) {
     const before = history.length;
-    history = deduplicated(history, settings.dedupe, input);
+    history = deduplicated(history, settings.dedupe, input, overlay?.floor);
     if (history.length < before) {
       actions.push({
         layer: 'dedupe',
@@ -119,15 +174,36 @@ export function buildView(input: ViewInput): {
 
   if (history.length > input.window) {
     const before = history.length;
-    history = withinWindow(history, input.window, settings.prioritize, input);
-    actions.push({
-      layer: settings.prioritize !== null ? 'prioritize' : 'window',
-      dropped: before - history.length,
-      added: 0,
-    });
+    if (overlay !== undefined) {
+      // The floor is kept whatever the rank; a rule chooses only among the
+      // places it leaves (ADR-020 A1.6).
+      const rules = overlay.ops.some((op) => op.kind === 'rule');
+      history = managedWindow(
+        history,
+        input.window,
+        settings.prioritize?.kind === 'keywords'
+          ? settings.prioritize.keywords
+          : [],
+        settings.prioritize?.kind === 'keywords' ? overlay.ops : [],
+        overlay.floor
+      );
+      actions.push({
+        layer: settings.prioritize !== null ? 'prioritize' : 'window',
+        dropped: before - history.length,
+        added: 0,
+        ...(rules && { origin: 'managed' as const }),
+      });
+    } else {
+      history = withinWindow(history, input.window, settings.prioritize, input);
+      actions.push({
+        layer: settings.prioritize !== null ? 'prioritize' : 'window',
+        dropped: before - history.length,
+        added: 0,
+      });
+    }
   }
 
-  return { history, actions };
+  return { history, actions, seen };
 }
 
 /**
@@ -232,11 +308,14 @@ function topicOf(message: Message): string | undefined {
 function deduplicated(
   history: readonly Message[],
   dedupe: NonNullable<MemorySettings['dedupe']>,
-  input: Pick<ViewInput, 'countTokens' | 'roleOf'>
+  input: Pick<ViewInput, 'countTokens' | 'roleOf'>,
+  /** Entries the floor keeps (ADR-020 A1.6): never dropped as a duplicate. */
+  floor: ReadonlySet<string> = new Set()
 ): Message[] {
   if (dedupe.kind === 'exact') {
     const seen = new Set<string>();
     return history.filter((message) => {
+      if (floor.has(message.id)) return true;
       const key = `${input.roleOf(message)}\u0000${voteKey(message.content)}`;
       if (seen.has(key)) return false;
       seen.add(key);
@@ -247,7 +326,9 @@ function deduplicated(
     history.map((message) => toContext(message, input))
   );
   const dropped = new Set(result.duplicates);
-  return history.filter((message) => !dropped.has(message.id));
+  return history.filter(
+    (message) => floor.has(message.id) || !dropped.has(message.id)
+  );
 }
 
 function compress(

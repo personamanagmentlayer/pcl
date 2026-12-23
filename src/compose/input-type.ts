@@ -50,11 +50,55 @@ export type InputType =
     }
   | { readonly kind: 'union'; readonly members: readonly InputType[] }
   | { readonly kind: 'intersection'; readonly members: readonly InputType[] }
+  /**
+   * An enum on the wire: one of its member **names** (ADR-043 D7, F-U4).
+   * A refusal names the enum — never the value, never the members.
+   */
+  | {
+      readonly kind: 'enum';
+      readonly name: string;
+      readonly members: readonly string[];
+      /** The enum declared, for a reader that names it (ADR-073 D5). */
+      readonly declaration?: AST.EnumDeclaration;
+    }
+  /** `Option<T>`: a `T`, or `null` (ADR-072). */
+  | { readonly kind: 'option'; readonly inner: InputType }
+  /** `Set<T>`: an array of `T` whose items are distinct as JSON values. */
+  | { readonly kind: 'set'; readonly items: InputType }
+  /**
+   * `Map<K, V>`: an object whose keys are `K` — `String`, or string literals
+   * each optional — and whose values are `V`.
+   */
+  | {
+      readonly kind: 'map';
+      readonly key: InputType;
+      readonly value: InputType;
+    }
+  /** `Result<T, E>`: `{ ok: true, value: T }` or `{ ok: false, error: E }`. */
+  | {
+      readonly kind: 'result';
+      readonly value: InputType;
+      readonly error: InputType;
+    }
   /** A named alias, resolved on first use: what makes recursion finite. */
   | {
       readonly kind: 'alias';
       readonly name: string;
       readonly target: () => InputType;
+      /**
+       * Where the alias comes from, for a reader that names it rather than
+       * expanding it (ADR-073 D5): the `type` declared and the arguments it
+       * is instantiated with — or the type parameter it stands for, when a
+       * generic declaration is read as itself (`InputTypeReader.declaration`).
+       * The check never reads it: it follows `target`.
+       */
+      readonly origin?:
+        | {
+            readonly kind: 'declaration';
+            readonly declaration: AST.TypeDeclaration;
+            readonly arguments: readonly InputType[];
+          }
+        | { readonly kind: 'parameter'; readonly name: string };
     };
 
 export interface InputField {
@@ -79,22 +123,83 @@ export function inputTypeSource(type: InputType): string {
     case 'tuple':
       return `[${type.elements.map(inputTypeSource).join(', ')}]`;
     case 'object': {
+      // An index signature has no source spelling: `Map<String, V>` is the
+      // one (ADR-072 D4), so a message never shows a form the parser refuses.
       const fields = type.fields.map(
         (field) =>
           `${/^[A-Za-z_]\w*$/.test(field.name) ? field.name : JSON.stringify(field.name)}${field.optional ? '?' : ''}: ${inputTypeSource(field.type)}`
       );
-      if (type.index !== null) {
-        fields.push(`[key: String]: ${inputTypeSource(type.index)}`);
-      }
-      return fields.length === 0 ? '{}' : `{ ${fields.join(', ')} }`;
+      const index =
+        type.index === null
+          ? null
+          : `Map<String, ${inputTypeSource(type.index)}>`;
+      if (fields.length === 0) return index ?? '{}';
+      const shape = `{ ${fields.join(', ')} }`;
+      return index === null ? shape : `${shape} & ${index}`;
     }
     case 'union':
       return type.members.map(inputTypeSource).join(' | ');
     case 'intersection':
       return type.members.map(inputTypeSource).join(' & ');
     case 'alias':
+    case 'enum':
       return type.name;
+    case 'option':
+      return `Option<${inputTypeSource(type.inner)}>`;
+    case 'set':
+      return `Set<${inputTypeSource(type.items)}>`;
+    case 'map':
+      return `Map<${inputTypeSource(type.key)}, ${inputTypeSource(type.value)}>`;
+    case 'result':
+      return `Result<${inputTypeSource(type.value)}, ${inputTypeSource(type.error)}>`;
   }
+}
+
+/**
+ * The keys a `Map` key type admits: null for any string, else the literals.
+ * The analyzer refused any other key type (E_SEMANTIC_210); one in an AST
+ * that skipped it admits no key.
+ */
+function mapKeys(key: InputType): readonly string[] | null {
+  const resolved = unwrap(key);
+  if (resolved.kind === 'scalar' && resolved.name === 'String') return null;
+  if (resolved.kind === 'enum') return resolved.members;
+  if (resolved.kind === 'literals') {
+    return resolved.values.filter(
+      (value): value is string => typeof value === 'string'
+    );
+  }
+  return [];
+}
+
+/** A `Map` as the object it denotes, for the object check. */
+function mapExpansion(
+  type: Extract<InputType, { kind: 'map' }>
+): Extract<InputType, { kind: 'object' }> {
+  const keys = mapKeys(type.key);
+  return keys === null
+    ? { kind: 'object', fields: [], index: type.value }
+    : {
+        kind: 'object',
+        fields: keys.map((name) => ({
+          name,
+          optional: true,
+          type: type.value,
+        })),
+        index: null,
+      };
+}
+
+/** The canonical JSON of a scalar item, typed: `1` and `"1"` differ. */
+function setItemKey(item: unknown): string | null {
+  if (
+    typeof item === 'string' ||
+    typeof item === 'number' ||
+    typeof item === 'boolean'
+  ) {
+    return `${typeof item}:${JSON.stringify(item)}`;
+  }
+  return null;
 }
 
 /** What a value actually is, for a message: never the value itself. */
@@ -160,6 +265,13 @@ function check(
     case 'alias':
       check(type.target(), value, path, out, walking);
       return;
+    case 'enum':
+      // Strictly the name: a member's value ("text" for Sms = "text") is
+      // refused like any other string.
+      if (typeof value !== 'string' || !type.members.includes(value)) {
+        out.push(`"${path}" is not a member of ${type.name}`);
+      }
+      return;
     case 'union': {
       const fits = type.members.some((member) => {
         const trial: string[] = [];
@@ -187,7 +299,94 @@ function check(
     case 'object':
       checkComposite(type, value, path, out, walking);
       return;
+    case 'option':
+      if (value !== null) check(type.inner, value, path, out, walking);
+      return;
+    case 'set':
+      checkSet(type, value, path, out, walking);
+      return;
+    case 'map':
+      if (!isPlainObject(value)) {
+        wrong();
+        return;
+      }
+      checkComposite(mapExpansion(type), value, path, out, walking);
+      return;
+    case 'result':
+      checkResult(type, value, path, out, walking);
+      return;
   }
+}
+
+/**
+ * A `Set`: an array whose items each check, and are distinct. A duplicate
+ * is refused, never dropped — the value is the caller's, and a set that
+ * silently lost an item would not be the one they sent.
+ */
+function checkSet(
+  type: Extract<InputType, { kind: 'set' }>,
+  value: unknown,
+  path: string,
+  out: string[],
+  walking: Set<object>
+): void {
+  if (!Array.isArray(value)) {
+    out.push(
+      `"${path}" is ${actualOf(value)}, expected ${inputTypeSource(type)}`
+    );
+    return;
+  }
+  checkComposite(
+    { kind: 'array', items: type.items },
+    value,
+    path,
+    out,
+    walking
+  );
+  const seen = new Map<string, number>();
+  value.forEach((item, index) => {
+    const key = setItemKey(item);
+    if (key === null) return;
+    const first = seen.get(key);
+    if (first === undefined) {
+      seen.set(key, index);
+      return;
+    }
+    out.push(
+      `"${path}[${index}]" repeats item ${first}: a ${inputTypeSource(type)} holds each value once`
+    );
+  });
+}
+
+/** A `Result`: discriminated by `ok`, then checked as its branch. */
+function checkResult(
+  type: Extract<InputType, { kind: 'result' }>,
+  value: unknown,
+  path: string,
+  out: string[],
+  walking: Set<object>
+): void {
+  if (!isPlainObject(value) || typeof value.ok !== 'boolean') {
+    out.push(
+      `"${path}" is ${actualOf(value)}, expected ${inputTypeSource(type)} — an object whose ok is true or false`
+    );
+    return;
+  }
+  const branch: InputType = {
+    kind: 'object',
+    fields: [
+      {
+        name: 'ok',
+        optional: false,
+        type: { kind: 'literals', values: [value.ok] },
+      },
+      value.ok
+        ? { name: 'value', optional: false, type: type.value }
+        : { name: 'error', optional: false, type: type.error },
+    ],
+    index: null,
+  };
+  checkComposite(branch, value, path, out, walking);
 }
 
 /** An alias's target, through any chain of aliases (bounded). */

@@ -14,6 +14,7 @@ import {
   type AnthropicModelSpec,
 } from './anthropic-models';
 import type { TokenUsage } from './index';
+import { requireHandler } from '../events/dispatch';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Pricing Models
@@ -48,7 +49,7 @@ const anthropicPricing = (model: AnthropicModelSpec): ModelPricing => ({
   cacheWriteCostPer1M: model.cacheWritePer1M,
 });
 
-export const KNOWN_MODEL_PRICING: Record<string, ModelPricing> = {
+const PRICING_TABLE: Record<string, ModelPricing> = {
   // Anthropic Claude — current models (see ./anthropic-models.ts)
   ...Object.fromEntries(
     ANTHROPIC_MODEL_CATALOG.map((model) => [model.id, anthropicPricing(model)])
@@ -135,6 +136,22 @@ export const KNOWN_MODEL_PRICING: Record<string, ModelPricing> = {
   },
 };
 
+/**
+ * The default price list of every {@link CostCalculator}. Frozen, entries
+ * included: it is public, and a write to it would silently reprice every
+ * calculator built afterwards. Price a model with `setPricing`, or pass a
+ * table of your own to the constructor.
+ */
+export const KNOWN_MODEL_PRICING: Readonly<Record<string, ModelPricing>> =
+  Object.freeze(
+    Object.fromEntries(
+      Object.entries(PRICING_TABLE).map(([model, pricing]) => [
+        model,
+        Object.freeze({ ...pricing }),
+      ])
+    )
+  );
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Usage Record
 // ─────────────────────────────────────────────────────────────────────────────
@@ -217,7 +234,7 @@ export class CostCalculator {
   private readonly pricing: Map<string, ModelPricing> = new Map();
 
   constructor(
-    knownPricing: Record<string, ModelPricing> = KNOWN_MODEL_PRICING
+    knownPricing: Readonly<Record<string, ModelPricing>> = KNOWN_MODEL_PRICING
   ) {
     for (const [key, value] of Object.entries(knownPricing)) {
       this.pricing.set(key, value);
@@ -690,7 +707,7 @@ export class CostTrackerRegistry {
    * what `pcl_provider_cost_usd` is fed from. Returns the unsubscribe.
    */
   onRecord(listener: (record: UsageRecord) => void): () => void {
-    this.listeners.add(listener);
+    this.listeners.add(requireHandler(listener, 'costTrackers.onRecord()'));
     return () => this.listeners.delete(listener);
   }
 

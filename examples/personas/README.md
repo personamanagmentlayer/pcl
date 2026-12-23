@@ -66,6 +66,8 @@ and both are informative rather than defects:
 | `devops-sre-engineer.pcl`               | `extends` as a narrowing — a production child that cannot be less governed than its parent — plus a workflow with deterministic `gates`                                                                             |
 | `enterprise-integration-specialist.pcl` | where resilience actually lives: `retry`, `on_failure: escalate(P, N)`, `timeout`, `fallback` and `when` on the **workflow**, plus a team                                                                           |
 | `sealed-assistant.pcl`                  | `access { }` with every predicate and resource type: a family boundary written once, a child that only narrows it, resolvers, a request scope (ADR-015)                                                             |
+| `research-analyst.pcl`                  | reads data, never alters it: `access { }` confining writes to reports, `approval { }` on publishing and sharing, standard-library `skills: [ … ]`, a `chain` team ending on a reviewer                              |
+| `creative-specialist.pcl`               | a shared discipline inherited by four specialists, a `router` choosing one by the request's tags, a `tier` per specialist instead of a model, and publication under `approval { }`                                  |
 | `auditor.yaml`, `reviewer.md`           | the same language read from YAML and Markdown (ADR-006): the document formats are inputs, not only outputs — `pcl check`, `pcl gen` and `pcl registry create` all read `auditor.yaml` as PCL, not as arbitrary YAML |
 
 ## What a governed persona actually declares
@@ -112,8 +114,12 @@ by nothing, and reported as carried once per persona. A section moves from
 carried to applied one key at a time, and only for a key a shipped verifier
 enforces with a test that fails if the enforcement is removed.
 
-So: approval workflows, risk scoring, SLO tracking and audit retention belong to
-the host that reads the manifest. What belongs here is the part PCL can refuse.
+Some of that intent now has a declarable form that PCL applies — human approval
+(`approval { }`), a risk level with the proofs it requires (`risk:`) and what
+the sealed audit log journals — specified in the
+[Language Reference](../../docs/reference/LANGUAGE.md#approval). SLO tracking
+and audit retention policy still belong to the host. What belongs here is the
+part PCL can refuse.
 
 ## Further reading
 

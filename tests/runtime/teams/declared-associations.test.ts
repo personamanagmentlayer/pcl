@@ -13,10 +13,10 @@
 
 import { generate } from '../../../src/codegen';
 import { ScriptedProvider } from '../../../src/eval/scripted-provider';
-import { parse } from '../../../src/parser';
 import { analyze } from '../../../src/semantic';
 import { createRuntime, type RuntimeEvent } from '../../../src/runtime';
 import { ErrorCode } from '../../../src/types';
+import { parseAnalysed } from '../../helpers/analysed';
 
 const TEAM = `
 persona Auditor { intent: "audit" }
@@ -33,8 +33,8 @@ team Review {
 `;
 
 function program(source: string) {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
   return parsed.value.program;
 }

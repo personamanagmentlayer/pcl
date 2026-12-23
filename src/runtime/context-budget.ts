@@ -90,6 +90,12 @@ export function fitToContextWindow(input: {
     readonly leading: readonly Message[];
     readonly trailing: readonly Message[];
   };
+  /**
+   * History entries kept in place whatever their age (ADR-020 A1.6): the
+   * floor of a persona that reshapes its own view. Counted before anything
+   * else is kept; a request they do not fit in fails closed.
+   */
+  readonly floor?: (message: Message) => boolean;
 }): ContextFit {
   const { provider, persona, systemPrompt, prompt, history, reserve } = input;
   const leading = input.pinned?.leading ?? [];
@@ -144,17 +150,32 @@ export function fitToContextWindow(input: {
   }
 
   let budget = window - fixed - blocks;
-  const kept: Message[] = [];
+  const isFloor = input.floor ?? (() => false);
+  const floorCost = history
+    .filter(isFloor)
+    .reduce((sum, message) => sum + count(message.content), 0);
+  if (floorCost > budget) {
+    throw new WorkflowConfigurationError(
+      `Persona "${persona}" cannot fit the entries its view must keep (refusals and its own memory calls, ADR-020 A1.6) inside its provider's context window: ` +
+        `they come to about ${floorCost} tokens, and ${Math.max(0, budget)} remain after the system prompt, the message and the answer's reserve. ` +
+        'Use a model with a larger window — an entry the floor keeps is never dropped to make room.'
+    );
+  }
+  budget -= floorCost;
+  const chosen = new Set<number>();
 
   // Rule 1: newest first while the budget lasts, so what survives is the end of
-  // the conversation and whole messages only.
+  // the conversation and whole messages only. The floor is already counted.
   for (let index = history.length - 1; index >= 0; index--) {
+    if (isFloor(history[index]!)) continue;
     const cost = count(history[index]!.content);
     if (cost > budget) break;
     budget -= cost;
-    kept.push(history[index]!);
+    chosen.add(index);
   }
-  kept.reverse();
+  const kept = history.filter(
+    (message, index) => isFloor(message) || chosen.has(index)
+  );
 
   return {
     history: around(kept),

@@ -737,4 +737,60 @@ export team Reviewers {
       );
     });
   });
+
+  describe('meta { } (ADR-085)', () => {
+    const META_PCL = `persona Reviewer {
+  description: "Reviews code"
+  meta {
+    author: "Ada Lovelace"
+    authorEmail: "ada@example.org"
+    organization: "Analytical Engines"
+    license: "Apache-2.0"
+    created: "2026-11-02"
+    modified: "2026-12-20T09:30:00Z"
+  }
+}`;
+
+    it('publishes the four provenance keys of meta { }', async () => {
+      givenFile(META_PCL);
+      givenEmptyRegistry();
+
+      await createCommand('reviewer.pcl');
+
+      expect(createdMetadata()).toMatchObject({
+        author: 'Ada Lovelace',
+        authorEmail: 'ada@example.org',
+        organization: 'Analytical Engines',
+        license: 'Apache-2.0',
+      });
+    });
+
+    it('publishes neither lifecycle date: they are carried, and the registry keeps its own', async () => {
+      givenFile(META_PCL);
+      givenEmptyRegistry();
+
+      await createCommand('reviewer.pcl');
+
+      expect(createdMetadata()).not.toHaveProperty('created');
+      expect(createdMetadata()).not.toHaveProperty('modified');
+    });
+
+    it('refuses a key written in meta { } and as a property, before anything is published', async () => {
+      givenFile(`persona Reviewer {
+  author: "Flat Author"
+  meta { author: "Block Author" }
+}`);
+      givenEmptyRegistry();
+
+      await expect(createCommand('reviewer.pcl')).rejects.toThrow(
+        'process.exit(1)'
+      );
+      expect(mockRegistry.create).not.toHaveBeenCalled();
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'declares "author" in meta { } and as a property'
+        )
+      );
+    });
+  });
 });

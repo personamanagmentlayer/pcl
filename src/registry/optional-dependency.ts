@@ -1,6 +1,7 @@
 /**
- * Optional drivers of the registry backends: `pg`, `better-sqlite3`, `redis`,
- * `@elastic/elasticsearch`.
+ * Optional drivers of the registry backends: `pg`, `better-sqlite3`,
+ * `mongodb`, `redis`, `@elastic/elasticsearch`,
+ * `@opensearch-project/opensearch`, `meilisearch`.
  *
  * Each is an optional peer dependency, absent from a plain install, so no
  * module of this package imports one at load: the backend that needs it loads
@@ -50,6 +51,11 @@ export class OptionalDependencyError extends Error {
  * and installing the driver again would not help.
  */
 function names(error: Error, packageName: string): boolean {
+  // Vite's loader (Vitest, a Vite-run host): `Could not resolve "x" imported
+  // by "y"` — the missing package is the first name, never the importer.
+  if (error.message.startsWith(`Could not resolve "${packageName}"`)) {
+    return true;
+  }
   const code = (error as { code?: unknown }).code;
   const resolution =
     code === 'ERR_MODULE_NOT_FOUND' ||

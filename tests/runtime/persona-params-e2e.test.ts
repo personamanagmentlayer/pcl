@@ -15,7 +15,6 @@
  *   refuses a change of a parameter's class.
  */
 
-import { parse } from '../../src/parser';
 import type * as AST from '../../src/ast';
 import { createRuntime, type RuntimeEvent } from '../../src/runtime';
 import type { CapabilityHandler } from '../../src/runtime/capabilities';
@@ -25,6 +24,7 @@ import {
 } from '../../src/eval/scripted-provider';
 import { createAuditLog } from '../../src/audit';
 import { MemorySink } from '../audit/helpers';
+import { hostVouched, itByHost, parseAnalysed } from '../helpers/analysed';
 
 const ENUMS = `
 enum Language { TypeScript = "TypeScript", Python = "Python", Go = "Go" }
@@ -39,15 +39,24 @@ persona Reviewer {
   intent: \`Review \${language} code with \${rigor}\`
   audit: { auditability: { audit_level: "standard" } }
 }
+persona Triage { intent: "Sort an unreviewable request" }
 router ReviewDesk {
-  rules: [ { topic: "python", route: Reviewer } ]
+  rules: [
+    { topic: "python", route: Reviewer },
+    { topic: "unreviewable", route: Triage }
+  ]
   fallback: Reviewer
 }
 `;
+// `Triage` gives the router a second target: a router whose every rule and
+// fallback name one target decides nothing, and the analysis refuses it
+// (E_SEMANTIC_055). The tests below send no `unreviewable` topic, so every
+// request still reaches \`Reviewer\`, as before (ADR-080: the program loaded
+// is one the analysis accepted).
 
 function program(source: string): AST.Program {
-  const parsed = parse(source);
-  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
   expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
   return parsed.value.program;
 }
@@ -75,7 +84,7 @@ function build(options: {
   runtime.on((event) => {
     events.push(event);
   });
-  runtime.load(program(options.source));
+  runtime.load(program(options.source), hostVouched());
   const journal = () =>
     sink
       .segments()
@@ -104,6 +113,8 @@ const memoryOf = (
 describe('identity parameters: one isolated instance per variant (D4, Q2)', () => {
   it('builds every variant at load, keyed by member names', () => {
     const { runtime } = build({ source: REVIEWER });
+    // `Triage` is the router's second target (see REVIEWER): no parameters,
+    // one instance under its own name.
     expect(Object.keys(runtime.getInstances())).toEqual([
       'Reviewer[language=TypeScript,rigor=Quick]',
       'Reviewer[language=TypeScript,rigor=Audit]',
@@ -111,6 +122,7 @@ describe('identity parameters: one isolated instance per variant (D4, Q2)', () =
       'Reviewer[language=Python,rigor=Audit]',
       'Reviewer[language=Go,rigor=Quick]',
       'Reviewer[language=Go,rigor=Audit]',
+      'Triage',
     ]);
     // No representative under the bare name: nothing answers for a variant
     // nobody chose.
@@ -337,7 +349,7 @@ describe('function parameters: one instance whose memory every call shares (D4, 
     fn search(query: String, region: Region = region) -> { hits: Array<String> }
   }`;
 
-  it('withholds the bound argument from the model and supplies its value', async () => {
+  it('withholds the bound argument from the model and supplies the member name', async () => {
     const seen: unknown[] = [];
     const tools: unknown[] = [];
     const { runtime, provider } = build({
@@ -381,8 +393,9 @@ describe('function parameters: one instance whose memory every call shares (D4, 
         },
       },
     ]);
-    // The handler receives the member's declared value, as for any enum.
-    expect(seen).toEqual([{ query: 'q1', region: 'us' }]);
+    // The handler receives the member's name, as for any enum-typed argument
+    // (ADR-043 D7, F-U4) — never its value, "us".
+    expect(seen).toEqual([{ query: 'q1', region: 'Us' }]);
   });
 
   it('refuses a bound argument the model supplies, as an unknown field', async () => {
@@ -698,7 +711,7 @@ team T { members: [R, Q] }`,
     ).toBe(false);
   });
 
-  it('refuses at load a member whose parameter has no default', () => {
+  itByHost('refuses at load a member whose parameter has no default', () => {
     expect(() =>
       build({
         source: `${ENUMS}persona R {

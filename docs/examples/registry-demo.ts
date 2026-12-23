@@ -311,6 +311,15 @@ async function main() {
       `Found ${searchResult.value.length} results for "python expert"`
     );
     searchResult.value.forEach((result) => {
+      // `artifact` is optional on `SearchResult` (`src/registry/interfaces.ts`):
+      // a hit can point at an artifact the backend no longer has (deleted, or
+      // not readable by this principal) between indexing and the read.
+      if (!result.artifact) {
+        console.log(
+          `  - (hit with no readable artifact, score: ${result.score})`
+        );
+        return;
+      }
       console.log(
         `  - ${result.artifact.metadata.name} (score: ${result.score})`
       );
