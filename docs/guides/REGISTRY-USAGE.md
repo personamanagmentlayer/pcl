@@ -360,6 +360,12 @@ Two differences from the other engines:
   exactly there), and a filter value holding `"`, `\` or a control character
   is refused rather than escaped.
 
+**What has been verified.** Each engine is tested against a mocked client.
+A live suite exists for each, run only when `PCL_TEST_ELASTICSEARCH_URL`,
+`PCL_TEST_OPENSEARCH_URL` or `PCL_TEST_MEILISEARCH_URL` names a server, and
+none of the three has yet run against a real server. See
+[the API reference](../api/REGISTRY-SYSTEM.md#what-is-implemented-as-of-this-verification).
+
 ---
 
 ## Troubleshooting

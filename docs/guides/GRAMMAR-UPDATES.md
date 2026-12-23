@@ -838,8 +838,9 @@ function generateTypeScript(node: AsyncPersona) {
   return `async function ${node.name}() { }`;
 }
 
-// GOOD - Update the emission path for every one of the 6 targets in
-// src/codegen/index.ts: prompt, typescript, javascript, json, yaml, markdown.
+// GOOD - Update the emission path for every target the construct reaches:
+// prompt, typescript, javascript, json, yaml, markdown in src/codegen/index.ts,
+// and python (types only) in src/codegen/targets/python.ts.
 function generatePrompt(node: AsyncPersona) {
   /* ... */
 }
@@ -1075,16 +1076,16 @@ graph TD
 
 ### Files to Modify
 
-| Step | File(s)                      | Purpose                                                                                            |
-| ---- | ---------------------------- | -------------------------------------------------------------------------------------------------- |
-| 1    | `src/grammar/pcl.ebnf`       | Formal grammar, checked against the parser by `tests/grammar/ebnf-conformance.test.ts`             |
-| 2    | `src/lexer/index.ts`         | Token recognition                                                                                  |
-| 3    | `src/parser/index.ts`        | AST generation                                                                                     |
-| 4    | `src/ast/index.ts`           | AST type definitions                                                                               |
-| 5    | `src/semantic/index.ts`      | Validation rules                                                                                   |
-| 6    | `src/codegen/index.ts`       | Code generation — all 6 targets (prompt, typescript, javascript, json, yaml, markdown) in one file |
-| 7a   | `docs/reference/LANGUAGE.md` | Language reference                                                                                 |
-| 7b   | `tests/*.test.ts`            | Tests (parser, semantic, integration)                                                              |
+| Step | File(s)                      | Purpose                                                                                                                                 |
+| ---- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | `src/grammar/pcl.ebnf`       | Formal grammar, checked against the parser by `tests/grammar/ebnf-conformance.test.ts`                                                  |
+| 2    | `src/lexer/index.ts`         | Token recognition                                                                                                                       |
+| 3    | `src/parser/index.ts`        | AST generation                                                                                                                          |
+| 4    | `src/ast/index.ts`           | AST type definitions                                                                                                                    |
+| 5    | `src/semantic/index.ts`      | Validation rules                                                                                                                        |
+| 6    | `src/codegen/index.ts`       | Code generation — six targets (prompt, typescript, javascript, json, yaml, markdown); `python` types in `src/codegen/targets/python.ts` |
+| 7a   | `docs/reference/LANGUAGE.md` | Language reference                                                                                                                      |
+| 7b   | `tests/*.test.ts`            | Tests (parser, semantic, integration)                                                                                                   |
 
 ### Commands
 

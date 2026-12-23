@@ -38,7 +38,7 @@ generation — and the runtime executes what the analyzer accepted.
 | `types/`         | Shared types, diagnostic codes, closed vocabularies                                                                                   |
 | `semantic/`      | The analyzer: names, types, bounds, refusals                                                                                          |
 | `compose/`       | The effective persona — inheritance, composition, skills — shared by analyzer, runtime and codegen                                    |
-| `codegen/`       | The six generation targets                                                                                                            |
+| `codegen/`       | The seven generation targets (`python` in `codegen/targets/python.ts`, the other six in `codegen/index.ts`)                           |
 | `formatter/`     | `pcl fmt`                                                                                                                             |
 | `loader/`        | Reading `.pcl`, YAML, JSON and Markdown programs, project files, skill sources                                                        |
 | `runtime/`       | Execution: personas, teams, workflows, providers, budgets, sessions, events                                                           |

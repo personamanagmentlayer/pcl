@@ -1,7 +1,7 @@
 {
   "name": "@pcl/sdk",
-  "version": "26.2.2",
-  "description": "PCL (Persona Control Language) - The world's first programming language for AI persona management",
+  "version": "27.0.0",
+  "description": "PCL (Persona Control Language) - a declarative language for governed AI persona orchestration",
   "author": "PCL Team",
   "license": "Apache-2.0",
   "keywords": [

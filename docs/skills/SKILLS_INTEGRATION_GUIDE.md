@@ -95,7 +95,9 @@ The prompt contains each skill's text under `From the
 stdlib/languages/python-expert skill: …`. `pcl check` also lists
 `E_SEMANTIC_168` warnings for what each SKILL.md carries and PCL does not apply
 — extra frontmatter keys, the files beside it — because only the SKILL.md text
-and its `allowed-tools` are composed. A name nothing resolves is an error:
+and its `allowed-tools` are composed. Every standard library skill raises at
+least one, so `pcl check --strict`, which fails on any warning, fails on a
+persona that composes one. A name nothing resolves is an error:
 
 ```text
 error[E_SEMANTIC_165]: No skill "pyhton-expert": searched .claude/skills/pyhton-expert/SKILL.md
@@ -306,8 +308,9 @@ A skill from `@acme` then needs a signature over the very version fetched,
 verifying against those keys, or it is refused
 ([E_SEMANTIC_230](../reference/ERROR-CODES.md#e_semantic_230-remote-skill-signature-refused));
 the signature is kept as `.pcl/skills/<sha256>.sig` and checked again every
-time the skill loads. Organisations not listed stay trust on first use. The full rules — the lock entry, what a reload may do, how
-signatures are checked — are in
+time the skill loads. Organisations not listed stay trust on first use. The
+full rules — the lock entry, what a reload may do, how signatures are
+checked — are in
 [`skills: [ … ]` — references](../reference/LANGUAGE.md#skills----references).
 
 Signing a persona (`pcl sign`) covers the text of every skill it composes, so

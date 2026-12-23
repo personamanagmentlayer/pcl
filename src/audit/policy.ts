@@ -10,10 +10,10 @@
  * | --- | --- |
  * | `none` | nothing the persona declares asks for an entry |
  * | `standard` | the governance events: capability calls (unless `record_tool_calls: false`), access decisions, lock refusals, handovers, contract failures, approval decisions, gates, hooks, custom merges, commands, persona lifecycle, the variant a parameterised persona answers as and a refused argument (ADR-043), the target a router selects, workflow start and end, every memory write, erasure and publication to `share { }` (ADR-083) |
+ * | `full` | every runtime event except `error`, model invocations included |
  *
  * An agent's instantiation, a refused one and its retirement (ADR-044) are
  * journalled whatever the declared or host level — `none` included.
- * | `full` | every runtime event except `error`, model invocations included |
  *
  * The host sets a floor (`createAuditLog({ level })`, `standard` by default);
  * a persona's declaration can only **raise** it — the strictest of the two

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [27.0.0] - 2026-12-23
+
 Everything since `26.2.2`, most recent first. Many of these changes are
 breaking: each breaking entry says so in its heading — `(BREAKING)` — and
 carries its migration. The oldest entries, at the bottom of this section, are
@@ -75,6 +79,37 @@ their key (`M::Reviewer`).
 **Migration:** re-sign a persona that extends a parent, or composes a skill,
 declared in a module (`pcl sign <file>`). A persona whose parents and skills
 are all top-level keeps its signature.
+
+### Changed — every write to a persona's memory is journalled at the default audit level (ADR-083)
+
+A `remember()`, a `setContext()`, a publication to `share { }` and a
+`forget()` left no entry in the audit log at its default level, `standard`;
+judgements expired by `retain` vanished from `store: disk(…)` without a trace.
+
+- **New event `persona:memory-written`**, journalled at `standard`: a
+  judgement set or replaced (`operation: set | replace`), a memory a snapshot
+  put back (`restore`), entries retention removed (`expire`), with `slot`
+  (`facts`, `context`, `judgements`, `shared`), counters and `durable`.
+  Never a key, never a value. It is a new member of the `RuntimeEvent` union:
+  an exhaustive `switch` over it needs the case.
+- **`persona:memory-managed`, `knowledge:shared` and `session:forgotten`**
+  move from `full` to `standard`. Under `none` nothing is journalled, unless
+  the persona declares a higher level — unchanged.
+- **Expired judgements are deleted from disk only when a persona is loaded
+  and installed.** Before, every construction purged them — a dry run
+  (`canReplacePersonas`) and a refused load included. Now those delete
+  nothing, and what a load removes is journalled (`expire`). Shared entries
+  removed on read are journalled too.
+- **A value is written to the durable store before memory.** One the store
+  refuses (not JSON) changes nothing and journals nothing; before, it stayed
+  in memory without being on disk.
+- **Cost:** one audit entry per write, with no aggregation or sampling, so
+  each `remember()` under an audit log now pays what any audit entry costs —
+  with the directory sink, a write and, by default, an `fsync`. A host that
+  calls `remember()` in a hot loop pays it per call.
+
+See [What the audit log records](docs/MEMORY_CONTEXT.md#what-the-audit-log-records)
+and [The sealed audit log](docs/guides/AUDIT-LOG.md).
 
 ### Added — `meta { }`: who wrote a persona, under which licence, and when; `pcl stamp` (ADR-085)
 
@@ -214,7 +249,7 @@ sha256 …)`; the editor's hover and the Markdown target name it the same
   removed. The dependency lock's entries gain a credential-free `url` (null
   for a file-based backend).
 
-### Fixed — `Runtime.load` is atomic; a session's `own` view rebuilds its inter-session lineage (ADR-020 D4, ROADMAP P1)
+### Fixed — `Runtime.load` is atomic; a session's `own` view rebuilds its inter-session lineage (ADR-020 D4)
 
 - **A refused `Runtime.load` installs nothing, whatever refuses it.**
   `Runtime.atomically(body, refused?)` wraps the whole body of `load` —
@@ -4736,5 +4771,6 @@ PCL follows [Semantic Versioning](https://semver.org/):
 
 ---
 
-[Unreleased]: https://github.com/personamanagmentlayer/pcl/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/personamanagmentlayer/pcl/compare/v27.0.0...HEAD
+[27.0.0]: https://github.com/personamanagmentlayer/pcl/compare/v26.2.2...v27.0.0
 [1.0.0]: https://github.com/personamanagmentlayer/pcl/releases/tag/v1.0.0

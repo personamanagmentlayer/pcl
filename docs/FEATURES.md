@@ -40,7 +40,14 @@ ADR-025). Bounded control flow exists — `loop … times N`, `A <->(N) B`,
   [Declared capabilities](reference/LANGUAGE.md#declared-capabilities)
 - **Skills** — reusable instruction blocks: declared in PCL or read from a
   `SKILL.md`, described with `skills { }`, referenced with `skills: [ … ]`.
+  A bare name in the brackets is looked up in the project, then the standard
+  library, then — only when `pcl.json` configures one — a registry, whose
+  skills are pinned by SHA-256 in `pcl-lock.json` on first use and can be
+  required to carry an organisation's signature.
   [Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md)
+- **Persona metadata** — `meta { }` states who wrote a persona, under which
+  licence, and when; never in the prompt, never inherited, covered by the
+  signature. `pcl stamp` writes `modified`. [Metadata](reference/LANGUAGE.md#metadata-meta)
 - **Types** — primitives, arrays, unions, intersections, object shapes,
   literal types, `enum`, `Map`, `Set`, `Tuple`, `Option`, `Result`.
   [Type System](reference/LANGUAGE.md#type-system)
@@ -76,8 +83,9 @@ below and in the [Governance Model](GOVERNANCE_MODEL.md).
 - **Signed personas** — `pcl keygen`, `pcl sign`, `pcl verify`: detached
   hybrid signatures (Ed25519 and ML-DSA-65) covering the persona and the
   skills it composes. [Signature migration](guides/SIGNATURE-MIGRATION.md)
-- **Sealed audit log** — one entry per governed effect, content-free,
-  verified and sealed with `pcl audit`. [The sealed audit log](guides/AUDIT-LOG.md)
+- **Sealed audit log** — one entry per governed effect, every write to a
+  persona's memory included, content-free, verified and sealed with
+  `pcl audit`. [The sealed audit log](guides/AUDIT-LOG.md)
 
 ## Running personas
 

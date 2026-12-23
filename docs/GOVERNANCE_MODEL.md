@@ -715,7 +715,12 @@ this document: `risk: <level> because "…"`, `tools: { allowlist, denylist }`,
 capability that writes to a governed resource.
 
 **Step 2 — verify before shipping**, with `pcl check --strict` (warnings
-fail too) against every persona file.
+fail too) against every persona file. One exception today: a persona that
+composes a standard library skill fails `--strict`, because every `SKILL.md`
+in the standard library raises
+[E_SEMANTIC_168](reference/ERROR-CODES.md#e_semantic_168-skill-source-not-applied)
+warnings for what it carries and PCL does not apply. Check such a file
+without `--strict` and read each warning.
 
 **Step 3 — wire the host**, by configuring the runtime the file's
 declarations ask for:

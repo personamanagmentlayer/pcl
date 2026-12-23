@@ -1,7 +1,7 @@
 # PCL — Persona Control Language
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-26.2.2-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-27.0.0-orange.svg)](CHANGELOG.md)
 [![Security](https://img.shields.io/badge/Security-Policy-green.svg)](SECURITY.md)
 
 **PCL is a declarative language for governed AI persona orchestration.** A
@@ -93,8 +93,9 @@ npx pcl check change.pcl
 
 - **A compiler** — lexer, parser, semantic analyzer; every diagnostic has a
   code, a span and a suggested fix ([error codes](docs/reference/ERROR-CODES.md)).
-  Six generation targets: the system prompt the runtime sends (byte for byte),
-  TypeScript, JavaScript, JSON, YAML, Markdown.
+  Seven generation targets: the system prompt the runtime sends (byte for
+  byte), TypeScript, JavaScript, JSON, YAML, Markdown, and a file's types for
+  a Python host.
 - **A runtime** that loads only a program the analyzer accepted, and mediates
   ten provider types: Anthropic, OpenAI, Google Gemini, Mistral, DeepSeek,
   Groq, Cohere, Azure OpenAI, AWS Bedrock, Ollama.
@@ -177,10 +178,9 @@ assessor can inspect, each specified with what it does and does not do: see
 
 ## Status
 
-The current release is `26.2.2`. PCL is under active development and changes
+The current release is `27.0.0`. PCL is under active development and changes
 its language in breaking ways between releases: every breaking change is
-listed, with its migration, in the `[Unreleased]` section of the
-[CHANGELOG](CHANGELOG.md). Test results and coverage are not quoted here,
+listed, with its migration, in the [CHANGELOG](CHANGELOG.md). Test results and coverage are not quoted here,
 because a number goes stale the next commit — `npm test` and
 `npm run test:coverage` measure them on your checkout.
 

@@ -510,9 +510,9 @@ export function credentialFreeUrl(raw: string): string | null {
   const located = `${url.protocol}//${host}${path}`;
   // A control character in a location is refused, as in any text written to
   // a committed file.
-  // eslint-disable-next-line no-control-regex
   if (
     holdsCredential(located) ||
+    // eslint-disable-next-line no-control-regex
     /[\s\u0000-\u001f\u007f-\u009f]/.test(located)
   ) {
     return null;

@@ -4,3 +4,9 @@
 # silently breaks the comparison — see tests/skills/skill-formats.test.ts.
 tests/skills/golden/
 tests/cli/fixtures/
+
+# Generated, and compared byte-for-byte with the generator's output by
+# tests/docs/index-is-generated.test.ts. The lint-staged Prettier pass escaped
+# `*` in a page description (`Bash(git:\*)`), so every commit that touched the
+# index left it out of step with its own generator.
+docs/INDEX.md
