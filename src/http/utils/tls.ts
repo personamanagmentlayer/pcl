@@ -9,7 +9,7 @@
  * start without a certificate. Credit given to a proxy in front — an
  * `X-Forwarded-Proto` header — is refused by design: the header is forgeable
  * by any caller that reaches the port, and the security would rest on a
- * component PCL does not see (ADR-033, ADR-049 « Alternatives écartées »).
+ * component PCL does not see (ADR-033, ADR-049 "Alternatives rejected").
  *
  * The certificate and its key are files the environment names, both or
  * neither; never their content in a variable, never a flag.

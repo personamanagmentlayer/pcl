@@ -8594,23 +8594,23 @@ export class TeamInstance {
   }
 
   /**
-   * `merge: random` — un choix sans préférence, et malgré tout reproductible.
+   * `merge: random` — a choice with no preference, and still reproducible.
    *
-   * Ce mode n'était pas dans la roadmap d'origine ; il est **gardé** parce
-   * qu'un départage sans biais entre membres équivalents est utile, et
-   * **corrigé** parce que `Math.random()` contredisait la reproductibilité sur
-   * laquelle repose tout le modèle d'exécution gouverné : deux exécutions du
-   * même fichier sur les mêmes réponses élisaient des membres différents, et
-   * rien dans l'enregistrement de run ne permettait de rejouer le tirage.
+   * This mode was not in the original roadmap; it is **kept** because an
+   * unbiased tiebreak between equivalent members is useful, and **fixed**
+   * because `Math.random()` contradicted the reproducibility the whole
+   * governed-execution model rests on: two runs of the same file on the same
+   * answers elected different members, and nothing in the run record let the
+   * draw be replayed.
    *
-   * Le tirage est donc **clé par le tour lui-même** : l'identité de l'équipe,
-   * puis le couple (membre, réponse) de chaque participant en ordre canonique
-   * — donc indépendant de l'ordre d'arrivée, qui n'est pas déterministe quand
-   * les membres répondent en parallèle. Même tour, même gagnant ; une seule
-   * réponse qui change redistribue le tirage.
+   * The draw is therefore **keyed by the round itself**: the team's identity,
+   * then each participant's (member, response) pair in canonical order — so
+   * it is independent of arrival order, which is not deterministic when
+   * members answer in parallel. Same round, same winner; one answer changing
+   * redistributes the draw.
    *
-   * Ce n'est pas de l'aléa cryptographique et rien ne doit s'en servir comme
-   * tel : qui connaît les réponses connaît le gagnant.
+   * This is not cryptographic randomness and nothing should use it as such:
+   * whoever knows the answers knows the winner.
    */
   private mergeRandom(responses: Response[]): Response {
     // Keyed by the round, in canonical order — the draw shared with the
