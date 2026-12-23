@@ -119,7 +119,8 @@
     "!stdlib/**/*.zip",
     "!stdlib/**/*_backup_*",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "assets/pcl.png"
   ],
   "engines": {
     "node": "^22.13.0 || >=24.0.0"

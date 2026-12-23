@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="extensions/vscode-extension/icons/pcl-icon.png" alt="PCL logo" width="96" height="96" />
+  <img src="assets/pcl.png" alt="PCL logo" width="320" />
 </p>
 
 # PCL — Persona Control Language
