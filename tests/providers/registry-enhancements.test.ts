@@ -233,7 +233,7 @@ describe('ProviderRegistry Enhancements', () => {
       expect(chain).toBeDefined();
     });
 
-    test('creates health-based fallback chain', () => {
+    test('creates health_based fallback chain', () => {
       const provider2 = { ...mockProvider2, name: 'mock2' };
       registry.register(mockProvider1);
       registry.register(provider2 as any);

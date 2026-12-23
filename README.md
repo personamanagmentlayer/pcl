@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="extensions/vscode-extension/icons/pcl-icon.png" alt="PCL logo" width="96" height="96" />
+</p>
+
 # PCL — Persona Control Language
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
@@ -138,13 +142,20 @@ The full map, with a link to the specification of each item, is in
 
 ## Install
 
+The package is not published on npm yet: install by cloning the repository
+and building it.
+
 ```bash
-npm install @pcl/sdk
-npx pcl --version
+git clone https://github.com/personamanagmentlayer/pcl.git
+cd pcl
+npm install
+npm run build
+node dist/cli/index.js --version
 ```
 
-Node.js `^22.13.0 || >=24.0.0`. To build from source, set up completions and an
-editor, see the [Installation Guide](docs/INSTALLATION.md).
+Node.js `^22.13.0 || >=24.0.0`. `npm link` puts `pcl` on your `PATH` from this
+checkout. To set up shell completions and an editor, see the
+[Installation Guide](docs/INSTALLATION.md).
 
 Then follow the **[Quick Start](docs/QUICK_START.md)**: a file checked,
 evaluated offline and run against a provider in about five minutes.

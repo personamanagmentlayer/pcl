@@ -849,7 +849,7 @@ export interface PersonaProviderSource extends ASTNode {
   readonly weight: NumberLiteral | null;
 }
 
-/** `order: sequential | fastest | health-based` — how a chain is ordered. */
+/** `order: sequential | fastest | health_based` — how a chain is ordered. */
 export interface PersonaProviderOrder extends ASTNode {
   readonly kind: 'PersonaProviderOrder';
   readonly value: Identifier;

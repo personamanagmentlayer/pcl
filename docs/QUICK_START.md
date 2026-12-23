@@ -23,8 +23,13 @@ file: see [The language boundary](reference/LANGUAGE.md#the-language-boundary).
 
 ## Install
 
+The package is not on npm yet: clone the repository and build it.
+
 ```bash
-npm install @pcl/sdk
+git clone https://github.com/personamanagmentlayer/pcl.git
+cd pcl
+npm install
+npm run build
 ```
 
 **Requirements:** Node.js `^22.13.0 || >=24.0.0`. Older majors and odd-numbered
@@ -33,11 +38,12 @@ releases are not supported.
 Check the install:
 
 ```bash
-npx pcl --version
+node dist/cli/index.js --version
 ```
 
-To build from a clone instead, and for editor and shell setup, see
-[Installation](INSTALLATION.md).
+Then run `npm link` so `pcl` resolves on your `PATH` from this checkout — the
+rest of this page uses the bare `pcl` command. For editor and shell setup,
+see [Installation](INSTALLATION.md).
 
 ---
 
@@ -78,7 +84,7 @@ Three things to notice:
 ## 2. Check it
 
 ```bash
-npx pcl check assistant.pcl
+pcl check assistant.pcl
 ```
 
 ```
@@ -110,7 +116,7 @@ offline, no API key, no cost. It is the fastest way to see a workflow execute an
 the right place to keep regression cases.
 
 ```bash
-npx pcl eval examples/eval/suite.json
+pcl eval examples/eval/suite.json
 ```
 
 ```
@@ -131,7 +137,7 @@ suite's scripted responses, so they change when the suite does.
 
 ```bash
 export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY
-npx pcl run assistant.pcl --input "How do I learn TypeScript?"
+pcl run assistant.pcl --input "How do I learn TypeScript?"
 ```
 
 There is no key flag: credentials are read only from the environment, never
@@ -227,7 +233,7 @@ Same responses on every run, no network, no cost — the basis of `pcl eval`.
 ## 6. Explore it in the REPL
 
 ```bash
-npx pcl repl assistant.pcl
+pcl repl assistant.pcl
 ```
 
 A line starting with `/` is a command on the live runtime; anything else is PCL

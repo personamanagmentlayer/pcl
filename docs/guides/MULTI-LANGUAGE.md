@@ -65,6 +65,9 @@ TypeScript has **full native support** with executable classes.
 
 ### Installation
 
+`@pcl/sdk` is not on npm yet — see [Installation](../INSTALLATION.md) for the
+from-source steps. Once published:
+
 ```bash
 npm install @pcl/sdk
 ```

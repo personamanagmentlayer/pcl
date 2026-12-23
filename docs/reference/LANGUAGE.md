@@ -240,7 +240,7 @@ PersonaMember ::=
 
 ProvidersBlock ::= 'providers' '{' ProviderSource+ ProviderKey* '}'
 ProviderSource ::= Identifier (':' NumberLiteral)?      (* name, fusion weight *)
-ProviderKey    ::= 'order'   ':' ('sequential' | 'fastest' | 'health-based')
+ProviderKey    ::= 'order'   ':' ('sequential' | 'fastest' | 'health_based')
                  | 'retries' ':' IntLiteral             (* 0–10 *)
                  | 'route'   ':' ('cost' | 'quality' | 'latency')
                  | 'fuse'    ':' Fusion
@@ -2595,15 +2595,16 @@ persona Gatekeeper {
 }
 ```
 
-- **`order`** (`sequential`, `fastest`, `health-based`) orders a fallback chain.
+- **`order`** (`sequential`, `fastest`, `health_based`) orders a fallback chain.
   `sequential` is declaration order. `fastest` ranks by observed health-check
-  latency and `health-based` by health status, with declaration order as the
+  latency and `health_based` by health status, with declaration order as the
   final tiebreak — and a source with **no measurement ranks last, not first**.
-  **In a chain declared in a `.pcl` file, no source is measured**: the runtime
-  builds that chain without health monitors (`buildDeclaredChain`,
-  `src/runtime/providers/declared-chain.ts`), so `fastest` and `health-based`
-  currently order it exactly as `sequential` does. Only a chain a host builds
-  itself with `ProviderRegistry` carries monitors.
+  Declaring either strategy is what starts the measuring: the runtime
+  registers and starts one health monitor per source the chain names, the
+  first time the persona resolves it, and reuses it after
+  (`src/runtime/index.ts`, `resolveDeclaredProvider`). `sequential` and a
+  routed `providers { … route: … }` block never register one — a chain that
+  never reads health data never pays to probe it.
 - **`route`** (`cost`, `quality`, `latency`) picks the one source that answers,
   by a deterministic rule: lowest metric wins, declaration order breaks a tie.
   Deliberately not spelled `strategy`: that word already names the ordering of a

@@ -15,10 +15,27 @@ To write and run a first file once it is installed, follow the
 
 ---
 
-## From npm
+## From source
 
-The package is `@pcl/sdk`. It carries the library and two commands, `pcl` and
-`pcl-lsp`.
+The package (`@pcl/sdk`, carrying the library and two commands, `pcl` and
+`pcl-lsp`) is **not published on npm yet** — `npm install @pcl/sdk` fails with
+a 404 today. Install by cloning the repository and building it.
+
+```bash
+git clone https://github.com/personamanagmentlayer/pcl.git
+cd pcl
+npm install
+npm run build
+node dist/cli/index.js --version
+```
+
+`npm link` puts `pcl` on your `PATH` from this checkout.
+
+## From npm (once published)
+
+The repository's release workflow (`.github/workflows/release.yml`) is set up
+to publish each `v*.*.*` tag to npm. Once a version lands on the registry,
+installing it will look like this:
 
 ```bash
 npm install @pcl/sdk       # in a project
@@ -30,21 +47,7 @@ npm install -g @pcl/sdk    # or globally
 pcl --version
 ```
 
-The repository's release workflow (`.github/workflows/release.yml`) publishes
-each `v*.*.*` tag to npm. Which versions the npm registry holds cannot be read
-from the repository: `npm view @pcl/sdk version` tells you.
-
-## From source
-
-```bash
-git clone https://github.com/personamanagmentlayer/pcl.git
-cd pcl
-npm install
-npm run build
-node dist/cli/index.js --version
-```
-
-`npm link` puts `pcl` on your `PATH` from this checkout.
+`npm view @pcl/sdk version` tells you whether the registry holds one yet.
 
 ---
 

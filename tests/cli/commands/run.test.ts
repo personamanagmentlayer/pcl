@@ -179,6 +179,25 @@ describe('pcl run', () => {
     expect(stderr.join('\n')).toContain('E_SEMANTIC_021');
   });
 
+  it('--strict does not fail on E_SEMANTIC_168 (composing a standard-library skill)', async () => {
+    write('pcl.json', JSON.stringify({ name: 'p', version: '1.0.0' }));
+    const file = write(
+      'stdlib-skill.pcl',
+      'skill X from "python-expert"\n' +
+        'persona Writer requires(X) { intent: "w" }\n' +
+        'workflow W { steps: Writer }\n'
+    );
+
+    const code = await runCommand(
+      file,
+      { strict: true },
+      deps({ Writer: [{ content: 'ok' }] })
+    );
+
+    expect(stderr.join('\n')).toContain('warning[E_SEMANTIC_168]');
+    expect(code).toBe(RUN_EXIT.OK);
+  });
+
   /**
    * One diagnostic, rendered once.
    *

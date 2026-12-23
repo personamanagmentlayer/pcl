@@ -220,6 +220,12 @@ import {
   intersectCapabilities,
 } from './providers/declared-chain';
 import {
+  generationProbe,
+  HealthMonitorRegistry,
+  type HealthCheckResult,
+  type ProviderHealthMonitor,
+} from './providers/health';
+import {
   assertRoutable,
   DeclaredRouteProvider,
   routeOf,
@@ -9311,6 +9317,17 @@ export class Runtime {
   private readonly sessionId = generateId();
   private readonly personas: Map<string, PersonaInstance> = new Map();
   private readonly teams: Map<string, TeamInstance> = new Map();
+  /**
+   * One monitor per provider a declared chain names with `order: fastest` or
+   * `order: health_based` (ADR-011), keyed by the provider's registered
+   * name. Registered and started lazily, the first time a persona resolves
+   * such a chain, and reused after — the declaration is the opt-in, there
+   * is no separate setting to turn this on. Never registered for
+   * `sequential` or `priority`: {@link FallbackChain} reads health data for
+   * no other strategy, so a chain that never asked for it never pays a
+   * probe. Stopped by {@link Runtime.reset}.
+   */
+  private readonly healthMonitors = new HealthMonitorRegistry();
   /** Executors of the runs in progress, keyed by run id. */
   private readonly runningWorkflows: Map<string, WorkflowExecutorImpl> =
     new Map();
@@ -11265,6 +11282,60 @@ export class Runtime {
     );
   }
 
+  /**
+   * The persona name a probe's own call is billed under — never a real
+   * persona's name, since the same monitor is shared by every persona whose
+   * declared chain names the provider (`registryKey` accepts it: letters,
+   * space and parentheses).
+   */
+  private static readonly HEALTH_MONITOR_PERSONA = '(health monitor)';
+
+  /**
+   * Monitors for `order: fastest` / `order: health_based` (ADR-011),
+   * registered and started the first time a declared chain reading either
+   * strategy resolves — never for `sequential` or `priority`, which
+   * {@link FallbackChain} orders without consulting health at all.
+   *
+   * Monitors the host's own registered provider, not a per-resolution
+   * wrapper: `resolveDeclaredProvider` builds a fresh {@link MeteredProvider}
+   * on every call when a cost registry is configured, and a monitor that
+   * wrapped one of those would keep probing an object abandoned the moment
+   * the persona that first created it finished — and would misattribute
+   * every later probe to that first persona's name. A probe is still
+   * billed, under a name that says what it is rather than a borrowed one.
+   */
+  private healthMonitorsFor(
+    providerNames: readonly string[],
+    registered: ReadonlyMap<string, AIProvider>
+  ): Map<string, ProviderHealthMonitor> {
+    const registry = this.config.costRegistry;
+    for (const providerName of providerNames) {
+      const provider = registered.get(providerName);
+      if (!provider) continue;
+      const config =
+        registry === undefined
+          ? undefined
+          : {
+              probe: generationProbe((request, response) => {
+                recordProviderCall(registry, {
+                  provider: providerName,
+                  persona: Runtime.HEALTH_MONITOR_PERSONA,
+                  request,
+                  reportedModel: response.metadata?.model,
+                  usage: response.usage,
+                });
+              }),
+            };
+      // `register` returns the existing monitor unchanged when one is
+      // already there (the probe config given here only takes effect the
+      // first time); `start` is a no-op when already running at this
+      // interval, and restarts one `reset()` stopped — covering both the
+      // first resolution and every one after a reset in one call.
+      this.healthMonitors.register(providerName, provider, config).start();
+    }
+    return this.healthMonitors.getMonitorsMap();
+  }
+
   private resolveDeclaredProvider(
     name: string,
     effective: EffectivePersona
@@ -11292,12 +11363,20 @@ export class Runtime {
     const route = routeOf(block);
 
     if (route === null) {
+      const strategy = block.order?.value.name;
+      const healthMonitors =
+        strategy === 'fastest' || strategy === 'health_based'
+          ? this.healthMonitorsFor(
+              block.sources.map((source) => source.name.name),
+              registered
+            )
+          : undefined;
       return composite(
         buildDeclaredChain(
           name,
           block,
           available,
-          undefined,
+          healthMonitors,
           this.config.defaultTimeout
         )
       );
@@ -12058,6 +12137,28 @@ export class Runtime {
    */
   getPersona(name: string): PersonaInstance | undefined {
     return this.personas.get(name);
+  }
+
+  /**
+   * The last known health of a registered provider (ADR-011), or `undefined`
+   * when no persona's declared chain ever named it with `order: fastest` or
+   * `order: health_based` — this runtime never probes a provider nothing
+   * asked it to watch. `{ status: 'unknown' }`, never `undefined`, is what
+   * comes back for one that is watched but has not answered a probe yet.
+   */
+  getProviderHealth(providerName: string): HealthCheckResult | undefined {
+    return this.healthMonitors.get(providerName)?.getStatus();
+  }
+
+  /**
+   * Probes a watched provider right now, instead of waiting for its next
+   * scheduled check, and returns the fresh result. `undefined` when the
+   * provider is not watched — see {@link getProviderHealth}.
+   */
+  checkProviderHealth(
+    providerName: string
+  ): Promise<HealthCheckResult> | undefined {
+    return this.healthMonitors.get(providerName)?.checkHealth();
   }
 
   /**
@@ -13981,6 +14082,10 @@ export class Runtime {
     for (const team of this.teams.values()) {
       this.emit({ type: 'team:disbanded', team: team.getState() });
     }
+    // A monitor's interval is unref'd, so it never kept the process alive —
+    // but a reset runtime that goes on to build fresh declared chains must
+    // not keep probing providers an unrelated later program never names.
+    this.healthMonitors.stopAll();
     this.personas.clear();
     this.templates.clear();
     this.agents.clear();

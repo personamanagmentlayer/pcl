@@ -712,7 +712,8 @@ Add PCL commands to `package.json`:
 
 ### CI/CD Integration
 
-**GitHub Actions**:
+**GitHub Actions** (once `@pcl/sdk` is published on npm — see
+[Installation](INSTALLATION.md) for today's from-source steps):
 
 ```yaml
 name: Build and Test

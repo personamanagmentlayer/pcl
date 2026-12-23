@@ -7,7 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- **`--strict` no longer fails on `E_SEMANTIC_168`.** Any persona composing a
+  standard-library skill raised this warning (a `SKILL.md`'s own frontmatter
+  and bundled files PCL does not apply), which made `pcl check --strict`,
+  `pcl run --strict`, `pcl build` with `strict: true` and `pcl serve --strict`
+  fail on nearly every real project. The warning is informational by design
+  (its own quick fix says "Nothing is required"); `--strict` now exempts it
+  everywhere it is read, and still escalates every other warning.
+- **`order: fastest` and `order: health_based` now really order a declared
+  provider chain by measured health**, instead of silently behaving like
+  `sequential`. The ordering logic (`FallbackChain`) and the health-check
+  machinery (`ProviderHealthMonitor`, `HealthMonitorRegistry`) already
+  existed and were already tested in isolation; the one missing piece was
+  `Runtime` never building or passing a health-monitors map to a declared
+  chain. Declaring either strategy now registers and starts one monitor per
+  source the chain names, the first time a persona resolves it — `sequential`
+  and a routed chain never pay to probe a source neither strategy reads. A
+  probe is billed on the host's cost registry, when one is configured, under
+  the persona name `(health monitor)` rather than a borrowed real persona's.
+  `Runtime.getProviderHealth(name)` and `Runtime.checkProviderHealth(name)`
+  are new, small observability additions this fix needed and that a host
+  integrating the feature needs too.
+- **The documented spelling `health-based` could never actually be written
+  in a `.pcl` file.** The parser's `order:` value is a bare identifier, and a
+  hyphen is not part of one — `order: health-based` failed to parse with
+  `E_PARSE_001`, even though the language reference, the AST and the
+  semantic analyzer's allowed-values list all named it. Renamed to
+  `health_based` (the project's existing convention for a multi-word bare
+  keyword — compare `on_demand`) everywhere: the grammar reference, the AST,
+  the runtime and `FallbackChain`'s own strategy literal. Not a breaking
+  change: no file could ever have compiled with the old spelling.
 
 ## [27.0.0] - 2026-12-23
 

@@ -10,6 +10,7 @@
  */
 
 import type { PCLError } from '../../types';
+import { ErrorCode } from '../../types';
 import { color } from './colors';
 
 export type DiagnosticSeverity = 'error' | 'warning';
@@ -17,6 +18,24 @@ export type DiagnosticSeverity = 'error' | 'warning';
 export interface DiagnosticSet {
   readonly errors: readonly PCLError[];
   readonly warnings: readonly PCLError[];
+}
+
+/**
+ * Warnings `--strict` escalates to a failure. `E_SEMANTIC_168` is exempt
+ * everywhere `--strict` is read (`check`, `run`, `serve`, `build`): it is
+ * informational by design (ADR-053) — a skill's own SKILL.md declares a
+ * field PCL never applies, or ships a file PCL never loads, and the
+ * diagnostic's own quick fix says "Nothing is required". A persona composing
+ * a skill it does not own (every skill of the standard library, for one)
+ * cannot act on it, so a project that only ever triggers this one warning
+ * still passes `--strict`.
+ */
+export function strictWarnings(
+  warnings: readonly PCLError[]
+): readonly PCLError[] {
+  return warnings.filter(
+    (warning) => warning.code !== ErrorCode.SEMANTIC_SKILL_SOURCE_NOT_APPLIED
+  );
 }
 
 const SUGGESTION_SEPARATOR = '\n\nSuggestion: ';

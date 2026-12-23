@@ -116,4 +116,54 @@ describe('pcl check', () => {
     expect(checkCommand(file)).toBe(0);
     expect(stderr.join('\n')).toContain('warning[E_PARSE_006]');
   });
+
+  it('--strict does not fail on E_SEMANTIC_168 (composing a standard-library skill)', () => {
+    writeFileSync(
+      join(dir, 'pcl.json'),
+      JSON.stringify({ name: 'p', version: '1.0.0' })
+    );
+    const file = writeSource(
+      'skill X from "python-expert"\npersona P requires(X) { intent: "p" }\n'
+    );
+
+    // Not --strict: passes, with the two informational warnings.
+    expect(checkCommand(file)).toBe(0);
+    expect(stderr.join('\n')).toContain('warning[E_SEMANTIC_168]');
+    expect(stdout.join('\n')).toContain('(2 warnings)');
+
+    // --strict: a project that only ever triggers E_SEMANTIC_168 still
+    // passes. The author of `P` does not own python-expert's SKILL.md and
+    // cannot act on what it declares (ADR-053) — the diagnostic's own quick
+    // fix says "Nothing is required".
+    stdout.length = 0;
+    stderr.length = 0;
+    expect(checkCommand(file, { strict: true })).toBe(0);
+    expect(stdout.join('\n')).toContain('✓ Check passed');
+  });
+
+  it('--strict still fails when a non-exempt warning joins E_SEMANTIC_168', () => {
+    writeFileSync(
+      join(dir, 'pcl.json'),
+      JSON.stringify({ name: 'p', version: '1.0.0' })
+    );
+    const file = writeSource(
+      'skill X from "python-expert"\n' +
+        'persona P requires(X) {\n' +
+        '  intent: "Review"\n' +
+        '  constraints { intent matches "^Review" }\n' +
+        '}\n'
+    );
+
+    expect(checkCommand(file)).toBe(0);
+    expect(stderr.join('\n')).toContain('warning[E_SEMANTIC_168]');
+    expect(stderr.join('\n')).toContain('warning[E_SEMANTIC_014]');
+
+    stderr.length = 0;
+    expect(checkCommand(file, { strict: true })).toBe(1);
+    const output = stderr.join('\n');
+    expect(output).toContain('--strict treats warnings as errors');
+    // One warning escalated (E_SEMANTIC_014), not both: E_SEMANTIC_168 stays
+    // exempt even alongside a real one.
+    expect(output).toMatch(/: 1 warning \(/);
+  });
 });

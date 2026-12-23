@@ -160,7 +160,7 @@ describe('strategy decides the order, and it used to decide nothing', () => {
     expect(unknown.calls()).toBe(0);
   });
 
-  it('health-based prefers healthy, then the fewest failures', async () => {
+  it('health_based prefers healthy, then the fewest failures', async () => {
     const degraded = flaky('degraded');
     const shaky = flaky('shaky');
     const solid = flaky('solid');
@@ -176,7 +176,7 @@ describe('strategy decides the order, and it used to decide nothing', () => {
         ['shaky', monitorFor(shaky.provider, 'healthy', { failures: 7 })],
         ['solid', monitorFor(solid.provider, 'healthy', { failures: 0 })],
       ]),
-      { strategy: 'health-based' }
+      { strategy: 'health_based' }
     );
 
     const result = await chain.generateResponse(REQUEST);
@@ -194,7 +194,7 @@ describe('strategy decides the order, and it used to decide nothing', () => {
       ['second', monitorFor(second.provider, 'healthy', { latency: 100 })],
     ]);
 
-    for (const strategy of ['fastest', 'health-based'] as const) {
+    for (const strategy of ['fastest', 'health_based'] as const) {
       const chain = new FallbackChain(
         new Map([
           ['first', first.provider],

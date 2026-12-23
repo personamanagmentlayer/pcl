@@ -11,7 +11,7 @@
 import { existsSync } from 'fs';
 import { loadProgramFile } from '../../loader/program-loader';
 import { color } from '../utils/colors';
-import { reportLoadedDiagnostics } from '../utils/diagnostics';
+import { reportLoadedDiagnostics, strictWarnings } from '../utils/diagnostics';
 import { readSourceText } from '../../loader/project-file';
 
 export interface CheckOptions {
@@ -71,11 +71,12 @@ export function checkCommand(file: string, options: CheckOptions = {}): number {
     return 1;
   }
 
-  if (options.strict && warnings.length > 0) {
+  const escalated = strictWarnings(warnings);
+  if (options.strict && escalated.length > 0) {
     console.error(
       color(
         'red',
-        `✗ ${file}: ${plural(warnings.length, 'warning')} (--strict treats warnings as errors)`
+        `✗ ${file}: ${plural(escalated.length, 'warning')} (--strict treats warnings as errors; E_SEMANTIC_168 is exempt, see --help)`
       )
     );
     return 1;

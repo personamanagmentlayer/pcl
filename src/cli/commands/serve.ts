@@ -54,7 +54,7 @@ import {
 import { openSignatureTrust } from '../utils/signature-trust';
 import { APPROVAL_SALT_ENV } from '../utils/terminal-approver';
 import { color } from '../utils/colors';
-import { reportLoadedDiagnostics } from '../utils/diagnostics';
+import { reportLoadedDiagnostics, strictWarnings } from '../utils/diagnostics';
 import { openProjectCapabilities } from '../utils/project-capabilities';
 import {
   buildVerifierRegistry,
@@ -178,7 +178,7 @@ export async function serveMcpCommand(
     if (errors.length > 0 || warnings.length > 0) {
       reportLoadedDiagnostics(loaded.files);
     }
-    if (!loaded.ok || (options.strict && warnings.length > 0)) {
+    if (!loaded.ok || (options.strict && strictWarnings(warnings).length > 0)) {
       return SERVE_EXIT.FAILED;
     }
 
@@ -859,7 +859,7 @@ async function executeConfiguration(
   if (errors.length > 0 || warnings.length > 0) {
     reportLoadedDiagnostics(loaded.files);
   }
-  if (!loaded.ok || (options.strict && warnings.length > 0)) {
+  if (!loaded.ok || (options.strict && strictWarnings(warnings).length > 0)) {
     return SERVE_EXIT.FAILED;
   }
 
