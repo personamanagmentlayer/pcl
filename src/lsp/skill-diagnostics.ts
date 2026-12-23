@@ -8,10 +8,10 @@ import {
   Diagnostic,
   DiagnosticSeverity,
   Range,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 import { readFile, readdir } from 'fs/promises';
 import { join, dirname } from 'path';
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { parseSkillMd } from '../skills/skill-loader';
 import { SkillCompiler } from '../skills/skill-compiler';
 
@@ -272,12 +272,32 @@ export class SkillDiagnosticsProvider {
     dependencies: string[],
     availableSkills: Array<{ name: string; dependencies?: string[] }>
   ): string[] {
-    // Simple check: if any dependency depends on this skill
-    const currentSkillName = availableSkills.find(
-      (s) =>
-        s.name ===
-        parseSkillMd(require('fs').readFileSync(currentFile, 'utf-8')).name
-    )?.name;
+    // Simple check: if any dependency depends on this skill.
+    //
+    // `readFileSync` is imported statically. It was `require('fs')`, and this
+    // package is `"type": "module"` built `--format esm` only, so there is no
+    // CJS `require` at runtime: esbuild rewrites the call to its `__require`
+    // shim, whose fallback throws `Error: Dynamic require of "fs" is not
+    // supported` (measured 2026-10-10 against the shim in
+    // `dist/chunk-NSBPE2FW.js:2`). Vitest shims the CJS globals, which is why
+    // every test over this file passed while the shipped server threw —
+    // `tests/lsp/esm-discipline.test.ts` asserts over the source instead.
+    //
+    // The read is also guarded: this ran unprotected inside a `find` callback,
+    // so an unreadable file turned a diagnostics pass into an exception.
+    let currentSkillName: string | undefined;
+    try {
+      const declaredName = parseSkillMd(
+        readFileSync(currentFile, 'utf-8')
+      ).name;
+      currentSkillName = availableSkills.find(
+        (s) => s.name === declaredName
+      )?.name;
+    } catch {
+      // An unreadable or unparseable current file cannot be the head of a
+      // cycle anyone can act on: report no cycle rather than failing the run.
+      return [];
+    }
 
     if (!currentSkillName) return [];
 

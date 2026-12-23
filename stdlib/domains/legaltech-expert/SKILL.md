@@ -26,7 +26,7 @@ allowed-tools:
   - Write
   - Bash
   - WebSearch
-license: MIT
+license: Apache-2.0
 dependencies: [ai-ml-expert, nlp-expert, compliance-expert]
 metadata:
   author: pcl-stdlib
@@ -54,7 +54,7 @@ You are an expert in legal technology, contract lifecycle management, e-discover
 - Familiarity with data privacy regulations
 - Experience with enterprise software systems
 
-## Core LegalTech Concepts
+## Core Concepts: Contracts, E-Discovery and Matter Management
 
 ### Contract Lifecycle Management (CLM)
 
@@ -344,7 +344,7 @@ You are an expert in legal technology, contract lifecycle management, e-discover
 
 Detailed material lives alongside this skill and is read on demand:
 
-- [Code Examples](references/EXAMPLES.md) — Contract Analysis and Extraction System
+- [Code Examples](references/EXAMPLES.md) — Contract Analysis and Extraction System, Docket Deadlines, Privilege Log Rows and Retention
 
 ## Resources
 

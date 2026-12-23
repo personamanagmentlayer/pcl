@@ -1,565 +1,217 @@
 /**
  * ═══════════════════════════════════════════════════════════════════════════════
- * PCL — PERSONA CONTROL LANGUAGE
- * Phase 2: Module Visibility - Final Tests
+ * PCL — module visibility: what the analyzer checks, and only that
  * ═══════════════════════════════════════════════════════════════════════════════
  *
- * Comprehensive tests for module boundary tracking, pub/private access control,
- * export validation, and cross-module access control.
+ * This suite used to pass `modulePath` to `analyze()` and assert, mostly, that
+ * `result.ok` was true — which it always is (see `parse/analyze always Ok`).
+ * Measured on 2026-10-17, the option switched on a second export pass that
+ * only the language server ever enabled, and that pass was wrong:
  *
- * @version 1.0.0
- * @since 2026-01-16
+ *  - `export { Writer as W }` reported "Exported symbol 'W' is not defined";
+ *  - `module M { export persona Critic { … } }` reported "Exported symbol
+ *    'Critic' is not defined" — both valid, both accepted by `pcl check`;
+ *  - `export persona Writer { … }` warned "Exporting private symbol", while
+ *    `export` **is** the visibility (ADR-035 D1);
+ *  - the cross-module access check could never fire: no declared symbol ever
+ *    carried the module it came from.
+ *
+ * The pass, the option and the dead check are gone. What remains is asserted
+ * on the diagnostics themselves: `export { X }` names a declaration of this
+ * scope, and the IDE and the CLI say the same thing about the same file
+ * because they now run the same analysis.
  */
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { Connection } from 'vscode-languageserver/node';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { loadProgramFile } from '../src/loader/program-loader';
+import { DocumentManager } from '../src/lsp/document-manager';
 import { parse } from '../src/parser';
 import { analyze } from '../src/semantic';
+import type { PCLError } from '../src/types';
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              MODULE VISIBILITY TESTS
-// ═══════════════════════════════════════════════════════════════════════════════
+function analysisOf(source: string): {
+  errors: PCLError[];
+  warnings: PCLError[];
+} {
+  const parsed = parse(source);
+  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
+  const analysis = analyze(parsed.value.program);
+  if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
+  return analysis.value;
+}
 
-describe('Phase 2: Module Visibility', () => {
-  describe('Module Context Tracking', () => {
-    it('should track module path when provided', () => {
-      const source = `
-        persona TestPersona { }
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      // Module tracking is internal - we verify it doesn't break analysis
-    });
-
-    it('should work without module path (backward compatibility)', () => {
-      const source = `
-        persona TestPersona { }
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program);
-      expect(result.ok).toBe(true);
-    });
+describe('visibility modifiers', () => {
+  it('accepts pub on personas, teams and workflows', () => {
+    const { errors, warnings } = analysisOf(`
+      pub persona Open { intent: "Public persona" }
+      persona Closed { intent: "Private persona" }
+      pub team Crew { members: [Open, Closed] }
+      pub workflow Flow { steps: Open }
+    `);
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([]);
   });
 
-  describe('Visibility Modifiers', () => {
-    it('should default to private visibility', () => {
-      const source = `
-        persona PrivatePersona { }
-        pub persona PublicPersona { }
-      `;
+  it('refuses priv (E_SEMANTIC_106): leaving out export is how a declaration is private', () => {
+    const source = 'priv persona Closed { intent: "Private persona" }';
+    const { errors } = analysisOf(source);
 
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
+    expect(errors.map((e) => e.code)).toEqual(['E_SEMANTIC_106']);
+    expect(errors[0]!.message).toContain("'priv' is not a PCL visibility");
+    expect(errors[0]!.message).toContain('Write `export`');
+    const span = errors[0]!.span!;
+    expect(source.slice(span.start.offset, span.end.offset)).toBe('priv');
+  });
+});
 
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      // Visibility is tracked internally in symbols
-    });
-
-    it('should parse pub modifier correctly', () => {
-      const source = `
-        pub persona PublicPersona { intent: "Public persona" }
-        pub team PublicTeam { members: [] }
-        pub workflow PublicWorkflow { steps: [] }
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-    });
-
-    it('should parse priv modifier correctly', () => {
-      const source = `
-        priv persona PrivatePersona { intent: "Private persona" }
-        priv team PrivateTeam { members: [] }
-        priv workflow PrivateWorkflow { steps: [] }
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-    });
+describe('export', () => {
+  it.each([
+    ['a declaration', 'export persona Writer { intent: "Write" }'],
+    [
+      'a name declared elsewhere',
+      'persona Writer { intent: "Write" }\nexport { Writer }',
+    ],
+    [
+      'a declaration inside a module',
+      'module Review {\n  export persona Critic { intent: "Find the weak argument" }\n}',
+    ],
+    [
+      'a name without pub',
+      'persona Plain { intent: "No modifier" }\nexport { Plain }',
+    ],
+  ])('accepts %s, with no diagnostic', (_case, source) => {
+    const { errors, warnings } = analysisOf(source);
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([]);
   });
 
-  describe('Same-Module Access', () => {
-    it('should allow access to private symbols in same module', () => {
-      const source = `
-        persona PrivatePersona { intent: "Private" }
-        pub persona PublicPersona { intent: "Public" }
+  it('refuses a renamed export (E_SEMANTIC_114): one namespace is loaded', () => {
+    const source = 'persona Writer { intent: "Write" }\nexport { Writer as W }';
+    const { errors } = analysisOf(source);
 
-        team MyTeam {
-          members: [PrivatePersona, PublicPersona]
-        }
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.value.errors).toHaveLength(0);
-    });
-
-    it('should allow access to private teams in same module', () => {
-      const source = `
-        team PrivateTeam { members: [] }
-        workflow MyWorkflow {
-          steps: [PrivateTeam]
-        }
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.value.errors).toHaveLength(0);
-    });
+    expect(errors.map((e) => e.code)).toEqual(['E_SEMANTIC_114']);
+    expect(errors[0]!.message).toContain("'Writer as W' renames an export");
+    const span = errors[0]!.span!;
+    expect(source.slice(span.start.offset, span.end.offset)).toBe(
+      'Writer as W'
+    );
   });
 
-  describe('Export Validation', () => {
-    it('should validate exported symbols exist', () => {
-      const source = `
-        export { NonExistentPersona };
-      `;
+  it('refuses a name nothing declares, as an unknown name, at the name', () => {
+    const source = 'export { Missing, AlsoMissing }';
+    const { errors } = analysisOf(source);
 
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.value.errors).toHaveLength(1);
-      expect(result.value.errors[0].message).toContain(
-        "Cannot export 'NonExistentPersona': symbol not found"
-      );
-    });
-
-    it('should allow exporting public symbols', () => {
-      const source = `
-        pub persona PublicPersona { intent: "Public" }
-        export { PublicPersona };
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.value.errors).toHaveLength(0);
-    });
-
-    it('should warn when exporting private symbols', () => {
-      const source = `
-        persona PrivatePersona { intent: "Private" }
-        export { PrivatePersona };
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.value.warnings).toHaveLength(1);
-      expect(result.value.warnings[0].message).toContain(
-        "Exporting private symbol 'PrivatePersona'"
-      );
-    });
-
-    it('should handle export declarations', () => {
-      const source = `
-        export pub persona ExportedPersona { intent: "Exported" }
-        export pub team ExportedTeam { members: [] }
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.value.errors).toHaveLength(0);
-    });
+    expect(errors.map((e) => e.code)).toEqual(['E_TYPE_002', 'E_TYPE_002']);
+    expect(errors[0].message).toContain(
+      "Cannot export 'Missing': symbol not found"
+    );
+    expect(errors[0].message).toContain('Suggestion:');
+    const span = errors[0].span!;
+    expect(source.slice(span.start.offset, span.end.offset)).toBe('Missing');
   });
+});
 
-  describe('Import Tracking', () => {
-    it('should track imported symbols', () => {
-      const source = `
-        import { PublicPersona } from "./other.pcl";
-        import { AnotherPersona as Alias } from "./another.pcl";
-
-        team MyTeam {
-          members: [PublicPersona, Alias]
-        }
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      // Import tracking is internal - we verify it doesn't break analysis
-    });
-
-    it('should handle default imports', () => {
-      const source = `
-        import DefaultPersona from "./other.pcl";
-        import { NamedPersona } from "./other.pcl";
-        import DefaultPersona2, { NamedPersona2 } from "./other2.pcl";
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-    });
-
-    it('should handle wildcard imports', () => {
-      const source = `
-        import * as AllSymbols from "./other.pcl";
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-    });
+describe('import', () => {
+  it('is refused where there is no file to resolve it from (E_SEMANTIC_110)', () => {
+    // Analysed with no loader, as an HTTP body or a registry artefact is. The
+    // resolution itself is pinned in tests/loader/program-loader.test.ts.
+    const { errors } = analysisOf('import { Base } from "./base.pcl";');
+    expect(errors.map((e) => e.code)).toEqual(['E_SEMANTIC_110']);
   });
+});
 
-  describe('Cross-Module Access Control', () => {
-    it('should allow access to imported public symbols', () => {
-      const source = `
-        import { PublicPersona } from "./other.pcl";
+/**
+ * The invariant the removed pass broke: the editor and `pcl check` say the
+ * same thing about the same file. Each source is written into a project and
+ * analysed twice — by the language server's document manager, and the way
+ * `pcl check` analyses (`parseSource`, then `analyze` with the project's
+ * resolver) — and the findings must be identical, code, message and place.
+ */
+describe('the IDE and the CLI report the same diagnostics', () => {
+  const connection = new Proxy(
+    {},
+    {
+      get: (_target, key) =>
+        key === 'console'
+          ? { log: () => {}, error: () => {}, warn: () => {}, info: () => {} }
+          : () => ({ dispose: () => {} }),
+    }
+  ) as unknown as Connection;
 
-        team MyTeam {
-          members: [PublicPersona]
-        }
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      // Cross-module access is allowed for imported symbols
-    });
-
-    it('should prevent direct access to private symbols from other modules', () => {
-      // This test would require multi-module analysis
-      // For now, we test that the infrastructure is in place
-      const source = `
-        import { PrivatePersona } from "./other.pcl";
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      // Import itself succeeds - access control happens at usage
-    });
+  let project: string;
+  beforeEach(() => {
+    project = mkdtempSync(join(tmpdir(), 'pcl-visibility-'));
+    writeFileSync(
+      join(project, 'pcl.json'),
+      JSON.stringify({ name: 'p', version: '1.0.0' })
+    );
   });
+  afterEach(() => rmSync(project, { recursive: true, force: true }));
 
-  describe('Complex Scenarios', () => {
-    it('should handle mixed visibility in complex module', () => {
-      const source = `
-        // Private declarations
-        persona PrivatePersona { intent: "Private" }
-        priv team PrivateTeam { members: [] }
+  type Finding = [string, string, number | undefined, number | undefined];
+  const findings = (errors: PCLError[], warnings: PCLError[]): Finding[] =>
+    [...errors, ...warnings].map((e) => [
+      e.code,
+      e.message,
+      e.span?.start.offset,
+      e.span?.end.offset,
+    ]);
 
-        // Public declarations
-        pub persona PublicPersona { intent: "Public" }
-        pub team PublicTeam { members: [] }
+  // What `pcl check` runs: the loader, imports resolved (ADR-037 D8).
+  const fromCli = (file: string, source: string): Finding[] => {
+    const { entry } = loadProgramFile(file, source);
+    return findings([...entry.errors], [...entry.warnings]);
+  };
 
-        // Exports
-        export { PublicPersona, PublicTeam };
-        export pub persona AnotherPublic { intent: "Another" }
-      `;
+  const fromIde = async (file: string, source: string): Promise<Finding[]> => {
+    const uri = pathToFileURL(file).href;
+    const manager = new DocumentManager(connection);
+    await (
+      manager as unknown as {
+        parseAndAnalyze(document: TextDocument): Promise<void>;
+      }
+    ).parseAndAnalyze(TextDocument.create(uri, 'pcl', 1, source));
+    const analysis = manager.getDocumentInfo(uri)?.analysis;
+    return findings(analysis?.errors ?? [], analysis?.warnings ?? []);
+  };
 
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
+  it.each([
+    ['an exported declaration', 'export persona Writer { intent: "Write" }'],
+    [
+      'a renamed export',
+      'persona Writer { intent: "Write" }\nexport { Writer as W }',
+    ],
+    [
+      'an export inside a module',
+      'module Review {\n  export persona Critic { intent: "Find the weak argument" }\n}',
+    ],
+    ['an export of nothing', 'export { Missing }'],
+    [
+      'an unknown member inside a module',
+      'module M {\n  team T { members: [Ghost] }\n}',
+    ],
+    [
+      'an imported member',
+      'import { Critic } from "./lib.pcl"\nteam T { members: [Critic] }',
+    ],
+    [
+      'a private name imported',
+      'import { Hidden } from "./lib.pcl"\nteam T { members: [Hidden] }',
+    ],
+  ])('%s', async (_case, source) => {
+    writeFileSync(
+      join(project, 'lib.pcl'),
+      'export persona Critic { intent: "Criticise" }\npersona Hidden { intent: "h" }\n'
+    );
+    const file = join(project, 'visibility.pcl');
+    writeFileSync(file, source);
 
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      // Allow some warnings but no errors for complex scenarios
-      expect(result.value.errors).toHaveLength(0);
-    });
-
-    it('should handle import and export combinations', () => {
-      const source = `
-        import { BasePersona } from "./base.pcl";
-        import { UtilityTeam } from "./utils.pcl";
-
-        pub persona ExtendedPersona {
-          intent: "Extended from base"
-        }
-
-        pub team CombinedTeam {
-          members: [ExtendedPersona]
-        }
-
-        export { ExtendedPersona, CombinedTeam };
-        export { BasePersona } from "./base.pcl";
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      // Allow some warnings but no errors for import/export combinations
-      expect(result.value.errors).toHaveLength(0);
-    });
-  });
-
-  describe('Error Messages', () => {
-    it('should provide clear error for undefined exports', () => {
-      const source = `
-        export { UndefinedSymbol, AnotherUndefined };
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.value.errors).toHaveLength(2);
-      expect(result.value.errors[0].message).toContain(
-        "Cannot export 'UndefinedSymbol': symbol not found"
-      );
-      expect(result.value.errors[1].message).toContain(
-        "Cannot export 'AnotherUndefined': symbol not found"
-      );
-    });
-
-    it('should provide warnings for private exports', () => {
-      const source = `
-        persona Private1 { }
-        team Private2 { members: [] }
-        export { Private1, Private2 };
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.value.warnings).toHaveLength(2);
-      expect(result.value.warnings[0].message).toContain(
-        'Exporting private symbol'
-      );
-      expect(result.value.warnings[1].message).toContain(
-        'Exporting private symbol'
-      );
-    });
-  });
-
-  describe('Backward Compatibility', () => {
-    it('should work without module path (legacy mode)', () => {
-      const source = `
-        persona TestPersona { }
-        pub persona PubPersona { }
-        priv persona PrivPersona { }
-        export { PubPersona };
-        import { Something } from "./other.pcl";
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program); // No modulePath
-
-      expect(result.ok).toBe(true);
-      // Should work without module tracking
-    });
-
-    it('should maintain existing behavior without module context', () => {
-      const source = `
-        persona A { }
-        persona B { }
-        team T { members: [A, B] }
-      `;
-
-      const parseResult = parse(source);
-      if (!parseResult.ok) return;
-
-      const result1 = analyze(parseResult.value.program);
-      const result2 = analyze(parseResult.value.program, {
-        modulePath: 'test.pcl',
-      });
-
-      // Both should succeed
-      expect(result1.ok).toBe(true);
-      expect(result2.ok).toBe(true);
-    });
-  });
-
-  describe('Edge Cases', () => {
-    it('should handle empty modules', () => {
-      const source = `// Empty module`;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'empty.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.value.errors).toHaveLength(0);
-    });
-
-    it('should handle modules with only imports', () => {
-      const source = `
-        import { A, B, C } from "./other.pcl";
-        import Default from "./default.pcl";
-        import * as All from "./all.pcl";
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'imports-only.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-    });
-
-    it('should handle modules with only exports', () => {
-      const source = `
-        export { A, B } from "./other.pcl";
-        export pub persona Local { intent: "Local" };
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'exports-only.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-      // Should warn about undefined exports, but that's expected
-    });
-
-    it('should handle circular import patterns', () => {
-      // This would require multi-module analysis to detect
-      // For now, we test that single-module analysis works
-      const source = `
-        import { A } from "./moduleA.pcl";
-        import { B } from "./moduleB.pcl";
-        export { A, B };
-      `;
-
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
-      if (!parseResult.ok) return;
-
-      const result = analyze(parseResult.value.program, {
-        modulePath: 'circular.pcl',
-      });
-
-      expect(result.ok).toBe(true);
-    });
+    expect(await fromIde(file, source)).toEqual(fromCli(file, source));
   });
 });

@@ -229,6 +229,41 @@ describe('Database tests', () => {
 });
 ```
 
+## Anti-Patterns to Avoid
+
+- **Asserting on implementation detail.** A test that reaches a private method,
+  counts internal calls or asserts the exact SQL fails on every refactor and
+  passes through every behaviour change. Assert the observable result of the unit:
+  its return value, the state it changed, the message it sent across a boundary.
+- **Shared mutable fixtures.** A module-level object, a class attribute, a
+  database row created in `beforeAll` and mutated by one test makes the suite
+  order-dependent: it passes alone and fails in CI, or passes in CI and hides a
+  bug. Build fresh state per test, and run the suite in random order to prove it.
+- **`sleep` instead of synchronisation.** A fixed wait is both slow and flaky: too
+  short on a loaded machine, always too long otherwise. Await the promise, poll
+  the condition with a deadline, or use the framework's fake timers.
+- **Real time, real randomness, real network.** `Date.now()`, `Math.random()`, a
+  live HTTP call or a real clock make the result depend on when and where the test
+  runs. Inject the clock and the generator; stub the boundary, or use a
+  container-backed real dependency (Testcontainers) for the integration layer.
+- **Mocking what you own.** Replacing your own collaborator with a mock means the
+  test verifies your idea of the collaborator, and both can be wrong in the same
+  way. Mock at process boundaries — network, filesystem, clock, payment provider —
+  and use the real object inside your own module.
+- **A test with no assertion.** An `expect` that never runs because it is inside a
+  `.then` nobody returned, a snapshot updated with `-u` whenever it fails, a test
+  whose only check is "no exception thrown". Each of these passes forever. Assert
+  the value, and review a snapshot diff like any other diff.
+- **Chasing a coverage number.** Coverage says which lines ran, never which
+  behaviours are checked; a suite can reach 95% and assert nothing. Read coverage
+  as a map of untested paths and pick the ones that matter.
+- **Retrying a flaky test instead of fixing it.** A retry turns a real,
+  intermittent bug into noise you have taught the build to ignore. Find the shared
+  state, the timing assumption or the ordering dependency that causes it.
+- **Branching logic in a test.** An `if` or a loop in a test means it checks
+  different things in different runs, and nobody knows which. Write one test per
+  case, or a parameterised test with explicit cases.
+
 ## Approach
 
 When writing tests:
@@ -249,3 +284,25 @@ Always write tests that are fast, reliable, isolated, and maintainable. Good tes
 Detailed material lives alongside this skill and is read on demand:
 
 - [Core Expertise](references/CORE_CONCEPTS.md) — Testing Fundamentals, Unit Testing, Integration Testing, End-to-End Testing, Test-Driven Development (TDD), Behavior-Driven Development (BDD)
+
+## Resources
+
+Primary sources:
+
+- **xUnit Test Patterns**, Gerard Meszaros — the vocabulary for fixtures, test
+  doubles and the smells above — <http://xunitpatterns.com/>
+- **Mocks Aren't Stubs**, Martin Fowler — the classicist/mockist distinction —
+  <https://martinfowler.com/articles/mocksArentStubs.html>
+- **The Practical Test Pyramid**, Martin Fowler —
+  <https://martinfowler.com/articles/practical-test-pyramid.html>
+- **Test Sizes**, Google Testing Blog — the small/medium/large contract that makes
+  a suite's runtime predictable —
+  <https://testing.googleblog.com/2010/12/test-sizes.html>
+- **Vitest documentation** — <https://vitest.dev/>
+- **Jest documentation** — <https://jestjs.io/docs/getting-started>
+- **pytest documentation** — <https://docs.pytest.org/en/stable/>
+- **JUnit 5 user guide** — <https://junit.org/junit5/docs/current/user-guide/>
+- **Testcontainers** (a real dependency instead of a mock, per test) —
+  <https://testcontainers.com/>
+- **Playwright documentation** (end-to-end, with its auto-waiting model) —
+  <https://playwright.dev/>

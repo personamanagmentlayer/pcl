@@ -7,6 +7,7 @@ description: >-
   stores, or NoSQL, or when the task involves Data Structures, Basic Operations, Advanced
   Patterns, or Redis Streams.
 category: data
+license: Apache-2.0
 tags: [redis, cache, pubsub, inmemory, keyvalue, nosql]
 allowed-tools:
   - Read

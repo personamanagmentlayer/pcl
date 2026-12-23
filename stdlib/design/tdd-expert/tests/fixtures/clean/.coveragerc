@@ -1,0 +1,11 @@
+[run]
+branch = True
+source = src
+
+[report]
+fail_under = 85
+show_missing = True
+skip_covered = True
+exclude_lines =
+    pragma: no cover
+    if TYPE_CHECKING:

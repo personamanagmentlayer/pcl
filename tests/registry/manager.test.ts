@@ -9,6 +9,7 @@ import { MemoryBackend } from '../../src/registry/backends/memory';
 import type { Artifact } from '../../src/registry/interfaces';
 import { ArtifactType } from '../../src/registry/interfaces';
 import { RegistryManager } from '../../src/registry/manager';
+import { expectOk } from '../helpers/result';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TEST HELPERS
@@ -48,6 +49,7 @@ describe('RegistryManager - Slug Generation', () => {
     backend = new MemoryBackend();
     await backend.connect();
     manager = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
       backend,
       autoGenerateSlugs: true,
     });
@@ -107,6 +109,7 @@ describe('RegistryManager - Slug Generation', () => {
 
   it('should allow disabling auto-slug generation', async () => {
     const managerNoSlug = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
       backend,
       autoGenerateSlugs: false,
     });
@@ -140,6 +143,7 @@ describe('RegistryManager - Validation', () => {
     backend = new MemoryBackend();
     await backend.connect();
     manager = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
       backend,
       validateArtifacts: true,
     });
@@ -334,6 +338,7 @@ describe('RegistryManager - Validation', () => {
 
   it('should allow disabling validation', async () => {
     const managerNoValidation = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
       backend,
       validateArtifacts: false,
     });
@@ -364,7 +369,10 @@ describe('RegistryManager - CRUD Operations', () => {
   beforeEach(async () => {
     backend = new MemoryBackend();
     await backend.connect();
-    manager = new RegistryManager({ backend });
+    manager = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
+      backend,
+    });
   });
 
   it('should create artifact', async () => {
@@ -441,8 +449,58 @@ describe('RegistryManager - CRUD Operations', () => {
     if (createResult.ok) {
       const deleteResult = await manager.delete(createResult.value.id);
       expect(deleteResult.ok).toBe(true);
-      expect(deleteResult.value).toBe(true);
+      expect(expectOk(deleteResult)).toBe(true);
     }
+  });
+
+  it('soft-deleted artifact is still readable, flagged deleted', async () => {
+    const createResult = await manager.create(createTestArtifact());
+    expect(createResult.ok).toBe(true);
+    if (!createResult.ok) return;
+
+    await manager.delete(createResult.value.id);
+
+    const readResult = await manager.read(createResult.value.id);
+    expect(readResult.ok).toBe(true);
+    if (readResult.ok) {
+      expect(readResult.value?.deleted).toBe(true);
+    }
+  });
+
+  it('purge physically removes the artifact — read answers null afterwards', async () => {
+    const createResult = await manager.create(createTestArtifact());
+    expect(createResult.ok).toBe(true);
+    if (!createResult.ok) return;
+
+    const purgeResult = await manager.purge(createResult.value.id);
+    expect(purgeResult.ok).toBe(true);
+    expect(expectOk(purgeResult)).toBe(true);
+
+    const readResult = await manager.read(createResult.value.id);
+    expect(readResult.ok).toBe(true);
+    if (readResult.ok) {
+      expect(readResult.value).toBeNull();
+    }
+  });
+
+  it('purge removes a row that delete only flagged', async () => {
+    const createResult = await manager.create(createTestArtifact());
+    expect(createResult.ok).toBe(true);
+    if (!createResult.ok) return;
+
+    await manager.delete(createResult.value.id);
+    const stillThere = await manager.read(createResult.value.id);
+    expect(stillThere.ok && stillThere.value !== null).toBe(true);
+
+    await manager.purge(createResult.value.id);
+    const goneNow = await manager.read(createResult.value.id);
+    expect(goneNow.ok && goneNow.value === null).toBe(true);
+  });
+
+  it('purging an artifact that does not exist answers false, not an error', async () => {
+    const purgeResult = await manager.purge('no-such-id');
+    expect(purgeResult.ok).toBe(true);
+    expect(expectOk(purgeResult)).toBe(false);
   });
 });
 
@@ -457,7 +515,10 @@ describe('RegistryManager - Query Operations', () => {
   beforeEach(async () => {
     backend = new MemoryBackend();
     await backend.connect();
-    manager = new RegistryManager({ backend });
+    manager = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
+      backend,
+    });
 
     // Create test data
     await manager.create(
@@ -514,16 +575,22 @@ describe('RegistryManager - Query Operations', () => {
     }
   });
 
-  it('should search artifacts', async () => {
-    const result = await manager.search({
-      query: 'Persona',
-      fields: ['name'],
-    });
+  it('searches published artifacts only, drafts never (ADR-074)', async () => {
+    const drafts = await manager.search({ query: 'Persona', fields: ['name'] });
+    expect(drafts.ok && drafts.value).toEqual([]);
 
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.value.length).toBeGreaterThan(0);
-    }
+    const listed = await manager.find({
+      filter: { type: ArtifactType.PERSONA },
+    });
+    if (!listed.ok) throw new Error(listed.error.message);
+    const persona = listed.value[0]!;
+    expect((await manager.publish(persona.id, '1.0.0')).ok).toBe(true);
+
+    const result = await manager.search({ query: 'Persona', fields: ['name'] });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.map((r) => r.id)).toEqual([persona.id]);
+    expect(result.value[0]!.score).toBe(1);
+    expect(result.value[0]!.scoreKind).toBe('bm25');
   });
 });
 
@@ -538,7 +605,10 @@ describe('RegistryManager - Statistics', () => {
   beforeEach(async () => {
     backend = new MemoryBackend();
     await backend.connect();
-    manager = new RegistryManager({ backend });
+    manager = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
+      backend,
+    });
 
     // Create test data with unique names to avoid slug collisions
     await manager.create(

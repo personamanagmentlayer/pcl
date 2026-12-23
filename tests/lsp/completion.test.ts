@@ -105,7 +105,7 @@ describe('CompletionProvider', () => {
       // Should include property completions
       const labels = items.map((item) => item.label);
       expect(labels).toContain('name');
-      expect(labels).toContain('config');
+      expect(labels).toContain('settings');
     });
 
     it('should handle completion at empty line', async () => {
@@ -160,11 +160,13 @@ describe('CompletionProvider', () => {
       const items = await provider.provideCompletions(params);
 
       expect(items.length).toBeGreaterThan(0);
-      // Should include merge strategies
+      // The merge modes of the language, not the five capitalised names this
+      // used to assert — `Voting` and `FirstComplete` are not merge modes, and
+      // `Primary`/`Consensus`/`Weighted` miss the runtime's lowercase switch.
       const labels = items.map((item) => item.label);
-      expect(
-        labels.some((l) => ['Primary', 'Consensus', 'Voting'].includes(l))
-      ).toBe(true);
+      expect(labels).toContain('primary');
+      expect(labels).toContain('consensus');
+      expect(labels).not.toContain('Voting');
     });
 
     it('should log completion activity', async () => {
@@ -250,8 +252,11 @@ describe('CompletionProvider', () => {
 
       const labels = items.map((item) => item.label);
       expect(labels).toContain('name');
-      expect(labels).toContain('config');
-      expect(labels).toContain('prompts');
+      expect(labels).toContain('settings');
+      expect(labels).toContain('intent');
+      // Snippets that inserted refused persona properties (E_SEMANTIC_138).
+      expect(labels).not.toContain('config');
+      expect(labels).not.toContain('prompts');
     });
 
     it('should detect team block context', async () => {
@@ -393,67 +398,40 @@ describe('CompletionProvider', () => {
       const items = await provider.provideCompletions(params);
 
       const labels = items.map((item) => item.label);
-      expect(labels).toContain('Primary');
-      expect(labels).toContain('Consensus');
+      expect(labels).toContain('primary');
+      expect(labels).toContain('consensus');
     });
 
-    it('should provide model name completions', async () => {
-      const uri = 'file:///test.pcl';
-      const text = 'persona Alice {\n  config {\n    model: \n  }\n}';
+    it('offers the persona vocabularies the analyzer closes over', async () => {
+      // Before 2026-10-10 these four offered nothing: the switch over property
+      // names knew `merge`, `model`, `thinking_style` and `response_format`,
+      // and not one of `tone`, `depth`, `verbosity` or `output_format` — the
+      // four a persona cannot get wrong without an error from `pcl check`.
+      const cases: Array<[string, string]> = [
+        ['tone', 'rigorous'],
+        ['depth', 'exhaustive'],
+        ['verbosity', 'concise'],
+        ['output_format', 'ADR'],
+        ['tier', 'deep'],
+      ];
 
-      const document = createMockDocument(uri, text);
-      mockDocumentManager.getDocument.mockReturnValue(document);
-      mockDocumentManager.getDocumentInfo.mockReturnValue(null);
+      for (const [property, value] of cases) {
+        const uri = 'file:///test.pcl';
+        const text = `persona Alice {\n  ${property}: \n}`;
+        const document = createMockDocument(uri, text);
+        mockDocumentManager.getDocument.mockReturnValue(document);
+        mockDocumentManager.getDocumentInfo.mockReturnValue(null);
 
-      const params: CompletionParams = {
-        textDocument: { uri },
-        position: { line: 2, character: 11 },
-      };
+        const items = await provider.provideCompletions({
+          textDocument: { uri },
+          position: { line: 1, character: property.length + 4 },
+        });
 
-      const items = await provider.provideCompletions(params);
-
-      const labels = items.map((item) => item.label);
-      expect(labels).toContain('claude-sonnet-4');
-    });
-
-    it('should provide thinking style completions', async () => {
-      const uri = 'file:///test.pcl';
-      const text = 'persona Alice {\n  config {\n    thinking_style: \n  }\n}';
-
-      const document = createMockDocument(uri, text);
-      mockDocumentManager.getDocument.mockReturnValue(document);
-      mockDocumentManager.getDocumentInfo.mockReturnValue(null);
-
-      const params: CompletionParams = {
-        textDocument: { uri },
-        position: { line: 2, character: 20 },
-      };
-
-      const items = await provider.provideCompletions(params);
-
-      const labels = items.map((item) => item.label);
-      expect(labels).toContain('analytical');
-      expect(labels).toContain('creative');
-    });
-
-    it('should provide response format completions', async () => {
-      const uri = 'file:///test.pcl';
-      const text = 'persona Alice {\n  config {\n    response_format: \n  }\n}';
-
-      const document = createMockDocument(uri, text);
-      mockDocumentManager.getDocument.mockReturnValue(document);
-      mockDocumentManager.getDocumentInfo.mockReturnValue(null);
-
-      const params: CompletionParams = {
-        textDocument: { uri },
-        position: { line: 2, character: 21 },
-      };
-
-      const items = await provider.provideCompletions(params);
-
-      const labels = items.map((item) => item.label);
-      expect(labels).toContain('json');
-      expect(labels).toContain('markdown');
+        expect(
+          items.map((item) => item.label),
+          `completion after "${property}: " offered no ${property} value`
+        ).toContain(value);
+      }
     });
 
     it('should not provide property value completions without property name', async () => {
@@ -702,7 +680,9 @@ describe('CompletionProvider', () => {
       expect(Array.isArray(items)).toBe(true);
     });
 
-    it('should handle completion in comments', async () => {
+    it('offers nothing inside a line comment', async () => {
+      // This asserted `length > 0`, which is the defect written down: a comment
+      // is prose, and every item offered there would be inserted into it.
       const uri = 'file:///test.pcl';
       const text = '// This is a comment\npersona Alice {}';
 
@@ -717,10 +697,10 @@ describe('CompletionProvider', () => {
 
       const items = await provider.provideCompletions(params);
 
-      expect(items.length).toBeGreaterThan(0);
+      expect(items).toEqual([]);
     });
 
-    it('should handle completion in strings', async () => {
+    it('offers nothing inside a string literal', async () => {
       const uri = 'file:///test.pcl';
       const text = 'persona Alice {\n  name: "Ali"\n}';
 
@@ -728,14 +708,19 @@ describe('CompletionProvider', () => {
       mockDocumentManager.getDocument.mockReturnValue(document);
       mockDocumentManager.getDocumentInfo.mockReturnValue(null);
 
-      const params: CompletionParams = {
+      // Character 11 is between `Ali` and the closing quote: inside the string.
+      const inside = await provider.provideCompletions({
+        textDocument: { uri },
+        position: { line: 1, character: 11 },
+      });
+      expect(inside).toEqual([]);
+
+      // Character 13 is past the closing quote: an identifier position again.
+      const after = await provider.provideCompletions({
         textDocument: { uri },
         position: { line: 1, character: 13 },
-      };
-
-      const items = await provider.provideCompletions(params);
-
-      expect(items.length).toBeGreaterThan(0);
+      });
+      expect(after.length).toBeGreaterThan(0);
     });
 
     it('should handle completion after special characters', async () => {

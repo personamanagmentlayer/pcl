@@ -1,0 +1,192 @@
+{
+  "version": 5,
+  "description": "PCL registry on MongoDB, schema version 5 (ADR-074): version 4 (004_organizations.json) plus the full-text search. An artefact document carries a `search` sub-document - its name, description, tags, skills, keywords and source - only while it is published and not deleted, written by the backend in the same update as the artefact; the `search_text` index covers those fields, so a draft or a deleted artefact is never in the index nor in its statistics. `default_language: none` (no stemming, no stop words, every language alike) and a `language_override` naming a field no document has, so no artefact field selects the analysis. The `state` collection holds the registry's own state documents (search_index_stale, search_index_missing), keyed by name as _id, written by compare-and-set on `version`. A database at version 1 to 4 is upgraded by connect(): the new indexes are created, every artefact's `search` is recomputed by one update, and version 5 is recorded.",
+  "collections": {
+    "artifacts": {
+      "indexes": [
+        {
+          "name": "slug_unique_live",
+          "key": {
+            "metadata.slug": 1
+          },
+          "unique": true,
+          "partialFilterExpression": {
+            "deleted": false,
+            "metadata.slug": {
+              "$type": "string"
+            }
+          }
+        },
+        {
+          "name": "type",
+          "key": {
+            "type": 1
+          }
+        },
+        {
+          "name": "tags",
+          "key": {
+            "metadata.tags": 1
+          }
+        },
+        {
+          "name": "skills",
+          "key": {
+            "metadata.skills": 1
+          }
+        },
+        {
+          "name": "author",
+          "key": {
+            "metadata.author": 1
+          }
+        },
+        {
+          "name": "organization",
+          "key": {
+            "metadata.organization": 1
+          }
+        },
+        {
+          "name": "visibility",
+          "key": {
+            "published": 1,
+            "deleted": 1
+          }
+        },
+        {
+          "name": "access_owner",
+          "key": {
+            "access.owner": 1
+          }
+        },
+        {
+          "name": "access_editors",
+          "key": {
+            "access.editors": 1
+          }
+        },
+        {
+          "name": "access_viewers",
+          "key": {
+            "access.viewers": 1
+          }
+        },
+        {
+          "name": "created",
+          "key": {
+            "createdAt": 1,
+            "_id": 1
+          }
+        },
+        {
+          "name": "search_text",
+          "key": {
+            "search.name": "text",
+            "search.description": "text",
+            "search.tags": "text",
+            "search.skills": "text",
+            "search.keywords": "text",
+            "search.source": "text"
+          },
+          "weights": {
+            "search.name": 10,
+            "search.description": 3,
+            "search.tags": 2,
+            "search.skills": 2,
+            "search.keywords": 2,
+            "search.source": 1
+          },
+          "default_language": "none",
+          "language_override": "pcl_text_language_unused"
+        }
+      ]
+    },
+    "versions": {
+      "indexes": [
+        {
+          "name": "artifact_version_unique",
+          "key": {
+            "artifactId": 1,
+            "version": 1
+          },
+          "unique": true
+        },
+        {
+          "name": "yanked",
+          "key": {
+            "yanked": 1
+          }
+        }
+      ]
+    },
+    "accounts": {
+      "indexes": [
+        {
+          "name": "username_unique",
+          "key": {
+            "usernameKey": 1
+          },
+          "unique": true
+        },
+        {
+          "name": "email_unique",
+          "key": {
+            "emailKey": 1
+          },
+          "unique": true
+        }
+      ]
+    },
+    "sessions": {
+      "indexes": [
+        {
+          "name": "account",
+          "key": {
+            "accountId": 1
+          }
+        }
+      ]
+    },
+    "audit": {
+      "indexes": [
+        {
+          "name": "at",
+          "key": {
+            "at": -1,
+            "_id": -1
+          }
+        },
+        {
+          "name": "artifact",
+          "key": {
+            "artifactId": 1,
+            "at": -1
+          }
+        },
+        {
+          "name": "principal",
+          "key": {
+            "principal": 1,
+            "at": -1
+          }
+        }
+      ]
+    },
+    "orgs": {
+      "indexes": []
+    },
+    "state": {
+      "indexes": []
+    }
+  },
+  "down": {
+    "description": "Back to version 4, for a PCL release that knows version 4 only (it refuses a database recording 5). Run by hand against the database; no backend downgrades by itself.",
+    "steps": [
+      "db.getCollection('<prefix>artifacts').dropIndex('search_text')",
+      "db.getCollection('<prefix>artifacts').updateMany({}, { $unset: { search: '' } })",
+      "db.getCollection('<prefix>state').drop()",
+      "db.getCollection('<prefix>schema').updateOne({ _id: 'registry', version: 5 }, { $set: { version: 4 } })"
+    ]
+  }
+}

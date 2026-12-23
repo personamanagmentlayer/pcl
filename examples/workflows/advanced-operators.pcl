@@ -1,344 +1,316 @@
 /**
- * PCL Phase 1.2 Advanced Workflow Operators Examples
+ * Every workflow operator PCL has, in one file that compiles.
  *
- * This file demonstrates all the new workflow operators:
- * - Async Pipe (~>)
- * - Bidirectional (<->)
- * - Accumulate (>>>)
- * - Composition (::)
- * - Break/Continue statements
- * - Enhanced Retry Configuration
+ *   ->      sequence      B receives the output of A
+ *   ||      parallel      branches run concurrently on the same input
+ *   |       choice        the first branch to finish without error wins
+ *   ~>      async pipe    B runs in the background; A's output returns at once
+ *   <->(N)  feedback      at most N rounds, and the bound is mandatory
+ *   >>>     accumulate    every step runs on the same input; results collect
+ *   ::      compose       chains a workflow, persona or team by name
+ *
+ * Two rules shape everything below.
+ *
+ * **Every name is declared.** A workflow that names an undeclared persona or
+ * type does not compile (E_TYPE_001), and the previous version of this file
+ * named 26 types and 70 personas that did not exist. The types are declared
+ * first because a type must be declared before it is used; the cast of personas
+ * and the composed sub-workflows are at the bottom of the file, under "The
+ * cast", because a step may be declared after the workflow that names it.
+ *
+ * **Every iteration carries a compile-time bound.** A feedback loop is written
+ * `A <->(N) B` with N between 1 and 100 (E_SEMANTIC_011, E_SEMANTIC_012); a
+ * counted loop needs `times`, `while`, `until` or `for`; `retry` is capped at
+ * 10 attempts and escalation at 10 rounds. The worst-case number of model calls
+ * of each workflow here is therefore readable before it runs.
+ *
+ * `::` is the one operator that accepts a workflow as an operand. Every other
+ * operand is a persona or a team — `A >>> SomeWorkflow` is refused.
  */
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 1. ASYNC PIPE OPERATOR (~>)
+// TYPES — declared before use
+// ═══════════════════════════════════════════════════════════════════════════════
+
+type RawData = String
+type ProcessedData = String
+type InitialOffer = String
+type FinalPrice = String
+type CodeChanges = String
+type ApprovedCode = String
+type Dataset = String
+// `A >>> B` collects a list: one reading per step.
+type AnalysisReadings = Array<String>
+type SourceData = String
+type LoadedData = String
+type Items = String
+type ProcessedItems = String
+type SearchQuery = String
+type SearchResult = String
+// `loop … for item in input` iterates over a list: its input is one.
+type RawItems = Array<String>
+type FilteredItems = Array<String>
+type Request = String
+type Response = String
+type DataSource = String
+// A chain of `>>>` with `->` inside its operands: `->` binds tighter, so each
+// operand contributes one element — a `||` operand a list of its own.
+type ProcessedResult = [String, Array<String>, String]
+type Order = String
+type Confirmation = [String, Array<String>, String]
+type UserContent = String
+type ModerationDecision = [String, String]
+type TrainingData = String
+type TrainedModel = String
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 1. ASYNC PIPE (~>)
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Async pipe allows non-blocking workflow chains
- * Each step runs asynchronously without waiting for previous steps to complete
+ * `A ~> B` runs B in the background and returns A's output immediately. Use it
+ * where the caller must not wait for the tail of the pipeline.
  */
 workflow DataIngestionPipeline {
   input: RawData
   output: ProcessedData
   timeout: 10m
 
-  // Each step runs asynchronously - don't wait for completion
   steps: FetchData ~> ValidateSchema ~> TransformData ~> LoadDatabase
-
-  /**
-   * Execution flow:
-   * 1. FetchData starts immediately
-   * 2. ValidateSchema starts when data arrives (doesn't wait for FetchData to complete)
-   * 3. TransformData starts when validated data arrives
-   * 4. LoadDatabase starts when transformed data arrives
-   *
-   * All steps can overlap in execution
-   */
 }
 
 workflow AsyncEventProcessing {
-  // Fire-and-forget pattern
+  // Fire-and-forget: the caller gets the acknowledgement, not the whole chain.
   steps: ReceiveEvent ~> LogEvent ~> ProcessEvent ~> NotifySubscribers
-
-  // Each step completes independently
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 2. BIDIRECTIONAL OPERATOR (<->)
+// 2. FEEDBACK LOOP (<->) — the bound is part of the operator
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Bidirectional operator enables feedback loops between workflow steps
- * Useful for negotiation, iterative refinement, and collaborative processes
+ * `A <->(N) B` exchanges outputs for at most N rounds, and stops early as soon
+ * as both sides return the same output. Omitting the bound is a compile error
+ * (E_SEMANTIC_011); so is N outside 1..100 (E_SEMANTIC_012). The runtime
+ * refuses an unbounded loop too, and emits `workflow:iteration-limit` when a
+ * loop stops because it reached its bound.
+ *
+ * Chained loops must be parenthesised: `(A <->(3) B) <->(2) C`.
+ * A convergence condition — `A <->(until: agreed) B` — is not supported: it
+ * cannot be bounded at compile time.
  */
 workflow PriceNegotiation {
   input: InitialOffer
   output: FinalPrice
   timeout: 5m
 
-  // Bidirectional communication with max 10 iterations
-  steps: BuyerAgent <-> SellerAgent (10)
-
-  /**
-   * Execution flow:
-   * 1. BuyerAgent makes offer
-   * 2. SellerAgent counters
-   * 3. Back to BuyerAgent
-   * ... (up to 10 rounds)
-   */
+  // At most 10 rounds, so at most 10 invocations of each side.
+  steps: BuyerAgent <->(10) SellerAgent
 }
 
 workflow IterativeCodeReview {
   input: CodeChanges
   output: ApprovedCode
 
-  // Feedback loop without limit (until consensus)
-  steps: Developer <-> Reviewer
-
-  /**
-   * Continues until both agree or timeout
-   */
+  // Five exchanges, then Approver decides. A review still unresolved after five
+  // rounds is escalated explicitly rather than looped on.
+  steps: (Developer <->(5) Reviewer) -> Approver
 }
 
 workflow CollaborativeDesign {
-  // Three-way negotiation
-  steps: Designer <-> ProductManager (5)
+  steps: Designer <->(5) ProductManager
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 3. ACCUMULATE OPERATOR (>>>)
+// 3. ACCUMULATE (>>>)
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Accumulate operator aggregates results through the pipeline
- * Each step receives accumulated results from all previous steps
+ * `A >>> B` runs every step on the **same** input and collects the results into
+ * a list — not a pipeline: B does not see A's output.
  */
 workflow DataAnalysisPipeline {
   input: Dataset
-  output: AnalysisReport
+  output: AnalysisReadings
   timeout: 30m
 
-  // Accumulate results through each stage
+  // Four independent readings of one dataset; the output is the list of four.
   steps: CollectSamples >>> AggregateStatistics >>> GenerateInsights >>> CreateReport
-
-  /**
-   * Execution flow:
-   * 1. CollectSamples gathers data → [samples]
-   * 2. AggregateStatistics receives [samples] → [samples, stats]
-   * 3. GenerateInsights receives [samples, stats] → [samples, stats, insights]
-   * 4. CreateReport receives [samples, stats, insights] → final report
-   */
 }
 
 workflow MultiSourceAggregation {
-  // Gather data from multiple sources and aggregate
   steps: FetchAPI1 >>> FetchAPI2 >>> FetchAPI3 >>> MergeResults
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 4. COMPOSITION OPERATOR (::)
+// 4. COMPOSE (::)
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Composition operator reuses workflows as building blocks
- * Create complex workflows from simpler ones
+ * `A :: B` chains by name. It is the only operator whose operands may be whole
+ * workflows, and a composed workflow runs with its own gates, retry,
+ * `on_failure`, `timeout`, `when` and `fallback`. Composition cycles and
+ * nesting deeper than 10 levels are refused before the run starts.
+ *
+ * `A :: B` between two bare names is a composition when `A::B` is not itself a
+ * known name and `A` is a persona, team or workflow; otherwise it is a
+ * qualified reference such as `std::Reviewer`. The compiler and the runtime
+ * apply the same rule.
  */
 workflow ETLPipeline {
   input: SourceData
   output: LoadedData
 
-  // Compose three separate workflows
+  // Each component below is a complete workflow, declared under "The cast".
   steps: Extract :: Transform :: Load
-
-  /**
-   * Each :: component is a complete workflow that can be reused
-   */
 }
 
 workflow CompleteDataPipeline {
-  // Multi-stage composition
   steps: Ingestion :: Validation :: Processing :: Storage :: Notification
 }
 
 workflow ComprehensiveReview {
-  // Compose review stages
   steps: SecurityReview :: PerformanceReview :: CodeQualityReview
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 5. BREAK AND CONTINUE STATEMENTS
+// 5. BOUNDED LOOPS
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Loop control with break and continue
- * Enables early exit and skipping iterations
+ * A loop condition is evaluated by the runtime, never by a model, and may use
+ * `input`, `result` (the previous iteration) and `iteration`, with `length`,
+ * `isEmpty`, `isNull` and `isDefined`. Anything else is a compile error rather
+ * than something quietly treated as false.
  */
 workflow DataProcessingWithEarlyExit {
   input: Items
   output: ProcessedItems
 
-  steps: loop ProcessItem times 1000
-
-  /**
-   * Inside ProcessItem, can use:
-   * - break: Exit the loop immediately
-   * - continue: Skip to next iteration
-   */
+  // `times` takes 1..100. Batch a larger input upstream.
+  steps: loop ProcessItem times 100
 }
 
 workflow SearchWithBreak {
   input: SearchQuery
-  output: Result
+  output: SearchResult
 
-  // Workflow that uses break internally
-  steps: loop SearchNextBatch while has_more
-
-  /**
-   * Search implementation can call 'break' when result found
-   */
+  // Stops as soon as a round returns an empty batch; capped at 100 iterations.
+  steps: loop SearchNextBatch until isEmpty(result)
 }
 
 workflow FilterWithContinue {
   input: RawItems
   output: FilteredItems
 
-  // Skip invalid items
-  steps: loop FilterItem for item in items
-
-  /**
-   * FilterItem can call 'continue' to skip invalid items
-   */
+  // Once per element of the input list; a list longer than 100 fails the run.
+  steps: loop FilterItem for item in input
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 6. ENHANCED RETRY CONFIGURATION
+// 6. RETRY AND BACKOFF
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Exponential backoff retry strategy
- * Delays: 1s, 2s, 4s, 8s, 16s
+ * `retry` applies to failed model calls of persona and team steps — **never to
+ * a gate**. `backoff` accepts `constant`, `linear` and `exponential`, and
+ * nothing else: `fibonacci` is refused (E_SEMANTIC_019), which is why it is
+ * absent from this file. `jitter` defaults to true, and full jitter draws each
+ * actual delay between 0 and its ceiling.
  */
 workflow ResilientAPICall {
-  retry: {
-    count: 5,
-    delay: 1s,
-    backoff: exponential,
-    maxDelay: 30s,
-    jitter: true
-  }
+  // Ceilings 1s, 2s, 4s, 8s, 16s, capped by maxDelay.
+  retry: { count: 5, delay: 1s, backoff: exponential, maxDelay: 30s, jitter: true }
 
   steps: CallExternalAPI -> ProcessResponse
 }
 
-/**
- * Fibonacci backoff strategy
- * Delays: 1s, 1s, 2s, 3s, 5s, 8s, 13s
- */
-workflow FibonacciRetry {
-  retry: {
-    count: 7,
-    delay: 1s,
-    backoff: fibonacci
-  }
+workflow ConstantRetry {
+  // Seven attempts, 1s apart, no jitter: a fixed cadence.
+  retry: { count: 7, delay: 1s, backoff: constant, jitter: false }
 
   steps: AttemptConnection
 }
 
-/**
- * Random backoff with jitter
- * Prevents thundering herd problem
- */
 workflow DistributedRetry {
-  retry: {
-    count: 10,
-    delay: 500ms,
-    backoff: random,
-    maxDelay: 10s,
-    jitter: true
-  }
+  // Jitter is what stops ten contenders retrying in lockstep.
+  retry: { count: 10, delay: 500ms, backoff: exponential, maxDelay: 10s, jitter: true }
 
   steps: DistributedLockAcquire
 }
 
-/**
- * Linear backoff strategy
- * Delays: 2s, 2s, 2s
- */
 workflow LinearRetry {
-  retry: {
-    count: 3,
-    delay: 2s,
-    backoff: linear
-  }
+  // Ceilings 2s, 4s, 6s.
+  retry: { count: 3, delay: 2s, backoff: linear }
 
   steps: SimpleOperation
 }
 
-/**
- * Complete retry configuration with all options
- */
 workflow ProductionAPICall {
-  retry: {
-    count: 8,
-    delay: 1s,
-    backoff: exponential,
-    maxDelay: 1m,
-    jitter: true
-  }
+  retry: { count: 8, delay: 1s, backoff: exponential, maxDelay: 1m, jitter: true }
   timeout: 5m
+  // `fallback` runs on an execution failure only — never after a gate failure,
+  // a timeout or a cancellation.
   fallback: CachedResponse
 
   steps: PrimaryAPI -> ProcessData
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 7. COMPLEX COMBINATIONS
+// 7. COMBINATIONS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/**
- * Combining multiple operators for sophisticated workflows
- */
 workflow AdvancedDataPipeline {
   input: Request
   output: Response
   timeout: 10m
-  retry: {
-    count: 5,
-    delay: 1s,
-    backoff: exponential,
-    maxDelay: 30s,
-    jitter: true
-  }
+  retry: { count: 5, delay: 1s, backoff: exponential, maxDelay: 30s, jitter: true }
 
-  // Composition with async pipes and accumulation
-  steps: (Validate :: Authorize) ~> (Fetch >>> Transform >>> Aggregate) -> Store
+  // Compose two workflows and return their result at once; in the background,
+  // read it three ways — `->` binding tighter than `>>>`, the third reading is
+  // `Aggregate -> Store`. The run's result is Authorize's String.
+  steps: (Validate :: Authorize) ~> (Fetch >>> Normalize >>> Aggregate) -> Store
 }
 
 workflow NegotiationWithFallback {
-  retry: {
-    count: 3,
-    delay: 2s,
-    backoff: fibonacci
-  }
+  retry: { count: 3, delay: 2s, backoff: linear }
   fallback: DefaultAgreement
   timeout: 15m
 
-  // Bidirectional negotiation with accumulation of history
-  steps: Prepare >>> (Buyer <-> Seller (20)) -> Finalize
+  // At most 20 rounds inside the loop; Prepare's accumulation happens once.
+  steps: Prepare >>> (Buyer <->(20) Seller) -> Finalize
 }
 
 workflow ParallelProcessingPipeline {
   timeout: 30m
 
-  // Compose workflows, run in parallel branches, accumulate results
   steps: (Preprocess :: Validate) -> (BranchA || BranchB || BranchC) >>> Merge
 }
 
-/**
- * Enterprise-grade workflow with all features
- */
 workflow EnterpriseDataProcessing {
   input: DataSource
   output: ProcessedResult
 
-  // Full configuration
   timeout: 1h
-  retry: {
-    count: 10,
-    delay: 1s,
-    backoff: exponential,
-    maxDelay: 5m,
-    jitter: true
-  }
+  retry: { count: 10, delay: 1s, backoff: exponential, maxDelay: 5m, jitter: true }
   fallback: EmergencyProcedure
-  when: is_business_hours
+  // A precondition over the run input: when it is false no step runs, the run
+  // ends `skipped` and returns its input. Verifier registrations are still
+  // checked first, so a misconfigured host fails even a run that would skip.
+  // A skipped run's input is returned unchecked against `output:`, by design:
+  // nothing ran, so there is no result to check.
+  when: !isEmpty(input)
 
-  // Complex operator combination
+  // Three elements, `->` binding tighter than `>>>` and `~>`:
+  //   SecurityCheck :: (FetchData ~> ValidateSchema)        -> a String
+  //   (Normalize <->(5) QualityReview) -> (A || B)          -> a list of two
+  //   AggregateResults -> Store                             -> a String
+  // and `~> Notify` runs in the background on that list.
+
   steps:
     SecurityCheck ::
     (FetchData ~> ValidateSchema) >>>
-    (Transform <-> QualityReview (5)) ->
+    (Normalize <->(5) QualityReview) ->
     (ProcessBranchA || ProcessBranchB) >>>
     AggregateResults ->
     Store ~>
@@ -346,73 +318,187 @@ workflow EnterpriseDataProcessing {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 8. REAL-WORLD USE CASES
+// 8. TWO WORKED EXAMPLES
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/**
- * E-commerce order processing
- */
 workflow OrderProcessing {
   input: Order
   output: Confirmation
 
-  retry: {
-    count: 5,
-    delay: 2s,
-    backoff: exponential,
-    maxDelay: 1m
-  }
+  retry: { count: 5, delay: 2s, backoff: exponential, maxDelay: 1m }
   timeout: 10m
   fallback: ManualReview
 
+  // Three elements: the inventory check (`~>` returns its left side at once,
+  // ReserveItems running in the background), the three parallel results, the
+  // shipment — `->` binds tighter than `>>>`.
   steps:
     ValidateOrder ::
     (CheckInventory ~> ReserveItems) >>>
-    (PaymentGateway <-> BankVerification (3)) ->
+    (PaymentGateway <->(3) BankVerification) ->
     (PackageOrder || GenerateInvoice || NotifyCustomer) >>>
     ShipOrder
 }
 
-/**
- * Content moderation pipeline
- */
 workflow ContentModeration {
   input: UserContent
   output: ModerationDecision
 
   timeout: 30s
-  retry: {
-    count: 3,
-    delay: 1s,
-    backoff: fibonacci
-  }
+  // `constant`, `linear` or `exponential` — those three.
+  retry: { count: 3, delay: 1s, backoff: linear }
 
+  // Two elements: the text analysis (`~>` returns its left side at once) and
+  // the final decision — `->` binds tighter than `>>>`.
   steps:
     PreprocessContent ::
     (TextAnalysis ~> ImageAnalysis ~> VideoAnalysis) >>>
-    (AIModeration <-> HumanReview (2)) ->
+    (AIModeration <->(2) HumanReview) ->
     FinalDecision
 }
 
-/**
- * ML model training pipeline
- */
 workflow MLTrainingPipeline {
   input: TrainingData
   output: TrainedModel
 
   timeout: 24h
-  retry: {
-    count: 3,
-    delay: 10m,
-    backoff: linear
-  }
+  retry: { count: 3, delay: 10m, backoff: linear }
 
+  // 100 is the maximum a feedback loop accepts; 101 would be refused.
   steps:
     DataPreprocessing ::
     (FeatureExtraction >>> DataAugmentation) ->
-    (Train <-> Validate (100)) ->
+    (Train <->(100) ValidateModel) ->
     (EvaluateModel >>> TuneHyperparameters) ->
     DeployModel ~>
     Notify
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// THE CAST
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Every step named above, declared. A persona needs nothing but an `intent` to
+// compile and to reach a system prompt; a real one would add `tone`, `depth`,
+// a `verify { }` contract and a tool policy — see `examples/personas/`.
+//
+// The composed sub-workflows come last: `::` is the only operator that takes a
+// workflow, so these names appear nowhere else.
+
+// § 1 — ingestion and events
+persona FetchData { intent: "Fetch the source records" }
+persona ValidateSchema { intent: "Check the payload against its schema" }
+persona TransformData { intent: "Reshape the records for the target" }
+persona LoadDatabase { intent: "Write the records to the target store" }
+persona ReceiveEvent { intent: "Accept an inbound event and acknowledge it" }
+persona LogEvent { intent: "Record the event in the audit log" }
+persona ProcessEvent { intent: "Apply the event to the domain state" }
+persona NotifySubscribers { intent: "Tell the subscribers the event landed" }
+
+// § 2 — feedback loops
+persona BuyerAgent { intent: "Make and revise an offer on the buyer side" }
+persona SellerAgent { intent: "Counter an offer on the seller side" }
+persona Developer { intent: "Write the change and answer the review" }
+persona Reviewer { intent: "Review the change and say what blocks it" }
+persona Approver { intent: "Decide whether the change ships" }
+persona Designer { intent: "Propose the design" }
+persona ProductManager { intent: "Judge the design against the product intent" }
+
+// § 3 — accumulation
+persona CollectSamples { intent: "Draw a representative sample of the dataset" }
+persona AggregateStatistics { intent: "Compute the summary statistics" }
+persona GenerateInsights { intent: "Name what the data shows and what it does not" }
+persona CreateReport { intent: "Write the report" }
+persona FetchAPI1 { intent: "Read the first source" }
+persona FetchAPI2 { intent: "Read the second source" }
+persona FetchAPI3 { intent: "Read the third source" }
+persona MergeResults { intent: "Reconcile the three readings" }
+
+// § 5 — loop bodies
+persona ProcessItem { intent: "Process one item" }
+persona SearchNextBatch { intent: "Return the next batch of matches, or none" }
+persona FilterItem { intent: "Keep or drop one item" }
+
+// § 6 — retry
+persona CallExternalAPI { intent: "Call the external service" }
+persona ProcessResponse { intent: "Read the response into the domain shape" }
+persona AttemptConnection { intent: "Open the connection" }
+persona DistributedLockAcquire { intent: "Take the distributed lock" }
+persona SimpleOperation { intent: "Perform the operation" }
+persona PrimaryAPI { intent: "Call the primary service" }
+persona ProcessData { intent: "Process the payload" }
+persona CachedResponse { intent: "Answer from the last known good result" }
+
+// § 7 — combinations
+persona Fetch { intent: "Fetch the record" }
+persona Normalize { intent: "Normalise the record" }
+persona Aggregate { intent: "Aggregate the readings" }
+persona Store { intent: "Persist the result" }
+persona Prepare { intent: "Prepare the negotiation brief" }
+persona Buyer { intent: "Negotiate on the buyer side" }
+persona Seller { intent: "Negotiate on the seller side" }
+persona Finalize { intent: "Write the agreed terms" }
+persona DefaultAgreement { intent: "Fall back to the standard terms" }
+persona BranchA { intent: "Process branch A" }
+persona BranchB { intent: "Process branch B" }
+persona BranchC { intent: "Process branch C" }
+persona Merge { intent: "Merge the branch results" }
+persona SecurityCheck { intent: "Refuse the run if the request is not authorised" }
+persona QualityReview { intent: "Judge the quality of the transformation" }
+persona ProcessBranchA { intent: "Process branch A of the enterprise pipeline" }
+persona ProcessBranchB { intent: "Process branch B of the enterprise pipeline" }
+persona AggregateResults { intent: "Aggregate the branch results" }
+persona Notify { intent: "Notify the downstream consumers" }
+persona EmergencyProcedure { intent: "Degrade safely and say what was not done" }
+
+// § 8 — order processing
+persona CheckInventory { intent: "Check stock for every line of the order" }
+persona ReserveItems { intent: "Reserve the stock" }
+persona PaymentGateway { intent: "Request authorisation for the payment" }
+persona BankVerification { intent: "Verify the authorisation with the issuer" }
+persona PackageOrder { intent: "Produce the packing instructions" }
+persona GenerateInvoice { intent: "Produce the invoice" }
+persona NotifyCustomer { intent: "Tell the customer what happens next" }
+persona ShipOrder { intent: "Hand the order to the carrier" }
+persona ManualReview { intent: "Queue the order for a human" }
+
+// § 8 — content moderation
+persona TextAnalysis { intent: "Read the text for policy violations" }
+persona ImageAnalysis { intent: "Read the images for policy violations" }
+persona VideoAnalysis { intent: "Read the video for policy violations" }
+persona AIModeration { intent: "Propose a moderation decision with its reasons" }
+persona HumanReview { intent: "Accept, change or reject the proposed decision" }
+persona FinalDecision { intent: "Record the decision and its justification" }
+
+// § 8 — model training
+persona FeatureExtraction { intent: "Extract the features" }
+persona DataAugmentation { intent: "Augment the training set" }
+persona Train { intent: "Train the model and report its metrics" }
+persona ValidateModel { intent: "Validate the model on held-out data" }
+persona EvaluateModel { intent: "Evaluate the model against the acceptance metric" }
+persona TuneHyperparameters { intent: "Propose the next hyperparameter set" }
+persona DeployModel { intent: "Produce the deployment plan" }
+
+// Steps used only as a `::` operand, so they may be whole workflows.
+persona PerfAnalyst { intent: "Find what makes this slow" }
+persona Authorizer { intent: "Decide whether the caller may proceed" }
+persona OrderChecker { intent: "Check the order is well formed and payable" }
+persona ContentNormalizer { intent: "Normalise the submitted content" }
+
+workflow Extract { steps: FetchData }
+workflow Transform { steps: TransformData }
+workflow Load { steps: LoadDatabase }
+workflow Ingestion { steps: FetchData }
+workflow Validation { steps: ValidateSchema }
+workflow Processing { steps: ProcessData }
+workflow Storage { steps: Store }
+workflow Notification { steps: Notify }
+workflow SecurityReview { steps: SecurityCheck }
+workflow PerformanceReview { steps: PerfAnalyst }
+workflow CodeQualityReview { steps: Reviewer }
+workflow Validate { steps: ValidateSchema }
+workflow Authorize { steps: Authorizer }
+workflow Preprocess { steps: TransformData }
+workflow ValidateOrder { steps: OrderChecker }
+workflow PreprocessContent { steps: ContentNormalizer }
+workflow DataPreprocessing { steps: TransformData }

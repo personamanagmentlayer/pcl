@@ -6,8 +6,22 @@
  */
 
 import { z } from 'zod';
-import { ProviderHealthMonitor } from '../../../src/runtime/providers/health';
+import type { GenerationResponse } from '../../../src/runtime/providers/index';
+import { ProviderRegistry } from '../../../src/runtime/providers/index';
+import {
+  HealthMonitorRegistry,
+  ProviderHealthMonitor,
+} from '../../../src/runtime/providers/health';
 import { MockProvider } from '../../../src/runtime/providers/mock';
+
+/** A one-token answer, as a probe receives it. */
+function answer(): Promise<GenerationResponse> {
+  return Promise.resolve({
+    content: 'p',
+    finishReason: 'length',
+    usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+  });
+}
 
 // Zod schema for health check validation
 const HealthCheckResultSchema = z.object({
@@ -50,11 +64,11 @@ describe('ProviderHealthMonitor', () => {
       expect(monitor).toBeDefined();
     });
 
-    it('should initialize with healthy status', () => {
+    it('starts unknown: nothing is healthy before a probe measured it', () => {
       monitor = new ProviderHealthMonitor(provider);
 
       const result = monitor.getStatus();
-      expect(result.status).toBe('healthy');
+      expect(result.status).toBe('unknown');
     });
   });
 
@@ -81,7 +95,7 @@ describe('ProviderHealthMonitor', () => {
 
     it('should detect unhealthy provider', async () => {
       // Mock provider to fail
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         throw new Error('Provider unavailable');
       });
 
@@ -91,13 +105,19 @@ describe('ProviderHealthMonitor', () => {
       expect(result.error).toContain('Provider unavailable');
     });
 
-    it('should handle invalid token count', async () => {
-      vi.spyOn(provider, 'countTokens').mockReturnValue(0);
+    it('fails a probe the provider answered with finish reason error', async () => {
+      vi.spyOn(provider, 'generateResponse').mockResolvedValue({
+        content: '',
+        finishReason: 'error',
+        usage: { promptTokens: 1, completionTokens: 0, totalTokens: 1 },
+      });
 
       const result = await monitor.checkHealth();
 
       expect(result.status).toBe('unhealthy');
-      expect(result.error).toBeDefined();
+      expect(result.error).toBe(
+        'health probe answered with finish reason "error"'
+      );
     });
 
     it('should update last check timestamp', async () => {
@@ -133,7 +153,7 @@ describe('ProviderHealthMonitor', () => {
     });
 
     it('should count failures', async () => {
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         throw new Error('Fail');
       });
 
@@ -145,7 +165,7 @@ describe('ProviderHealthMonitor', () => {
     });
 
     it('should open circuit after threshold failures', async () => {
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         throw new Error('Fail');
       });
 
@@ -167,7 +187,7 @@ describe('ProviderHealthMonitor', () => {
       });
 
       // Force circuit to open
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         throw new Error('Fail');
       });
 
@@ -207,7 +227,7 @@ describe('ProviderHealthMonitor', () => {
 
       // Open the circuit
       const mockFn = vi
-        .spyOn(provider, 'countTokens')
+        .spyOn(provider, 'generateResponse')
         .mockImplementation(() => {
           throw new Error('Fail');
         });
@@ -236,7 +256,7 @@ describe('ProviderHealthMonitor', () => {
 
       // Open the circuit
       const mockFn = vi
-        .spyOn(provider, 'countTokens')
+        .spyOn(provider, 'generateResponse')
         .mockImplementation(() => {
           throw new Error('Fail');
         });
@@ -265,16 +285,18 @@ describe('ProviderHealthMonitor', () => {
       });
 
       // Open the circuit
-      let mockFn = vi.spyOn(provider, 'countTokens').mockImplementation(() => {
-        throw new Error('Fail');
-      });
+      let mockFn = vi
+        .spyOn(provider, 'generateResponse')
+        .mockImplementation(() => {
+          throw new Error('Fail');
+        });
 
       await monitor.checkHealth();
       await monitor.checkHealth();
 
       // Keep failing during recovery
       mockFn.mockRestore();
-      mockFn = vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      mockFn = vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         throw new Error('Still failing');
       });
 
@@ -300,9 +322,9 @@ describe('ProviderHealthMonitor', () => {
 
     it('should start periodic checks', async () => {
       let checkCount = 0;
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         checkCount++;
-        return 10;
+        return answer();
       });
 
       monitor.start();
@@ -322,9 +344,9 @@ describe('ProviderHealthMonitor', () => {
 
     it('should stop periodic checks', async () => {
       let checkCount = 0;
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         checkCount++;
-        return 10;
+        return answer();
       });
 
       monitor.start();
@@ -345,9 +367,9 @@ describe('ProviderHealthMonitor', () => {
     });
 
     it('should mark as healthy for low latency', async () => {
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         // Simulate fast response
-        return 10;
+        return answer();
       });
 
       const result = await monitor.checkHealth();
@@ -356,13 +378,13 @@ describe('ProviderHealthMonitor', () => {
     });
 
     it('should mark as degraded for high latency', async () => {
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         // Simulate slow response
         const start = Date.now();
         while (Date.now() - start < 1000) {
           // Busy wait
         }
-        return 10;
+        return answer();
       });
 
       const result = await monitor.checkHealth();
@@ -379,7 +401,7 @@ describe('ProviderHealthMonitor', () => {
     });
 
     it('should track failure count', async () => {
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         throw new Error('Fail');
       });
 
@@ -402,7 +424,7 @@ describe('ProviderHealthMonitor', () => {
       await monitor.checkHealth();
       await monitor.checkHealth();
 
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         throw new Error('Fail');
       });
 
@@ -412,7 +434,7 @@ describe('ProviderHealthMonitor', () => {
     });
 
     it('should reset failure count after success', async () => {
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         throw new Error('Fail');
       });
 
@@ -443,7 +465,7 @@ describe('ProviderHealthMonitor', () => {
     });
 
     it('should handle provider exceptions', async () => {
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         throw new Error('Provider error');
       });
 
@@ -454,7 +476,7 @@ describe('ProviderHealthMonitor', () => {
     });
 
     it('should handle non-Error exceptions', async () => {
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         // eslint-disable-next-line @typescript-eslint/only-throw-error
         throw 'String error';
       });
@@ -466,7 +488,7 @@ describe('ProviderHealthMonitor', () => {
     });
 
     it('should not throw during automatic checks', async () => {
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         throw new Error('Fail');
       });
 
@@ -488,7 +510,7 @@ describe('ProviderHealthMonitor', () => {
       });
 
       // Cause failures
-      vi.spyOn(provider, 'countTokens').mockImplementation(() => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
         throw new Error('Fail');
       });
 
@@ -511,6 +533,130 @@ describe('ProviderHealthMonitor', () => {
 
       expect(monitor.getCircuitState()).toBe('closed');
       expect(monitor.isAvailable()).toBe(true);
+    });
+  });
+
+  describe('The probe is a real, bounded call (not a local computation)', () => {
+    it('sends one minimal generation with a cancellation signal', async () => {
+      const generate = vi.spyOn(provider, 'generateResponse');
+      const count = vi.spyOn(provider, 'countTokens');
+      monitor = new ProviderHealthMonitor(provider);
+
+      const result = await monitor.checkHealth();
+
+      expect(result.status).toMatch(/healthy|degraded/);
+      expect(generate).toHaveBeenCalledTimes(1);
+      const request = generate.mock.calls[0][0];
+      expect(request.maxTokens).toBe(1);
+      expect(request.signal).toBeInstanceOf(AbortSignal);
+      expect(request.tools).toBeUndefined();
+      // countTokens is not what decides health
+      count.mockImplementation(() => {
+        throw new Error('not a health signal');
+      });
+      expect((await monitor.checkHealth()).status).toMatch(/healthy|degraded/);
+    });
+
+    it('fails a probe that does not answer within probeTimeout, and aborts it', async () => {
+      let seen: AbortSignal | undefined;
+      vi.spyOn(provider, 'generateResponse').mockImplementation((request) => {
+        seen = request.signal;
+        return new Promise<GenerationResponse>(() => {
+          // never answers, ignores the signal
+        });
+      });
+      monitor = new ProviderHealthMonitor(provider, { probeTimeout: 30 });
+
+      const started = Date.now();
+      const result = await monitor.checkHealth();
+
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(result.status).toBe('unhealthy');
+      expect(result.error).toBe('health probe timed out after 30ms');
+      expect(seen?.aborted).toBe(true);
+      expect(monitor.getStats().failureCount).toBe(1);
+    });
+
+    it('shares one probe between concurrent checks', async () => {
+      const generate = vi.spyOn(provider, 'generateResponse');
+      monitor = new ProviderHealthMonitor(provider);
+
+      const [a, b] = await Promise.all([
+        monitor.checkHealth(),
+        monitor.checkHealth(),
+      ]);
+
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(a).toBe(b);
+    });
+
+    it('refuses a non-positive interval or timeout', () => {
+      expect(
+        () => new ProviderHealthMonitor(provider, { probeTimeout: 0 })
+      ).toThrow('probeTimeout must be a positive number of milliseconds');
+      monitor = new ProviderHealthMonitor(provider);
+      expect(() => monitor.start(-1)).toThrow(
+        'intervalMs must be a positive number of milliseconds'
+      );
+    });
+  });
+
+  describe('start(intervalMs) honours its argument', () => {
+    it('probes at the interval it is given, not the configured one', async () => {
+      const generate = vi.spyOn(provider, 'generateResponse');
+      monitor = new ProviderHealthMonitor(provider, { checkInterval: 600_000 });
+
+      monitor.start(25);
+      await new Promise((resolve) => setTimeout(resolve, 140));
+      monitor.stop();
+
+      expect(monitor.getCheckInterval()).toBeUndefined();
+      // one initial probe plus several scheduled ones
+      expect(generate.mock.calls.length).toBeGreaterThan(2);
+    });
+
+    it('restarts at a new interval, and reports it', () => {
+      monitor = new ProviderHealthMonitor(provider, { checkInterval: 600_000 });
+      monitor.start();
+      expect(monitor.getCheckInterval()).toBe(600_000);
+      monitor.start(1_000);
+      expect(monitor.getCheckInterval()).toBe(1_000);
+    });
+
+    it('passes through HealthMonitorRegistry.startMonitoring and the provider registry', () => {
+      const monitors = new HealthMonitorRegistry();
+      const registered = monitors.register('mock', provider, {
+        checkInterval: 600_000,
+      });
+      monitors.startMonitoring(2_000);
+      expect(registered.getCheckInterval()).toBe(2_000);
+      monitors.clear();
+
+      const registry = new ProviderRegistry();
+      registry.register(provider);
+      registry.startHealthMonitoring(3_000);
+      expect(registry.getHealthMonitor('mock')?.getCheckInterval()).toBe(3_000);
+      registry.clear();
+    });
+
+    it('never keeps the process alive: every timer is unref-ed', async () => {
+      vi.spyOn(provider, 'generateResponse').mockImplementation(() => {
+        throw new Error('down');
+      });
+      monitor = new ProviderHealthMonitor(provider, {
+        failureThreshold: 1,
+        recoveryTimeout: 60_000,
+      });
+      monitor.start(60_000);
+      await monitor.checkHealth();
+      expect(monitor.getCircuitState()).toBe('open');
+
+      const timers = monitor as unknown as {
+        checkIntervalId: NodeJS.Timeout;
+        recoveryTimeoutId: NodeJS.Timeout;
+      };
+      expect(timers.checkIntervalId.hasRef()).toBe(false);
+      expect(timers.recoveryTimeoutId.hasRef()).toBe(false);
     });
   });
 });

@@ -371,3 +371,19 @@ Always write clean, maintainable, and enterprise-ready Java code following Sprin
 Detailed material lives alongside this skill and is read on demand:
 
 - [Core Expertise](references/CORE_CONCEPTS.md) — Modern Java (Java 21+), Spring Boot, Testing, Build Tools
+
+## Resources
+
+Primary sources:
+
+- **Java SE 21 documentation** — <https://docs.oracle.com/en/java/javase/21/>
+- **The Java Language Specification, Java SE 21** —
+  <https://docs.oracle.com/javase/specs/jls/se21/html/index.html>
+- **JDK 21 JEPs** (what each feature is and whether it is still a preview) —
+  <https://openjdk.org/projects/jdk/21/>
+- **Oracle Java SE support roadmap** (which releases are LTS and until when) —
+  <https://www.oracle.com/java/technologies/java-se-support-roadmap.html>
+- **Spring Boot reference documentation** — <https://docs.spring.io/spring-boot/>
+- **JUnit 5 user guide** — <https://junit.org/junit5/docs/current/user-guide/>
+- **Maven guides** — <https://maven.apache.org/guides/>
+- **Gradle user manual** — <https://docs.gradle.org/current/userguide/userguide.html>

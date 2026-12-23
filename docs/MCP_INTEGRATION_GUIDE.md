@@ -1,670 +1,187 @@
-# PCL MCP Integration Guide
+# MCP Integration Guide
 
-## Overview
+Serve the personas, teams and workflows of a PCL file to an MCP client with
+one command. The server speaks MCP over **stdio**; remote MCP over HTTP is not
+provided. The protocol details (tools, resources, errors, library API) are in
+the [MCP reference](./mcp/README.md).
 
-PCL integrates with the **Model Context Protocol (MCP)** to expose personas, teams, and workflows as tools and resources for IDE clients like Claude Code, Cursor, and VS Code.
+This is the one page for wiring a client; the [MCP reference](./mcp/README.md)
+specifies what the server offers. Verified by running the launcher on
+2026-10-17, re-verified 2026-12-20 (`pcl serve mcp` exchanging the JSON-RPC
+lines of [Checking the server by hand](#checking-the-server-by-hand)). Nothing
+here was exercised against a real Claude Code, Claude Desktop, Cursor or VS Code
+session — this host has no route to any of them — so the client blocks below
+are the command form the launcher expects, not a recording of a client run.
 
-## Table of Contents
+## 1. Write a PCL file
 
-1. [Quick Start](#quick-start)
-2. [Server Setup](#server-setup)
-3. [IDE Integration](#ide-integration)
-4. [Available Tools](#available-tools)
-5. [Available Resources](#available-resources)
-6. [Examples](#examples)
-7. [Troubleshooting](#troubleshooting)
+`team.pcl`:
 
----
-
-## Quick Start
-
-### Install PCL SDK
-
-```bash
-npm install @pcl/sdk
-```
-
-### Create MCP Server
-
-```typescript
-import { PclMcpServer, StdioTransport, createRuntime } from '@pcl/sdk';
-
-// Create PCL runtime
-const runtime = createRuntime();
-
-// Create MCP server
-const server = new PclMcpServer({
-  name: 'pcl-server',
-  version: '1.0.0',
-  description: 'PCL MCP Server',
-  runtime,
-});
-
-// Connect with stdio transport (for CLI)
-const transport = new StdioTransport();
-server.connect(transport);
-
-console.log('PCL MCP Server running...');
-```
-
-### Run the Server
-
-```bash
-node mcp-server.js
-```
-
----
-
-## Server Setup
-
-### 1. Base MCP Server
-
-Use the generic `PclMcpServer` for full control:
-
-```typescript
-import { PclMcpServer } from '@pcl/sdk';
-
-const server = new PclMcpServer({
-  name: 'my-pcl-server',
-  version: '1.0.0',
-  description: 'Custom PCL MCP Server',
-});
-
-// Register custom tools
-server.registerTool(
-  {
-    name: 'custom/greet',
-    description: 'Greet a user',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        name: { type: 'string', description: 'User name' },
-      },
-      required: ['name'],
-    },
-  },
-  async (params) => {
-    return {
-      content: [
-        {
-          type: 'text',
-          text: `Hello, ${params.arguments.name}!`,
-        },
-      ],
-    };
-  }
-);
-```
-
-### 2. PCL-Specific Server
-
-Use `PclServer` for built-in persona/team/workflow tools:
-
-```typescript
-import { PclServer, createRuntime } from '@pcl/sdk';
-
-const runtime = createRuntime();
-
-// Load PCL personas
-runtime.load(myPclProgram);
-
-const server = new PclServer({
-  name: 'pcl-server',
-  version: '1.0.0',
-  runtime,
-});
-```
-
-### 3. Transport Options
-
-#### stdio (for CLI tools)
-
-```typescript
-import { StdioTransport } from '@pcl/sdk';
-
-const transport = new StdioTransport();
-server.connect(transport);
-```
-
-#### HTTP/SSE (for web integration)
-
-```typescript
-import { HttpSseTransport } from '@pcl/sdk';
-
-const transport = new HttpSseTransport({
-  port: 3000,
-  path: '/mcp',
-});
-
-server.connect(transport);
-
-console.log('MCP server available at http://localhost:3000/mcp');
-```
-
----
-
-## IDE Integration
-
-### Claude Code
-
-#### 1. Create MCP server file
-
-Create `pcl-mcp-server.js`:
-
-```javascript
-import { PclServer, StdioTransport, createRuntime, compile } from '@pcl/sdk';
-import { readFileSync } from 'fs';
-
-// Load PCL program
-const source = readFileSync('./my-personas.pcl', 'utf-8');
-const compiled = compile(source);
-
-if (!compiled.ok) {
-  console.error('PCL compilation failed:', compiled.value);
-  process.exit(1);
+```pcl
+persona Analyst {
+  description: "Reads data and reports what it shows"
+  intent: "Analyse the input and report the findings."
+  tone: "precise"
 }
 
-// Create runtime
-const runtime = createRuntime();
-runtime.load(compiled.value.program);
+persona Critic {
+  description: "Challenges conclusions"
+  intent: "Find the weakest claim in the input."
+  tone: "direct"
+}
 
-// Create server
-const server = new PclServer({
-  name: 'pcl-server',
-  version: '1.0.0',
-  runtime,
-});
-
-// Connect stdio
-const transport = new StdioTransport();
-server.connect(transport);
+team Review {
+  members: [Analyst, Critic]
+  merge: chain
+}
 ```
 
-#### 2. Configure Claude Code
+## 2. Start the server
 
-Add to `.claude/mcp.json`:
+```bash
+pcl serve mcp team.pcl
+```
+
+`pcl` is the binary of the `@pcl/sdk` package. The file is compiled exactly as
+`pcl run` compiles it. Without a provider key, stderr says:
+
+```
+No provider: set ANTHROPIC_API_KEY or OPENAI_API_KEY, or name one with --provider, to offer persona_execute, team_execute and workflow_run. Serving discovery only.
+pcl serve mcp: serving team.pcl over stdio (2 persona(s), 1 team(s), 0 workflow(s))
+```
+
+The process then waits for an MCP client on stdin and stops when the client
+closes it. You normally do not run it by hand: the client starts it (step 3).
+
+### Execution needs a provider
+
+Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the environment of the server
+process. Keys are never read from arguments. With a key, `persona_execute`,
+`team_execute` and `workflow_run` are offered in addition to the five discovery
+tools. Choose with `--provider <type>` — one of `anthropic`, `openai`,
+`gemini`, `mistral`, `deepseek`, `groq`, `cohere`, `azure`, `bedrock` or
+`ollama` (10 total, `src/cli/surface.ts`) — `--model <model>` and
+`--tier <tier>=<model>`; naming a provider whose key is missing exits with
+code 2.
+
+## 3. Configure the client
+
+The command itself is the same everywhere (`pcl serve mcp <file>`), but the
+**configuration file's shape differs by client** — do not copy one client's
+block into another's config.
+
+**Claude Code, Claude Desktop and Cursor** read `mcpServers` at the root:
 
 ```json
 {
   "mcpServers": {
     "pcl": {
-      "command": "node",
-      "args": ["./pcl-mcp-server.js"],
-      "description": "PCL Persona Control Language"
+      "command": "pcl",
+      "args": ["serve", "mcp", "/absolute/path/to/team.pcl"],
+      "env": { "ANTHROPIC_API_KEY": "<your key>" }
     }
   }
 }
 ```
 
-#### 3. Use in Claude Code
-
-```
-You: Can you list available PCL personas?
-
-Claude Code will call the persona/list tool automatically.
-```
-
-### Cursor
-
-#### 1. Configure Cursor
-
-Add to `cursor-mcp.json`:
+**VS Code** (`.vscode/mcp.json`) reads `servers` at the root instead, and each
+entry names its `type`:
 
 ```json
 {
   "servers": {
     "pcl": {
-      "command": "node",
-      "args": ["./pcl-mcp-server.js"]
+      "type": "stdio",
+      "command": "pcl",
+      "args": ["serve", "mcp", "${workspaceFolder}/team.pcl"],
+      "env": { "ANTHROPIC_API_KEY": "<your key>" }
     }
   }
 }
 ```
 
-### VS Code Extension
+If `pcl` is not on the client's `PATH`, run it through `npx` — but pin the
+**package**, not just the bin name, so `npx` cannot resolve `pcl` to some
+other package that happens to publish a binary of that name (a supply-chain
+risk, not a hypothetical one: `npx <bare-command>` has been used this way
+against real projects):
 
-#### 1. Install MCP extension
+```json
+{
+  "command": "npx",
+  "args": [
+    "-y",
+    "-p",
+    "@pcl/sdk",
+    "pcl",
+    "serve",
+    "mcp",
+    "/absolute/path/to/team.pcl"
+  ]
+}
+```
+
+Use an absolute path for the PCL file: the client chooses the working
+directory. Omit `env` to serve discovery only. Do not commit a configuration
+file that contains a key. For Claude Code:
 
 ```bash
-code --install-extension anthropic.mcp
+claude mcp add pcl -- pcl serve mcp /absolute/path/to/team.pcl
 ```
 
-#### 2. Configure workspace settings
+and give the server its key through the client's own mechanism for an MCP
+server's environment, or the configuration form above.
 
-Add to `.vscode/settings.json`:
+### Checking the server by hand
 
-```json
-{
-  "mcp.servers": {
-    "pcl": {
-      "command": "node",
-      "args": ["./pcl-mcp-server.js"]
-    }
-  }
-}
+The server reads one JSON-RPC message per line on stdin. This is the whole
+check, with no provider:
+
+```bash
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"team_list","arguments":{}}}' \
+  | pcl serve mcp team.pcl
 ```
 
----
+stdout carries the JSON-RPC answers; the "No provider" notice and the
+"serving ..." line go to stderr. The server stops when stdin closes.
 
-## Available Tools
+## 4. What the client sees
 
-### Persona Tools
-
-#### `persona/execute`
-
-Execute a persona with input.
-
-**Input Schema:**
-
-```json
-{
-  "persona": "string (persona ID)",
-  "input": "string (input message)"
-}
-```
-
-**Example:**
-
-```typescript
-{
-  "persona": "Analyst",
-  "input": "Analyze the Q4 sales data"
-}
-```
-
-#### `persona/list`
-
-List all available personas.
-
-**Input Schema:** None
-
-**Returns:**
-
-```json
-{
-  "personas": [
-    {
-      "id": "Analyst",
-      "name": "Analyst",
-      "description": "Data analysis expert"
-    }
-  ]
-}
-```
-
-#### `persona/get`
-
-Get persona definition.
-
-**Input Schema:**
-
-```json
-{
-  "persona": "string (persona ID)"
-}
-```
-
-### Team Tools
-
-#### `team/execute`
-
-Execute a team workflow.
-
-**Input Schema:**
-
-```json
-{
-  "team": "string (team ID)",
-  "input": "string (input message)"
-}
-```
-
-#### `team/list`
-
-List all teams.
-
-#### `team/get`
-
-Get team definition.
-
-### Workflow Tools
-
-#### `workflow/execute`
-
-Execute a workflow.
-
-**Input Schema:**
-
-```json
-{
-  "workflow": "string (workflow ID)",
-  "input": "any (workflow input)"
-}
-```
-
-#### `workflow/list`
-
-List all workflows.
-
-#### `workflow/get`
-
-Get workflow definition.
-
----
-
-## Available Resources
-
-### Persona Definitions
-
-**URI Format:** `pcl://persona/{id}`
-
-**Example:**
+Real answers from the file above, no provider, 2026-10-17:
 
 ```
-pcl://persona/Analyst
+persona_list  ->  Available Personas:
+                  - Analyst (inactive)
+                  - Critic (inactive)
+team_list     ->  Available Teams:
+                  - Review (2 members, merge: chain)
+resources     ->  pcl://persona/Analyst, pcl://persona/Critic, pcl://team/Review
 ```
 
-**Returns:**
-
-```json
-{
-  "uri": "pcl://persona/Analyst",
-  "mimeType": "application/json",
-  "json": {
-    "id": "Analyst",
-    "name": "Analyst",
-    "intent": "Perform data analysis...",
-    "skills": ["data-analysis", "statistics"],
-    "tags": ["analysis", "data"]
-  }
-}
-```
-
-### Team Definitions
-
-**URI Format:** `pcl://team/{id}`
-
-### Workflow Definitions
-
-**URI Format:** `pcl://workflow/{id}`
-
-### Execution Outputs
-
-**URI Format:** `pcl://output/{execution_id}`
-
-**Returns:** The output of a specific execution.
-
----
-
-## Examples
-
-### Example 1: Simple Persona Execution
-
-```pcl
-// my-personas.pcl
-persona Analyst {
-  intent: "Analyze data and provide insights"
-
-  skills: [
-    "Statistical analysis",
-    "Data interpretation",
-    "Trend identification"
-  ]
-
-  constraints: [
-    "Provide data-driven conclusions",
-    "Show your work"
-  ]
-
-  tags: [analysis, data, statistics]
-}
-```
-
-**MCP Server:**
-
-```typescript
-import { PclServer, StdioTransport, createRuntime, compile } from '@pcl/sdk';
-import { readFileSync } from 'fs';
-
-const source = readFileSync('./my-personas.pcl', 'utf-8');
-const compiled = compile(source);
-const runtime = createRuntime();
-runtime.load(compiled.value.program);
-
-const server = new PclServer({
-  name: 'pcl-server',
-  version: '1.0.0',
-  runtime,
-});
-
-const transport = new StdioTransport();
-server.connect(transport);
-```
-
-**Usage in Claude Code:**
-
-```
-You: Execute the Analyst persona to analyze this data: [1, 2, 3, 4, 5]
-
-Claude Code calls:
-- Tool: persona/execute
-- Arguments: { persona: "Analyst", input: "Analyze this data: [1, 2, 3, 4, 5]" }
-```
-
-### Example 2: Team Workflow
-
-```pcl
-persona Researcher {
-  intent: "Research and gather information"
-  skills: ["research", "information-gathering"]
-}
-
-persona Critic {
-  intent: "Critique and find flaws"
-  skills: ["critical-thinking", "analysis"]
-}
-
-team Analysis {
-  members: [Researcher, Critic]
-  merge: debate
-}
-```
-
-**Usage:**
-
-```
-You: Run the Analysis team on "Is AI beneficial?"
-
-Claude Code calls:
-- Tool: team/execute
-- Arguments: { team: "Analysis", input: "Is AI beneficial?" }
-```
-
-### Example 3: Custom Tool Registration
-
-```typescript
-import { PclMcpServer, StdioTransport } from '@pcl/sdk';
-
-const server = new PclMcpServer({
-  name: 'custom-server',
-  version: '1.0.0',
-});
-
-// Register custom PCL tool
-server.registerTool(
-  {
-    name: 'pcl/analyze',
-    description: 'Analyze PCL source code',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        source: { type: 'string', description: 'PCL source code' },
-      },
-      required: ['source'],
-    },
-  },
-  async (params) => {
-    const { compile } = await import('@pcl/sdk');
-    const result = compile(params.arguments.source);
-
-    if (!result.ok) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Compilation failed: ${result.value.map((e) => e.message).join(', ')}`,
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: `✓ Valid PCL program with ${result.value.program.statements.length} statements`,
-        },
-      ],
-    };
-  }
-);
-
-const transport = new StdioTransport();
-server.connect(transport);
-```
-
----
+A tool failure is a tool result with `isError: true` (for example an unknown
+persona: `Persona not found: Nope`); an undeclared argument is a JSON-RPC
+`-32602` error.
 
 ## Troubleshooting
 
-### Server Won't Start
+| Symptom                                           | Cause                                                                             | Fix                                                                     |
+| ------------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Client lists no `*_execute` / `workflow_run` tool | No provider key in the server's environment                                       | Add `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` to the client's `env` block |
+| Server exits with code 1                          | The PCL file does not compile                                                     | Read stderr: the diagnostics are printed there                          |
+| Server exits with code 2                          | File not found, bad verifier configuration, or `--provider` named without its key | Check the path (absolute), `--verifiers`, and the key                   |
+| Client reports a protocol error                   | Something wrote non-JSON to stdout                                                | Diagnostics go to stderr; make sure nothing else prints on stdout       |
+| Session ends                                      | The client closed stdin: this is the normal end of an MCP session                 | Nothing to fix                                                          |
 
-**Problem:** MCP server fails to start
+## Building your own server
 
-**Solution:**
+Prefer `pcl serve mcp`. A host that must own the runtime can use
+`PclServer` and `StdioTransport` from `@pcl/sdk/mcp`; a complete
+example, run on 2026-10-17, is in the [library section of the reference](./mcp/README.md#library-api).
 
-1. Check Node.js version (16+ required)
-2. Verify PCL installation: `npm list @pcl/sdk`
-3. Check for compilation errors in your PCL files
-4. Review server logs for error messages
+## Related
 
-### Tool Not Found
-
-**Problem:** IDE can't find PCL tools
-
-**Solution:**
-
-1. Verify server is running: check process list
-2. Check MCP configuration file (`.claude/mcp.json`, etc.)
-3. Restart IDE after configuration changes
-4. Check server transport (stdio vs HTTP)
-
-### Persona Execution Fails
-
-**Problem:** `persona/execute` tool returns errors
-
-**Solution:**
-
-1. Verify persona exists: use `persona/list` tool
-2. Check persona is loaded in runtime
-3. Verify AI provider is configured
-4. Check runtime logs for errors
-
-### Connection Issues
-
-**Problem:** IDE can't connect to MCP server
-
-**Solution:**
-
-1. **stdio transport:** Check command path and arguments
-2. **HTTP transport:** Verify port is not blocked
-3. Check firewall settings
-4. Review IDE MCP extension logs
-
-### Performance Issues
-
-**Problem:** MCP operations are slow
-
-**Solution:**
-
-1. Use stdio transport for local tools (faster than HTTP)
-2. Limit persona complexity
-3. Enable caching in runtime
-4. Profile server performance
-
----
-
-## Advanced Configuration
-
-### Provider Configuration
-
-```typescript
-import { PclServer, createRuntime, AnthropicProvider } from '@pcl/sdk';
-
-const runtime = createRuntime();
-
-// Configure AI provider
-const provider = new AnthropicProvider({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-  model: 'claude-sonnet-4-20250514',
-});
-
-runtime.setDefaultProvider(provider);
-
-const server = new PclServer({
-  name: 'pcl-server',
-  version: '1.0.0',
-  runtime,
-});
-```
-
-### Multiple Transports
-
-```typescript
-import { PclServer, StdioTransport, HttpSseTransport } from '@pcl/sdk';
-
-const server = new PclServer({
-  /* config */
-});
-
-// Stdio for CLI
-const stdioTransport = new StdioTransport();
-server.connect(stdioTransport);
-
-// HTTP for web
-const httpTransport = new HttpSseTransport({ port: 3000 });
-server.connect(httpTransport);
-```
-
-### Event Monitoring
-
-```typescript
-runtime.on((event) => {
-  console.log('Runtime event:', event.type);
-
-  if (event.type === 'persona:response') {
-    console.log(
-      `Persona ${event.persona.name} responded:`,
-      event.response.content
-    );
-  }
-});
-```
-
----
-
-## Next Steps
-
-- **[PCL Language Guide](./LANGUAGE_GUIDE.md)** - Learn PCL syntax
-- **[Persona Building Guide](./PERSONA_BUILDING_GUIDE.md)** - Create custom personas
-- **[Skills Integration](./SKILLS_INTEGRATION_GUIDE.md)** - Add skills to personas
-- **[API Reference](./api/)** - Complete API documentation
-
----
-
-**Need Help?**
-
-- GitHub Issues: https://github.com/personalayer/pcl/issues
-- Documentation: https://pcl-lang.org/docs
-- Examples: https://github.com/personalayer/pcl/tree/main/examples
+- [Persona Building Guide](./PERSONA_BUILDING_GUIDE.md)
+- [Skills Integration](skills/SKILLS_INTEGRATION_GUIDE.md)

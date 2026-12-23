@@ -12,6 +12,41 @@ import type { ContextMessage, DeduplicationResult } from '../memory/types.js';
  * Semantic deduplication to avoid redundant processing
  * Identifies and removes semantically similar messages
  */
+/**
+ * Similarity of two texts over their **ordered word pairs** (ADR-020, D14 of
+ * 2026-10-18).
+ *
+ * The earlier measure was Jaccard over the *set* of words, which ignores
+ * order: "deploy staging to production" and "deploy production to staging"
+ * share every word and scored 1.0000 — two opposite instructions merged as
+ * duplicates (measured 2026-10-16). Pairs of adjacent words carry order, so
+ * those two share no pair and score 0. A one-word text has no pair and is
+ * compared word to word.
+ */
+export function wordPairSimilarity(text1: string, text2: string): number {
+  const words = (text: string) =>
+    text
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((word) => word !== '');
+  const units = (list: readonly string[]): Set<string> =>
+    list.length < 2
+      ? new Set(list)
+      : new Set(list.slice(1).map((word, i) => `${list[i]} ${word}`));
+  const left = words(text1);
+  const right = words(text2);
+  // The same words in the same order are the same text — two empty messages
+  // included, which have no unit to compare.
+  if (left.join(' ') === right.join(' ')) return 1;
+  const a = units(left);
+  const b = units(right);
+  const union = new Set([...a, ...b]);
+  if (union.size === 0) return 0;
+  let shared = 0;
+  for (const unit of a) if (b.has(unit)) shared++;
+  return shared / union.size;
+}
+
 export class SemanticDeduplicator {
   private similarityThreshold: number;
 
@@ -132,18 +167,7 @@ export class SemanticDeduplicator {
     // Exact match check
     if (normalized1 === normalized2) return 1.0;
 
-    // Token-based similarity
-    const tokens1 = new Set(normalized1.split(/\s+/));
-    const tokens2 = new Set(normalized2.split(/\s+/));
-
-    const intersection = new Set(
-      Array.from(tokens1).filter((t) => tokens2.has(t))
-    );
-    const union = new Set([...Array.from(tokens1), ...Array.from(tokens2)]);
-
-    if (union.size === 0) return 0;
-
-    return intersection.size / union.size;
+    return wordPairSimilarity(normalized1, normalized2);
   }
 
   /**

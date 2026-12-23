@@ -7,6 +7,7 @@ description: >-
   Qiskit or Cirq, quantum circuits, QAOA, VQE, Grover or Shor, or quantum machine learning
   on NISQ devices.
 category: domains
+license: Apache-2.0
 tags:
   [
     quantum-computing,
@@ -141,7 +142,7 @@ Scenarios where quantum algorithms outperform best known classical algorithms. E
 
 Detailed material lives alongside this skill and is read on demand:
 
-- [Code Examples](references/EXAMPLES.md) — Quantum Circuit Design with Qiskit
+- [Code Examples](references/EXAMPLES.md) — Quantum Circuit Design with Qiskit, Circuit Resource Accounting
 
 ## Resources
 

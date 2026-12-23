@@ -617,3 +617,82 @@ def example_carbon_accounting():
 if __name__ == "__main__":
     example_carbon_accounting()
 ```
+
+### Metered Energy to Scope 2 Emissions
+
+Demonstrates aggregating 15-minute meter intervals into kWh and pricing them both
+location-based and market-based under the GHG Protocol Scope 2 guidance, with
+curtailed generation kept out of the renewable supply.
+
+```python
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
+from typing import List
+
+INTERVAL = timedelta(minutes=15)
+
+# Grid average emission factors, kgCO2e per kWh, keyed by region and vintage.
+# Factors are revised every year: an emissions figure whose factor vintage is
+# not recorded cannot be reproduced or audited later.
+GRID_FACTOR_KGCO2E_PER_KWH = {"US-MIDA-2024": Decimal("0.3233")}
+
+
+@dataclass(frozen=True)
+class MeterInterval:
+    start: datetime
+    avg_site_demand_kw: Decimal   # average site demand over the interval
+    onsite_pv_kw: Decimal         # behind-the-meter generation actually used
+    curtailed_pv_kw: Decimal      # generation the inverter was told to drop
+
+
+def interval_kwh(power_kw: Decimal) -> Decimal:
+    # Energy is power times time, and a 15-minute interval is a quarter hour.
+    # Summing kW readings as if they were kWh is the most common error in a
+    # first metering integration - it inflates energy by 4x at this interval.
+    return power_kw * Decimal(int(INTERVAL.total_seconds())) / Decimal("3600")
+
+
+def scope2(
+    intervals: List[MeterInterval],
+    factor_key: str,
+    certificates_kwh: Decimal,
+) -> dict:
+    factor = GRID_FACTOR_KGCO2E_PER_KWH[factor_key]
+    imported = sum(
+        (interval_kwh(i.avg_site_demand_kw - i.onsite_pv_kw) for i in intervals),
+        Decimal("0"),
+    )
+    onsite_delivered = sum((interval_kwh(i.onsite_pv_kw) for i in intervals), Decimal("0"))
+    curtailed = sum((interval_kwh(i.curtailed_pv_kw) for i in intervals), Decimal("0"))
+
+    # Location-based: every imported kWh at the grid average factor.
+    location_based = imported * factor
+
+    # Market-based: contractual instruments retire against imported volume
+    # only, and only up to what was imported. Curtailed energy was never
+    # generated, so it can neither be claimed nor certificated.
+    matched = min(imported, certificates_kwh)
+    market_based = (imported - matched) * factor
+
+    cents = Decimal("0.001")
+    return {
+        "factor_vintage": factor_key,
+        "imported_kwh": imported.quantize(cents),
+        "onsite_delivered_kwh": onsite_delivered.quantize(cents),
+        "curtailed_kwh": curtailed.quantize(cents),
+        "certificates_applied_kwh": matched.quantize(cents),
+        "scope2_location_based_kgco2e": location_based.quantize(cents, ROUND_HALF_UP),
+        "scope2_market_based_kgco2e": market_based.quantize(cents, ROUND_HALF_UP),
+    }
+
+
+if __name__ == "__main__":
+    noon = datetime(2026, 6, 21, 12, 0)
+    hour = [
+        MeterInterval(noon + n * INTERVAL, Decimal("420"), Decimal("180"), Decimal("35"))
+        for n in range(4)
+    ]
+    for key, value in scope2(hour, "US-MIDA-2024", Decimal("150")).items():
+        print(f"{key}: {value}")
+```

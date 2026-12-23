@@ -7,6 +7,7 @@ description: >-
   when the task involves Ruby 3+ Features, Object-Oriented, Functional Features, or Pattern
   Matching.
 category: languages
+license: Apache-2.0
 tags: [ruby, rails, rspec, gem, sinatra, metaprogramming]
 allowed-tools:
   - Read
@@ -383,8 +384,11 @@ class Configuration
 end
 
 config = Configuration.new
-config.api_key = 'secret'
-config.api_key  # => 'secret'
+# The setter is synthesised by method_missing; the value itself is read from
+# the environment, never written in source. ENV.fetch with no default fails
+# closed on a missing key instead of silently configuring a nil credential.
+config.api_key = ENV.fetch('SERVICE_API_KEY')
+config.api_key  # => the value of SERVICE_API_KEY
 
 # Class macros
 module Timestampable

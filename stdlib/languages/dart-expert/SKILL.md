@@ -6,6 +6,7 @@ description: >-
   user mentions Flutter, mobile, cross platform, or widgets, or when the task involves Dart
   Language or Flutter Framework.
 category: languages
+license: Apache-2.0
 tags: [dart, flutter, mobile, cross-platform, widgets]
 allowed-tools:
   - Read

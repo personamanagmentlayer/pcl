@@ -7,6 +7,7 @@ description: >-
   media content scheduling, engagement metrics, influencer campaigns, social listening, or
   community management.
 category: domains
+license: Apache-2.0
 tags:
   [
     social-media,

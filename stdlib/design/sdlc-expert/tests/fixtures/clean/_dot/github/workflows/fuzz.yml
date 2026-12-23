@@ -1,0 +1,15 @@
+name: fuzz
+on:
+  schedule:
+    - cron: "0 3 * * *"
+permissions:
+  contents: read
+jobs:
+  fuzz-parsers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7        # v7.0.0, verified September 2026
+      - run: uv sync --frozen
+      - name: Fuzz the remittance-advice parser
+        run: python fuzz/fuzz_remittance.py --max-total-time 3000

@@ -24,6 +24,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      # continue-on-error is kept here, and ONLY here: this action fails hard
+      # (not "no findings", but a hard step failure) when the repository's
+      # Dependency graph setting is disabled, which is a GitHub repository
+      # setting this workflow cannot change. The next step turns that
+      # specific failure into a visible, actionable notice instead of a
+      # silent pass, so the gap is reported rather than masked.
       - name: Dependency Review
         id: dependency-review
         uses: actions/dependency-review-action@v4
@@ -48,7 +54,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies
@@ -56,7 +62,6 @@ jobs:
 
       - name: Run npm audit
         run: npm audit --audit-level=moderate
-        continue-on-error: true
 
       - name: Run npm audit (production only)
         run: npm audit --production --audit-level=high
@@ -123,7 +128,6 @@ jobs:
 
       - name: Alternative Secret Scan (truffleHog)
         if: steps.check-license.outputs.license_available != 'true'
-        continue-on-error: true
         uses: trufflesecurity/trufflehog@main
         with:
           path: ./
@@ -141,7 +145,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies
@@ -149,7 +153,6 @@ jobs:
 
       - name: Check licenses
         run: npx license-checker --summary --production --onlyAllow "MIT;Apache-2.0;BSD;ISC;CC0-1.0;Unlicense;Python-2.0"
-        continue-on-error: true
 
   security-summary:
     name: Security Summary

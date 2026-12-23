@@ -1,0 +1,54 @@
+{
+  "entity": "Banque Meridienne SA (consolidated)",
+  "reporting_date": "2026-06-30",
+  "currency": "EUR",
+  "jurisdiction": "eu",
+
+  "capital": {
+    "cet1": "13000",
+    "at1": "2000",
+    "tier2": "2600",
+    "deductions": "400",
+    "tier1_total": "14600",
+    "total_capital": "17200"
+  },
+
+  "rwa": {
+    "credit_sa": "12000",
+    "credit_irb": "68000",
+    "market": "6500",
+    "operational": "7500",
+    "cva": "1500",
+    "total_internal": "95500",
+    "total_standardised": "139700"
+  },
+
+  "buffers": {
+    "ccyb_rate": "0.0083",
+    "o_sii_rate": "0.0100",
+    "g_sii_rate": "0",
+    "systemic_risk_rate": "0.0050",
+    "p2r_rate": "0.0200",
+    "p2g_rate": "0.0125",
+    "method1_gsib_surcharge": "0"
+  },
+
+  "leverage": {
+    "tier1": "14600",
+    "total_exposure_measure": "385000",
+    "is_gsib": false,
+    "is_idi": false
+  },
+
+  "liquidity": {
+    "hqla": "42000",
+    "net_outflows_30d": "30000",
+    "available_stable_funding": "210000",
+    "required_stable_funding": "170000"
+  },
+
+  "distributions": {
+    "planned_distributions": "600",
+    "distributable_profits": "1500"
+  }
+}

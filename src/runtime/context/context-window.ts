@@ -14,6 +14,7 @@ import type {
   ContextStats,
 } from '../memory/types.js';
 import { DEFAULT_CONTEXT_WINDOW_CONFIG } from '../memory/types.js';
+import { wordPairSimilarity } from './deduplication.js';
 
 /**
  * Context window manager with intelligent compression
@@ -184,14 +185,29 @@ export class ContextWindow {
     // Identify messages to preserve
     const toPreserve = new Set<string>();
 
-    // Preserve recent messages
-    const recentMessages = messages.slice(-this.config.preserveRecent);
+    // Preserve recent messages.
+    //
+    // Guarded because `slice(-0)` is `slice(0)`: configuring `preserveRecent: 0`
+    // preserved the **whole** conversation rather than none of it, so the pass
+    // found nothing to summarise and compression silently did nothing at all.
+    const recentMessages =
+      this.config.preserveRecent > 0
+        ? messages.slice(-this.config.preserveRecent)
+        : [];
     for (const msg of recentMessages) {
       toPreserve.add(msg.id);
     }
 
-    // Preserve important messages
-    const importantMessages = messages
+    // Preserve important messages.
+    //
+    // Sorted on a **copy**: `Array.prototype.sort` reorders in place, and
+    // `messages` is iterated chronologically three times after this point — to
+    // total the preserved tokens, to collect what will be summarised, and to
+    // remove it. Sorting the array itself left `toSummarize` in descending
+    // importance order, so `createSummary` read its first and last message the
+    // wrong way round and wrote a timespan that ran backwards ("timespan:
+    // 12:02 to 12:00"), with `originalMessages` in reverse conversation order.
+    const importantMessages = [...messages]
       .sort((a, b) => b.importance - a.importance)
       .slice(0, this.config.preserveImportant);
     for (const msg of importantMessages) {
@@ -254,9 +270,9 @@ export class ContextWindow {
   }
 
   /**
-   * Create a summary of messages
-   * In a real implementation, this would call an LLM to generate the summary
-   * For now, we use a simple heuristic
+   * A fabricated summary: a count of roles and characters, never a model call
+   * (ADR-020 D14). It says nothing of what was said, and the session view
+   * prefixes it as fabricated before a model sees it.
    */
   private createSummary(messages: ContextMessage[]): ContextSummary {
     const originalTokens = messages.reduce(
@@ -276,8 +292,11 @@ export class ContextWindow {
       .map(([role, count]) => `${count} ${role} message${count > 1 ? 's' : ''}`)
       .join(', ');
 
-    // Create summary text (placeholder - in production, use LLM)
-    const summaryText = `[Summary of ${messages.length} messages (${roleBreakdown}), avg length: ${Math.round(avgLength)} chars, timespan: ${new Date(messages[0].timestamp).toISOString()} to ${new Date(messages[messages.length - 1].timestamp).toISOString()}]`;
+    // A description of the messages, not of their content — and no timespan:
+    // `addMessage` stamps the time a message entered the window, not the time
+    // anyone said it, so a timespan here described nothing that happened.
+    // Shown to a model only as a summary marked fabricated (ADR-020 D6).
+    const summaryText = `[Summary of ${messages.length} messages (${roleBreakdown}), avg length: ${Math.round(avgLength)} chars]`;
 
     const summaryTokens = Math.ceil(summaryText.length / 4); // Rough token estimate
 
@@ -287,7 +306,10 @@ export class ContextWindow {
       summary: summaryText,
       timestamp: Date.now(),
       tokenCount: summaryTokens,
-      compressionRatio: summaryTokens / originalTokens,
+      // Messages whose declared `tokenCount` is zero compress by nothing, not
+      // by an infinite amount: `summaryTokens / 0` put `Infinity` into the
+      // entry, and `getStats` divides by this field.
+      compressionRatio: originalTokens > 0 ? summaryTokens / originalTokens : 1,
     };
   }
 
@@ -338,22 +360,14 @@ export class ContextWindow {
 
   /**
    * Compute similarity between two messages
-   * Uses simple token overlap (Jaccard similarity)
+   * Over ordered word pairs, so an instruction and its inverse differ
    */
   private computeSimilarity(
     msg1: ContextMessage,
     msg2: ContextMessage
   ): number {
-    // Simple token-based similarity
-    const tokens1 = new Set(msg1.content.toLowerCase().split(/\s+/));
-    const tokens2 = new Set(msg2.content.toLowerCase().split(/\s+/));
-
-    const intersection = new Set(
-      Array.from(tokens1).filter((t) => tokens2.has(t))
-    );
-    const union = new Set([...Array.from(tokens1), ...Array.from(tokens2)]);
-
-    return intersection.size / union.size;
+    // Ordered word pairs, not a word set: see `wordPairSimilarity`.
+    return wordPairSimilarity(msg1.content, msg2.content);
   }
 
   /**

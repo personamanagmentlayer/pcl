@@ -6,6 +6,7 @@ description: >-
   Phoenix, OTP, Erlang, concurrent, or functional, or when the task involves Elixir
   Fundamentals or Phoenix Framework.
 category: languages
+license: Apache-2.0
 tags: [elixir, phoenix, otp, erlang, concurrent, functional]
 allowed-tools:
   - Read

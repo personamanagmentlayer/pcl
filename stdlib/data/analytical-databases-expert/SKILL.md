@@ -9,6 +9,7 @@ description: >-
   billions of rows, choosing between a warehouse and an embedded engine, or making a
   reporting query fast enough.
 category: data
+license: Apache-2.0
 tags:
   [
     olap,

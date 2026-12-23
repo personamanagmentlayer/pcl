@@ -5,17 +5,20 @@
 
 import type { GenerationRequest } from '../../../src/runtime/providers/index';
 import { DeepSeekProvider } from '../../../src/runtime/providers/deepseek';
+import { message } from '../../helpers/result';
 
 // Mock OpenAI SDK
 vi.mock('openai', () => {
   return {
-    default: vi.fn().mockImplementation(() => ({
-      chat: {
-        completions: {
-          create: vi.fn(),
+    default: vi.fn().mockImplementation(function () {
+      return {
+        chat: {
+          completions: {
+            create: vi.fn(),
+          },
         },
-      },
-    })),
+      };
+    }),
   };
 });
 
@@ -292,9 +295,10 @@ describe('DeepSeekProvider', () => {
       const request: GenerationRequest = {
         prompt: 'What did I just ask?',
         history: [
-          { from: 'user', content: 'Hello' },
-          { from: 'assistant', content: 'Hi there!' },
+          message({ from: 'user', content: 'Hello' }),
+          message({ from: 'Assistant', content: 'Hi there!' }),
         ],
+        metadata: { persona: 'Assistant' },
       };
 
       await provider.generateResponse(request);
@@ -700,7 +704,7 @@ describe('DeepSeekProvider', () => {
         prompt: 'Test',
       });
 
-      await expect(generator.next()).rejects.toThrow(
+      await expect(generator[Symbol.asyncIterator]().next()).rejects.toThrow(
         'DeepSeek streaming failed'
       );
     });
@@ -726,7 +730,7 @@ describe('DeepSeekProvider', () => {
       };
 
       const generator = provider.streamResponse(request);
-      await generator.next(); // Consume first chunk
+      await generator[Symbol.asyncIterator]().next(); // Consume first chunk
 
       expect(mockCreate).toHaveBeenCalledWith(
         expect.objectContaining({

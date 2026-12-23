@@ -1,0 +1,33 @@
+@startnwdiag
+' nwdiag — logical L3 view: networks with CIDR, hosts with addresses, groups for clusters.
+title Staging — logical L3 network (which host sits on which network?)
+nwdiag {
+  internet [shape = cloud];
+  internet -- edge;
+  network dmz {
+    address = "203.0.113.0/28"
+    description = "DMZ (public)"
+    edge [address = "203.0.113.10", description = "Edge proxy"];
+  }
+  network app {
+    address = "172.20.8.0/24"
+    description = "br-stg — NAT"
+    edge [address = "172.20.8.11"];
+    jump [address = "172.20.8.10", description = "Jump host"];
+    api1 [address = "172.20.8.21", description = "node-1"];
+    api2 [address = "172.20.8.22", description = "node-2"];
+    db [address = "172.20.8.50", description = "MariaDB"];
+  }
+  network wg {
+    address = "172.31.255.0/24"
+    description = "WireGuard to DEV"
+    api1 [address = "172.31.255.11"];
+    registry [address = "172.31.255.20", description = "OCI registry"];
+  }
+  group cluster {
+    description = "K3s cluster"
+    api1;
+    api2;
+  }
+}
+@endnwdiag

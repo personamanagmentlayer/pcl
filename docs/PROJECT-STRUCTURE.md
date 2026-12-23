@@ -1,198 +1,108 @@
 # PCL Project Structure
 
-This document describes the organization of the PCL project directory.
+Where things live in this repository, for contributors. Most directories under
+`src/` carry their own `README.md` describing their contract; this page is the
+map between them. For the documentation itself, start at
+[docs/README.md](README.md).
 
-## Root Directory (Professional & Clean)
-
-The root directory contains only essential project files:
+## Root
 
 ```
 pcl/
-├── README.md              # Main project documentation
-├── CHANGELOG.md           # Version history
-├── CONTRIBUTING.md        # Contribution guidelines
-├── QUICKSTART.md          # Quick start guide
-├── LICENSE                # Apache 2.0 license
-├── LICENSE-DOCS           # Documentation license
-├── NOTICE                 # Copyright notices
-├── package.json           # NPM package configuration
-├── package-lock.json      # Dependency lock file
-├── tsconfig.json          # TypeScript configuration
-├── vitest.config.ts       # Test configuration
-└── .editorconfig          # Editor configuration
+├── README.md              # What PCL is, install, where to read next
+├── CHANGELOG.md           # Every user-visible change, breaking ones with their migration
+├── CONTRIBUTING.md        # How to contribute
+├── SECURITY.md            # Reporting a vulnerability
+├── CLAUDE.md              # AI-assisted development instructions (points to .claude/CLAUDE.md)
+├── LICENSE                # Apache 2.0 (code)
+├── LICENSE-DOCS           # CC BY 4.0 (documentation)
+├── NOTICE                 # Attributions and trademark notice
+├── package.json           # The @pcl/sdk package: entry points, bin (pcl, pcl-lsp), scripts
+├── tsconfig*.json         # Source, public API and test type-checking projects
+└── vitest*.config.ts      # Default, HTTP and benchmark test configurations
 ```
 
-## Documentation (`docs/`)
+No other documentation sits at the root: user-facing pages go to `docs/`.
 
-All project documentation is organized in the `docs/` directory:
+## Source (`src/`)
 
-```
-docs/
-├── api/                   # API documentation
-│   ├── PARSER.md
-│   ├── SEMANTIC.md
-│   ├── CODEGEN.md
-│   └── REGISTRY-SYSTEM.md
-├── guides/                # User guides
-│   ├── GETTING-STARTED.md
-│   ├── VSCODE-SETUP.md
-│   ├── QUICK-START-LOCAL.md
-│   └── JSON-FILE-BACKEND.md
-├── reference/             # Language reference
-│   ├── LANGUAGE.md
-│   └── ERROR-CODES.md
-├── registry/              # Registry-specific documentation (NEW)
-│   ├── DATABASE-FREE-REGISTRY.md
-│   ├── REGISTRY-CHEATSHEET.md
-│   └── TEST-RESULTS.md
-└── changelog/             # Detailed changelogs (NEW)
-    └── CHANGELOG-2026-01-18.md
-```
+The compiler runs in strict phases — lexer, parser, semantic analysis, code
+generation — and the runtime executes what the analyzer accepted.
 
-## Source Code (`src/`)
+| Directory        | What it holds                                                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `grammar/`       | The formal grammars: `pcl.ebnf` (the language) and `commands.ebnf` (the command line)                                                 |
+| `lexer/`         | Tokenizer                                                                                                                             |
+| `parser/`        | Recursive-descent parser producing the AST                                                                                            |
+| `ast/`           | AST node types                                                                                                                        |
+| `types/`         | Shared types, diagnostic codes, closed vocabularies                                                                                   |
+| `semantic/`      | The analyzer: names, types, bounds, refusals                                                                                          |
+| `compose/`       | The effective persona — inheritance, composition, skills — shared by analyzer, runtime and codegen                                    |
+| `codegen/`       | The seven generation targets (`python` in `codegen/targets/python.ts`, the other six in `codegen/index.ts`)                           |
+| `formatter/`     | `pcl fmt`                                                                                                                             |
+| `loader/`        | Reading `.pcl`, YAML, JSON and Markdown programs, project files, skill sources                                                        |
+| `runtime/`       | Execution: personas, teams, workflows, providers, budgets, sessions, events                                                           |
+| `commands/`      | The command language (`pcl repl`, `pcl cmd`, `Runtime.execute`) and PQL                                                               |
+| `access/`        | Compilation of `access { }` rules                                                                                                     |
+| `capabilities/`  | Resolution of `fn` implementations in a project's `capabilities/` folder                                                              |
+| `verifiers/`     | Built-in gate verifiers                                                                                                               |
+| `transactions/`  | Git transactions around a workflow                                                                                                    |
+| `audit/`         | The sealed audit log                                                                                                                  |
+| `security/`      | Signing and verification                                                                                                              |
+| `eval/`          | The offline evaluation harness, table fitting, experiment reports                                                                     |
+| `observability/` | Metrics, tracing, SLOs, health                                                                                                        |
+| `providers/`     | The deprecated provider layer; the runtime's providers are in `runtime/providers/` — see [provider migration](providers/migration.md) |
+| `registry/`      | The registry: backends (memory, JSON file, SQLite, PostgreSQL, MongoDB), search, accounts, access                                     |
+| `build/`         | `pcl.json`, `pcl-lock.json`, dependency resolution                                                                                    |
+| `skills/`        | `SKILL.md` loading, conversion and compilation (`@pcl/sdk/skills`)                                                                    |
+| `http/`          | `pcl serve http`: the registry API and the execution route                                                                            |
+| `mcp/`           | `pcl serve mcp`: the MCP server (stdio) and an MCP client                                                                             |
+| `engine/`        | A JSON-RPC engine server (`pcl.engine.v1`); reached only by its tests — in no build entry and no `bin`                                |
+| `lsp/`           | `pcl-lsp`, the language server                                                                                                        |
+| `cli/`           | The `pcl` command line                                                                                                                |
+| `utils/`         | Small shared helpers                                                                                                                  |
 
-```
-src/
-├── grammar/               # Language grammar
-├── types/                 # Core type definitions
-├── ast/                   # AST node types
-├── lexer/                 # Tokenizer
-├── parser/                # Parser implementation
-├── semantic/              # Semantic analysis
-├── runtime/               # Execution engine
-├── registry/              # Registry system
-│   ├── backends/
-│   │   ├── memory.ts
-│   │   ├── json-file.ts   # Database-free backend
-│   │   ├── sqlite.ts
-│   │   └── postgresql.ts
-│   ├── manager.ts
-│   └── interfaces.ts
-├── compiler/              # Code generators
-├── stdlib/                # Standard library
-└── cli/                   # Command-line interface
-    └── commands/
-        └── registry/      # Registry CLI commands
-```
+There is no `src/compiler/` (code generation is `src/codegen/`) and no
+`src/stdlib/`.
 
-## Examples (`docs/examples/`)
+## Standard library (`stdlib/`)
 
-```
-docs/examples/
-      ├── tutorials/             # Tutorial examples
-      │   ├── 01-first-persona/
-      │   ├── 02-teams/
-      │   ├── 03-workflows/
-      │   ├── 04-real-app/
-      │   ├── 05-integration/
-      │   └── 06-advanced/
-      └── personas/              # Example personas (NEW)
-          └── test-persona.pcl
-```
+203 skills as `SKILL.md` directories grouped by category (`languages/`,
+`frameworks/`, `cloud/`, `security/`, …), with a generated catalog in
+`stdlib/catalog/`. They are composed by name from a persona — see the
+[Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md).
+
+## Editor integrations (`extensions/`)
+
+`vscode-extension/`, `neovim/`, `emacs/`, `jetbrains/` and `tree-sitter-pcl/`,
+all driven by `pcl-lsp` — see [Editor Support](guides/EDITORS.md).
+
+## Examples (`examples/`, `docs/examples/`)
+
+`examples/` holds runnable `.pcl` files, an offline evaluation suite
+(`examples/eval/`) and TypeScript host examples; every `.pcl` file there is
+compiled by `tests/examples/examples-compile.test.ts`. `docs/examples/` holds
+the files the documentation pages refer to.
 
 ## Tests (`tests/`)
 
-```
-tests/
-├── unit/                  # Unit tests
-├── integration/           # Integration tests
-└── fixtures/              # Test fixtures
-```
+Tests are organized by module, matching `src/`: a test for the parser lives
+under `tests/parser/`. Cross-cutting guards sit at the top of `tests/`
+(`public-surface.test.ts`, `error-vocabulary.test.ts`, `package-contract.test.ts`);
+`tests/docs/` compiles every PCL code block under `docs/` and checks that every
+internal link resolves; `tests/grammar/` holds the language and command-line
+grammar conformance suites. `tests/http/` is also run on its own with
+`npm run test:http`. See [Testing Architecture](guides/TESTING-ARCHITECTURE.md).
 
-## Configuration & Governance
+## Configuration
 
-```
-.github/                   # GitHub configuration
-├── workflows/             # CI/CD workflows
-└── copilot-instructions.md
+- `.github/` — CI workflows (`ci.yml`, `pr.yml`, `release.yml`,
+  `security.yml`), CODEOWNERS, issue templates.
+- `.claude/` — project instructions and agent definitions for AI-assisted
+  development.
 
-.vscode/                   # VS Code workspace
-├── settings.json
-├── extensions.json
-└── README.md
+## Build output (`dist/`)
 
-.roadmap/                  # Project planning
-├── ROADMAP.md
-├── TODO.md
-├── status/
-│   └── CURRENT-STATUS.md
-└── decisions/
-
-GOVERNANCE/                # Governance documents
-├── PCL_GOVERNANCE.md
-├── PCL_SECURITY_MODEL.md
-└── ...
-
-SPEC/                      # Language specifications
-├── PCL_SPEC_v1.md
-└── ...
-
-CORE/                      # Core concepts
-└── ...
-
-REF/                       # Reference materials
-└── ...
-```
-
-## Build Output (`dist/`)
-
-Generated by the build process (not in version control):
-
-```
-dist/
-├── cli/
-│   └── index.js
-├── index.js
-└── chunk-*.js
-```
-
-## Changes from Previous Structure
-
-### Moved Files
-
-1. **Registry Documentation** → `docs/registry/`
-   - `DATABASE-FREE-REGISTRY.md`
-   - `REGISTRY-CHEATSHEET.md`
-   - `TEST-RESULTS.md`
-
-2. **Detailed Changelogs** → `docs/changelog/`
-   - `CHANGELOG-2026-01-18.md`
-
-3. **Example Personas** → `examples/personas/`
-   - `test-persona.pcl`
-
-### Benefits of New Structure
-
-✅ **Professional Root** - Only essential files visible at top level
-✅ **Better Organization** - Related docs grouped together
-✅ **Easy Navigation** - Clear folder hierarchy
-✅ **Scalable** - Easy to add new documentation
-✅ **Standard** - Follows best practices for open source projects
-
-## Quick Access Links
-
-### For Users
-
-- [README](../README.md) - Start here
-- [Quick Start](QUICKSTART.md) - Get running in 5 minutes
-- [Database-Free Registry](docs/registry/DATABASE-FREE-REGISTRY.md) - No database needed!
-- [Registry Cheatsheet](docs/registry/REGISTRY-CHEATSHEET.md) - Quick command reference
-
-### For Developers
-
-- [Contributing Guide](../CONTRIBUTING.md)
-- [VS Code Setup](guides/VSCODE-SETUP.md)
-- [API Documentation](api/)
-- [Test Results](registry/TEST-RESULTS.md)
-
-### For Contributors
-
-- [Roadmap](.roadmap/ROADMAP.md)
-- [Current Status](.roadmap/status/CURRENT-STATUS.md)
-- [Governance](GOVERNANCE/)
-- [Specifications](SPEC/)
-
----
-
-_Last Updated: 2026-01-18_
-_Structure Version: 2.0_
+`npm run build` writes every package entry point (`@pcl/sdk`, `/parser`,
+`/semantic`, `/runtime`, …), the `pcl` CLI and `pcl-lsp` into `dist/`. It is not
+versioned.

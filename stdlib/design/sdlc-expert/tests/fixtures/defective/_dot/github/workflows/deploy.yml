@@ -1,0 +1,41 @@
+name: build-and-deploy
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Image to push straight to production when the pipeline is red"
+        required: false
+
+jobs:
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@main
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ github.ref }}
+      - run: pip install -r requirements.txt
+      - run: pytest || true
+      - name: Secret scan
+        continue-on-error: true
+        run: gitleaks detect --no-banner
+
+  deploy-staging:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@main
+      - run: docker build -t legacy-billing:staging .
+      - run: docker push legacy-billing:staging && ./deploy.sh staging
+
+  deploy-production:
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@main
+      - run: docker build -t legacy-billing:prod .
+      - run: docker push legacy-billing:prod && ./deploy.sh production

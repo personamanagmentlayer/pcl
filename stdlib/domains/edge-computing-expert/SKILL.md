@@ -7,6 +7,7 @@ description: >-
   user mentions edge computing, CDN or edge caching, fog computing, MEC, IoT edge
   workloads, or latency-sensitive distributed deployments.
 category: domains
+license: Apache-2.0
 tags:
   [
     edge-computing,

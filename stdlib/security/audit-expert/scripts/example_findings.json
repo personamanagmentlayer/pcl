@@ -1,0 +1,158 @@
+{
+  "engagement": {
+    "id": "ENG-2026-014",
+    "title": "Secure Code Review — Billing API",
+    "client": "Example Ltd (internal)",
+    "assessors": ["A. Reviewer", "B. Reviewer"],
+    "type": "secure-code-review",
+    "start": "2026-09-14",
+    "end": "2026-09-25",
+    "asvs_level": 2,
+    "scope": {
+      "in_scope": [
+        "github.com/example/billing-api (services/api, services/worker)",
+        "OpenAPI contract openapi/billing.yaml"
+      ],
+      "out_of_scope": [
+        "Infrastructure-as-code",
+        "Third-party payment provider"
+      ],
+      "commit": "4f9c2e1a7b3d5e6f8091a2b3c4d5e6f708192a3b",
+      "limitations": [
+        "services/reports not reviewed manually (SAST only) due to time box"
+      ]
+    },
+    "methodology": "ASVS 5.0 L2 verification; Semgrep and CodeQL for breadth; manual source-to-sink review of authorisation, injection and error handling."
+  },
+  "findings": [
+    {
+      "id": "BILL-001",
+      "title": "SQL injection in invoice search",
+      "severity": "critical",
+      "status": "open",
+      "discovered": "2026-09-16",
+      "cvss": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+        "score": 9.3
+      },
+      "cwe": ["CWE-89"],
+      "owasp": ["A05:2025"],
+      "asvs": ["v5.0.0-1.2.4"],
+      "locations": [
+        {
+          "file": "services/api/src/invoices/search.ts",
+          "line": 42,
+          "commit": "4f9c2e1a7b3d5e6f8091a2b3c4d5e6f708192a3b"
+        },
+        { "endpoint": "GET /v1/invoices/search?q=" }
+      ],
+      "description": "The q parameter is interpolated into a template literal passed to pool.query without bind parameters. The route is reachable without authentication because it is registered before the auth middleware.",
+      "impact": "An unauthenticated attacker can read and modify every table in the billing database, including card tokens and customer PII for all tenants.",
+      "evidence": [
+        {
+          "type": "code",
+          "ref": "services/api/src/invoices/search.ts#L38-L47"
+        },
+        {
+          "type": "request",
+          "ref": "evidence/BILL-001/request.http",
+          "sha256": "9b74c9897bac770ffc029102a200c5de7e9b6f4f1a3e2c5d6b7a8f9e0d1c2b3a"
+        },
+        {
+          "type": "tool-output",
+          "ref": "evidence/semgrep.sarif",
+          "note": "rule javascript.lang.security.audit.sqli"
+        }
+      ],
+      "reproduction": "Against staging: GET /v1/invoices/search?q=x'%20OR%20'1'='1 returns invoices across all tenants (see request.http).",
+      "recommendation": "Use bind parameters ($1) for q; move the route behind the auth middleware; add a regression test with a quote-bearing payload.",
+      "references": [
+        "https://top10.owasp.org/2025/A05_2025-Injection/",
+        "https://cwe.mitre.org/data/definitions/89.html"
+      ],
+      "owner": "billing-team",
+      "due": "2026-10-02"
+    },
+    {
+      "id": "BILL-002",
+      "title": "Cross-tenant invoice read through object ID (BOLA)",
+      "severity": "critical",
+      "severity_rationale": "CVSS 4.0 base is High (7.1); raised to Critical because any customer can read any other tenant's invoices, a contractual and GDPR breach for a multi-tenant SaaS.",
+      "status": "fixed-pending-retest",
+      "discovered": "2026-09-17",
+      "cvss": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N",
+        "score": 7.1
+      },
+      "cwe": ["CWE-639"],
+      "owasp": ["A01:2025"],
+      "locations": [{ "file": "services/api/src/invoices/get.ts", "line": 18 }],
+      "description": "GET /v1/invoices/{id} loads the invoice by primary key only; tenant_id from the session is never compared or used in the query.",
+      "impact": "Any authenticated user can enumerate UUIDs exposed in shared links and read other tenants' invoices.",
+      "evidence": [
+        { "type": "code", "ref": "services/api/src/invoices/get.ts#L12-L24" },
+        {
+          "type": "response",
+          "ref": "evidence/BILL-002/tenant-b-invoice.json",
+          "note": "retrieved with tenant A session"
+        }
+      ],
+      "reproduction": "Log in as a tenant A user, request an invoice ID belonging to tenant B, observe 200 with tenant B data.",
+      "recommendation": "Scope the query by tenant_id from the session; enable PostgreSQL row-level security on invoices; add a two-tenant integration test per resource type.",
+      "owner": "billing-team",
+      "due": "2026-10-09"
+    },
+    {
+      "id": "BILL-003",
+      "title": "Internal error details returned to clients",
+      "severity": "low",
+      "status": "risk-accepted",
+      "discovered": "2026-09-18",
+      "cvss": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N/E:U",
+        "score": 2.7
+      },
+      "cwe": ["CWE-209"],
+      "owasp": ["A10:2025"],
+      "locations": [{ "component": "services/worker webhook endpoint" }],
+      "description": "The legacy webhook receiver returns exception messages, including the database driver error, in 500 responses.",
+      "impact": "Aids reconnaissance (schema names, driver version); no direct data exposure observed.",
+      "evidence": [{ "type": "response", "ref": "evidence/BILL-003/500.txt" }],
+      "reproduction": "POST malformed JSON to /hooks/legacy and inspect the 500 body.",
+      "recommendation": "Route errors through the central handler returning application/problem+json with a correlation ID only.",
+      "risk_acceptance": {
+        "approver": "Head of Engineering",
+        "rationale": "Endpoint is decommissioned in Q1 2027; only the payment provider's fixed IP range can reach it.",
+        "expires": "2027-03-31"
+      }
+    },
+    {
+      "id": "BILL-004",
+      "title": "Content Security Policy allows unsafe-inline scripts",
+      "severity": "medium",
+      "status": "verified-fixed",
+      "discovered": "2026-09-15",
+      "cvss": {
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:P/VC:N/VI:N/VA:N/SC:L/SI:L/SA:N",
+        "score": 5.1
+      },
+      "cwe": ["CWE-693"],
+      "owasp": ["A02:2025"],
+      "locations": [{ "file": "services/api/src/http/headers.ts", "line": 9 }],
+      "description": "script-src included 'unsafe-inline' without a nonce, so any HTML injection becomes script execution.",
+      "impact": "Removes the main defence-in-depth layer against XSS in the billing portal.",
+      "evidence": [
+        { "type": "config", "ref": "evidence/BILL-004/headers-before.txt" }
+      ],
+      "reproduction": "curl -sI https://staging.example.com/ | grep -i content-security-policy",
+      "recommendation": "Adopt a nonce-based policy with 'strict-dynamic', object-src 'none', base-uri 'none' and Trusted Types.",
+      "owner": "web-platform",
+      "retest": {
+        "date": "2026-09-30",
+        "result": "pass",
+        "evidence": "evidence/BILL-004/headers-after.txt; check_headers.py exit 0",
+        "commit": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+      }
+    }
+  ]
+}

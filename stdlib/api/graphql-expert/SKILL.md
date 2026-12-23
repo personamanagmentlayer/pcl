@@ -7,6 +7,7 @@ description: >-
   when the task involves Schema Design, Queries and Mutations, Apollo Server 4, or
   DataLoader for N+1 Prevention.
 category: api
+license: Apache-2.0
 tags: [graphql, api, apollo, schema, resolvers, subscriptions, relay]
 allowed-tools:
   - Read

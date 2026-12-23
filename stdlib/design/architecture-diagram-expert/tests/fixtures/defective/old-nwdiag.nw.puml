@@ -1,0 +1,9 @@
+@startuml
+title Legacy L3 view
+nwdiag {
+  network dmz {
+    address = "203.0.113.0/28"
+    web01 [address = "203.0.113.5"];
+  }
+}
+@enduml

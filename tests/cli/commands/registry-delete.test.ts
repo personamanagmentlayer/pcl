@@ -6,6 +6,7 @@
 import * as readline from 'readline';
 import { deleteCommand } from '../../../src/cli/commands/registry/delete';
 import type { Artifact } from '../../../src/registry/interfaces';
+import { ArtifactType } from '../../../src/registry/interfaces';
 
 // Mock modules
 vi.mock('readline');
@@ -35,6 +36,7 @@ describe('PCL Registry Delete Command', () => {
       read: vi.fn(),
       find: vi.fn(),
       delete: vi.fn(),
+      purge: vi.fn(),
       close: vi.fn(),
     };
 
@@ -60,7 +62,7 @@ describe('PCL Registry Delete Command', () => {
     it('should find artifact by ID', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -89,7 +91,7 @@ describe('PCL Registry Delete Command', () => {
     it('should find artifact by slug', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -99,10 +101,8 @@ describe('PCL Registry Delete Command', () => {
         deleted: false,
       };
 
-      mockRegistry.read.mockResolvedValue({
-        ok: false,
-        error: new Error('Not found'),
-      });
+      // Absent is `Ok(null)`; an `Err` is the registry failing, never "not found".
+      mockRegistry.read.mockResolvedValue({ ok: true, value: null });
 
       mockRegistry.find.mockResolvedValue({
         ok: true,
@@ -123,7 +123,7 @@ describe('PCL Registry Delete Command', () => {
     it('should find artifact by name', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -132,10 +132,8 @@ describe('PCL Registry Delete Command', () => {
         deleted: false,
       };
 
-      mockRegistry.read.mockResolvedValue({
-        ok: false,
-        error: new Error('Not found'),
-      });
+      // Absent is `Ok(null)`; an `Err` is the registry failing, never "not found".
+      mockRegistry.read.mockResolvedValue({ ok: true, value: null });
 
       mockRegistry.find.mockResolvedValue({
         ok: true,
@@ -154,10 +152,8 @@ describe('PCL Registry Delete Command', () => {
     });
 
     it('should exit when artifact not found', async () => {
-      mockRegistry.read.mockResolvedValue({
-        ok: false,
-        error: new Error('Not found'),
-      });
+      // Absent is `Ok(null)`; an `Err` is the registry failing, never "not found".
+      mockRegistry.read.mockResolvedValue({ ok: true, value: null });
 
       mockRegistry.find.mockResolvedValue({
         ok: true,
@@ -178,7 +174,7 @@ describe('PCL Registry Delete Command', () => {
     it('should warn when artifact already deleted without purge', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -194,10 +190,10 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123');
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('already deleted')
       );
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Use --purge to permanently delete')
       );
       expect(mockRegistry.delete).not.toHaveBeenCalled();
@@ -206,7 +202,7 @@ describe('PCL Registry Delete Command', () => {
     it('should allow purging already deleted artifact', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -220,7 +216,7 @@ describe('PCL Registry Delete Command', () => {
         value: mockArtifact,
       });
 
-      mockRegistry.delete.mockResolvedValue({ ok: true });
+      mockRegistry.purge.mockResolvedValue({ ok: true });
 
       mockReadline.question.mockImplementation((q: string, cb: Function) => {
         cb('y');
@@ -228,7 +224,11 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123', { purge: true });
 
-      expect(mockRegistry.delete).toHaveBeenCalled();
+      // A physical erasure, not the soft-delete path: `--purge` on an
+      // already-deleted (soft-deleted) artifact must remove the row, not
+      // flag it a second time.
+      expect(mockRegistry.purge).toHaveBeenCalledWith('artifact-123');
+      expect(mockRegistry.delete).not.toHaveBeenCalled();
     });
   });
 
@@ -236,7 +236,7 @@ describe('PCL Registry Delete Command', () => {
     it('should prompt for confirmation before deletion', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -267,7 +267,7 @@ describe('PCL Registry Delete Command', () => {
     it('should display artifact details before confirmation', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -289,13 +289,13 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123');
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Test Persona')
       );
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('persona')
       );
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('1.0.0')
       );
     });
@@ -303,7 +303,7 @@ describe('PCL Registry Delete Command', () => {
     it('should cancel deletion when user answers no', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -323,14 +323,14 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123');
 
-      expect(consoleLogSpy).toHaveBeenCalledWith('Cancelled');
+      expect(consoleErrorSpy).toHaveBeenCalledWith('Cancelled');
       expect(mockRegistry.delete).not.toHaveBeenCalled();
     });
 
     it('should accept "yes" as confirmation', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -358,7 +358,7 @@ describe('PCL Registry Delete Command', () => {
     it('should skip confirmation with force flag', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -385,7 +385,7 @@ describe('PCL Registry Delete Command', () => {
     it('should perform soft delete by default', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -407,7 +407,7 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123');
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Deleting artifact (soft delete)')
       );
       expect(mockRegistry.delete).toHaveBeenCalledWith('artifact-123');
@@ -416,7 +416,7 @@ describe('PCL Registry Delete Command', () => {
     it('should display soft delete success message', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -441,7 +441,7 @@ describe('PCL Registry Delete Command', () => {
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining('Deleted Test Persona')
       );
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('This is a soft delete')
       );
     });
@@ -449,7 +449,7 @@ describe('PCL Registry Delete Command', () => {
     it('should handle soft delete errors', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -486,7 +486,7 @@ describe('PCL Registry Delete Command', () => {
     it('should perform hard delete with purge flag', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -500,7 +500,7 @@ describe('PCL Registry Delete Command', () => {
         value: mockArtifact,
       });
 
-      mockRegistry.delete.mockResolvedValue({ ok: true });
+      mockRegistry.purge.mockResolvedValue({ ok: true });
 
       mockReadline.question.mockImplementation((q: string, cb: Function) => {
         cb('y');
@@ -508,16 +508,20 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123', { purge: true });
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Permanently deleting artifact')
       );
-      expect(mockRegistry.delete).toHaveBeenCalledWith('artifact-123');
+      // `--purge` must call the physical-erasure method, never the
+      // soft-delete one — a json-file backend's `delete` only sets
+      // `deleted: true` and leaves the row in the file.
+      expect(mockRegistry.purge).toHaveBeenCalledWith('artifact-123');
+      expect(mockRegistry.delete).not.toHaveBeenCalled();
     });
 
     it('should display warning for permanent deletion', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -531,7 +535,7 @@ describe('PCL Registry Delete Command', () => {
         value: mockArtifact,
       });
 
-      mockRegistry.delete.mockResolvedValue({ ok: true });
+      mockRegistry.purge.mockResolvedValue({ ok: true });
 
       mockReadline.question.mockImplementation((q: string, cb: Function) => {
         cb('y');
@@ -539,7 +543,7 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123', { purge: true });
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('CANNOT be undone')
       );
       expect(mockReadline.question).toHaveBeenCalledWith(
@@ -551,7 +555,7 @@ describe('PCL Registry Delete Command', () => {
     it('should display purge success message', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -565,7 +569,7 @@ describe('PCL Registry Delete Command', () => {
         value: mockArtifact,
       });
 
-      mockRegistry.delete.mockResolvedValue({ ok: true });
+      mockRegistry.purge.mockResolvedValue({ ok: true });
 
       mockReadline.question.mockImplementation((q: string, cb: Function) => {
         cb('y');
@@ -576,12 +580,13 @@ describe('PCL Registry Delete Command', () => {
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining('Permanently deleted Test Persona')
       );
+      expect(mockRegistry.purge).toHaveBeenCalledWith('artifact-123');
     });
 
     it('should handle purge errors', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -595,7 +600,7 @@ describe('PCL Registry Delete Command', () => {
         value: mockArtifact,
       });
 
-      mockRegistry.delete.mockResolvedValue({
+      mockRegistry.purge.mockResolvedValue({
         ok: false,
         error: new Error('Purge failed'),
       });
@@ -618,7 +623,7 @@ describe('PCL Registry Delete Command', () => {
     it('should use specified backend', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -649,7 +654,7 @@ describe('PCL Registry Delete Command', () => {
     it('should use default backend when not specified', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -710,7 +715,7 @@ describe('PCL Registry Delete Command', () => {
     it('should close readline interface after confirmation', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -738,7 +743,7 @@ describe('PCL Registry Delete Command', () => {
     it('should close readline interface on cancellation', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -766,7 +771,7 @@ describe('PCL Registry Delete Command', () => {
     it('should handle artifact with missing metadata', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: '',
           version: '1.0.0',
@@ -794,7 +799,7 @@ describe('PCL Registry Delete Command', () => {
     it('should handle case-insensitive confirmation', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -822,7 +827,7 @@ describe('PCL Registry Delete Command', () => {
     it('should handle combined force and purge flags', async () => {
       const mockArtifact: Partial<Artifact> = {
         id: 'artifact-123',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         metadata: {
           name: 'Test Persona',
           version: '1.0.0',
@@ -836,14 +841,15 @@ describe('PCL Registry Delete Command', () => {
         value: mockArtifact,
       });
 
-      mockRegistry.delete.mockResolvedValue({ ok: true });
+      mockRegistry.purge.mockResolvedValue({ ok: true });
 
       await deleteCommand('artifact-123', { force: true, purge: true });
 
       expect(mockReadline.question).not.toHaveBeenCalled();
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Permanently deleting')
       );
+      expect(mockRegistry.purge).toHaveBeenCalledWith('artifact-123');
     });
   });
 });

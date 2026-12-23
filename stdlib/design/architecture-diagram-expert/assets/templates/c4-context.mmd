@@ -1,0 +1,20 @@
+---
+title: Shop — system context
+config:
+  look: classic
+  theme: default
+---
+C4Context
+    title System context — Shop (who uses it, what it depends on)
+    accTitle: Shop system context
+    accDescr: Customers and support staff use the Shop; the Shop depends on a payment provider and a carrier.
+    Person(customer, "Customer", "Buys products online")
+    Person(support, "Support agent", "Handles disputes")
+    System(shop, "Shop", "Catalogue, checkout, order tracking")
+    System_Ext(psp, "Payment provider", "Card payments")
+    System_Ext(carrier, "Carrier", "Ships parcels")
+    Rel(customer, shop, "Browses and orders using", "HTTPS")
+    Rel(support, shop, "Manages orders using", "HTTPS")
+    Rel(shop, psp, "Authorises payments using", "HTTPS/REST")
+    Rel(shop, carrier, "Books shipments using", "HTTPS/REST")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")

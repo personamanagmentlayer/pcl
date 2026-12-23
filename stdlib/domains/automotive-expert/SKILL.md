@@ -7,6 +7,7 @@ description: >-
   ADAS, or vehicle, or when the task involves Automotive Systems, Technologies, Standards
   and Protocols, or Fleet Management.
 category: domains
+license: Apache-2.0
 tags: [automotive, connected-car, fleet, telematics, adas, vehicle]
 allowed-tools:
   - Read

@@ -1,0 +1,107 @@
+{
+  "format": "pcl.engine.v1.conformance",
+  "name": "unknown protocol version",
+  "description": "engine/initialize naming a protocol other than pcl.engine.v1 is refused; the session stays uninitialized.",
+  "conditions": ["D3"],
+  "exchange": [
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "engine/initialize",
+        "params": {
+          "protocol": "pcl.engine.v2",
+          "extensions": {
+            "providers": [
+              {
+                "kind": "host",
+                "key": "py",
+                "name": "python-host",
+                "capabilities": {
+                  "streaming": false,
+                  "toolCalling": true,
+                  "vision": false,
+                  "maxTokens": 1024,
+                  "maxContextWindow": 8192,
+                  "models": ["m1"],
+                  "modelNamespace": {
+                    "kind": "unconstrained",
+                    "why": "conformance test double"
+                  },
+                  "tokenEstimate": {
+                    "charsPerToken": 4
+                  }
+                }
+              }
+            ],
+            "capabilities": [],
+            "verifiers": [],
+            "resolvers": [],
+            "approvals": false,
+            "knowledgeStore": false,
+            "sharedBudget": false
+          },
+          "options": {},
+          "registries": {},
+          "bridge": {
+            "callbackTimeoutMs": {
+              "provider": 30000,
+              "capability": 30000,
+              "verifier": 120000,
+              "approval": 900000,
+              "knowledge": 5000,
+              "resolver": 5000,
+              "budget": 5000
+            },
+            "maxCallbacksInFlight": 8,
+            "maxRequestsInFlight": 8,
+            "maxReentrancyDepth": 2
+          },
+          "subscriptions": {
+            "events": "none",
+            "observations": false
+          }
+        }
+      },
+      "refused": "frame"
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {
+          "code": "PROTOCOL_VERSION_UNSUPPORTED",
+          "message": "this engine speaks pcl.engine.v1"
+        }
+      },
+      "ignore": ["/error/message"]
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "program/check",
+        "params": {
+          "source": {
+            "text": "persona Analyst {\n  intent: \"Summarize incidents\"\n  provider: py\n}\n"
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "error": {
+          "code": "NOT_INITIALIZED",
+          "message": "engine/initialize first"
+        }
+      },
+      "ignore": ["/error/message"]
+    }
+  ]
+}

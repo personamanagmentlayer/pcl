@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  pacs008_clean.xml : a well-formed, content-clean FI-to-FI customer credit
+  transfer. This fixture MUST produce zero findings under the default profile.
+  If a check fires here, the check is wrong, not the fixture.
+
+  Identifiers in this file are arithmetically valid, not merely plausible:
+    IBAN DE89370400440532013000  ISO 7064 MOD 97-10 remainder = 1
+    IBAN FR4830006000111123456789741  remainder = 1
+    LEI  213800MBWEIJDM5CP788     remainder = 1
+    LEI  529900T8BM49AURSDO55     remainder = 1
+    UETR 7a9c2b14-3f6d-4e88-9b21-5c0e4d7f8a13  RFC 4122 version 4, lower case
+-->
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08">
+  <FIToFICstmrCdtTrf>
+    <GrpHdr>
+      <MsgId>PCLDEMO20260910000001</MsgId>
+      <CreDtTm>2026-09-10T09:15:22+02:00</CreDtTm>
+      <NbOfTxs>1</NbOfTxs>
+      <CtrlSum>12500.00</CtrlSum>
+      <SttlmInf>
+        <SttlmMtd>INDA</SttlmMtd>
+      </SttlmInf>
+    </GrpHdr>
+    <CdtTrfTxInf>
+      <PmtId>
+        <InstrId>INSTR-20260910-000117</InstrId>
+        <EndToEndId>E2E-20260910-000117</EndToEndId>
+        <UETR>7a9c2b14-3f6d-4e88-9b21-5c0e4d7f8a13</UETR>
+      </PmtId>
+      <PmtTpInf>
+        <SvcLvl>
+          <Cd>G001</Cd>
+        </SvcLvl>
+      </PmtTpInf>
+      <IntrBkSttlmAmt Ccy="EUR">12500.00</IntrBkSttlmAmt>
+      <IntrBkSttlmDt>2026-09-10</IntrBkSttlmDt>
+      <InstdAmt Ccy="EUR">12500.00</InstdAmt>
+      <ChrgBr>SHAR</ChrgBr>
+      <Dbtr>
+        <Nm>Muster Handels GmbH</Nm>
+        <PstlAdr>
+          <StrtNm>Koenigsallee</StrtNm>
+          <BldgNb>42</BldgNb>
+          <PstCd>40212</PstCd>
+          <TwnNm>Duesseldorf</TwnNm>
+          <Ctry>DE</Ctry>
+        </PstlAdr>
+        <Id>
+          <OrgId>
+            <LEI>213800MBWEIJDM5CP788</LEI>
+          </OrgId>
+        </Id>
+      </Dbtr>
+      <DbtrAcct>
+        <Id>
+          <IBAN>DE89370400440532013000</IBAN>
+        </Id>
+      </DbtrAcct>
+      <DbtrAgt>
+        <FinInstnId>
+          <BICFI>DEUTDEFF</BICFI>
+        </FinInstnId>
+      </DbtrAgt>
+      <CdtrAgt>
+        <FinInstnId>
+          <BICFI>BNPAFRPP</BICFI>
+        </FinInstnId>
+      </CdtrAgt>
+      <Cdtr>
+        <Nm>Fournitures Industrielles Lyon SAS</Nm>
+        <PstlAdr>
+          <StrtNm>Rue de la Republique</StrtNm>
+          <BldgNb>12</BldgNb>
+          <PstCd>69002</PstCd>
+          <TwnNm>Lyon</TwnNm>
+          <Ctry>FR</Ctry>
+        </PstlAdr>
+        <Id>
+          <OrgId>
+            <LEI>529900T8BM49AURSDO55</LEI>
+          </OrgId>
+        </Id>
+      </Cdtr>
+      <CdtrAcct>
+        <Id>
+          <IBAN>FR4830006000111123456789741</IBAN>
+        </Id>
+      </CdtrAcct>
+      <Purp>
+        <Cd>GDDS</Cd>
+      </Purp>
+      <RmtInf>
+        <Ustrd>Consulting services rendered August 2026</Ustrd>
+      </RmtInf>
+    </CdtTrfTxInf>
+  </FIToFICstmrCdtTrf>
+</Document>

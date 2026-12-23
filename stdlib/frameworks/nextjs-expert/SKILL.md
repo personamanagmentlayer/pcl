@@ -7,6 +7,7 @@ description: >-
   React, SSR, SSG, the App Router, React Server Components, or full stack, or when the task
   involves Next.js Fundamentals, App Router, Rendering Strategies, or Data Fetching.
 category: frameworks
+license: Apache-2.0
 tags:
   [nextjs, react, ssr, ssg, app-router, server-components, full-stack, vercel]
 allowed-tools: [Read, Write, Edit, Bash, Glob, Grep]

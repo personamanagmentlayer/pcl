@@ -235,26 +235,26 @@ describe('MetricsCollector', () => {
       it('should record successful workflow end', () => {
         expect(() => {
           collector.recordWorkflowStart('workflow-1');
-          collector.recordWorkflowEnd('workflow-1', 1000, 'success');
+          collector.recordWorkflowEnd('workflow-1', 1000, 'completed');
         }).not.toThrow();
       });
 
       it('should record failed workflow end', () => {
         expect(() => {
           collector.recordWorkflowStart('workflow-1');
-          collector.recordWorkflowEnd('workflow-1', 500, 'failure');
+          collector.recordWorkflowEnd('workflow-1', 500, 'failed');
         }).not.toThrow();
       });
 
       it('should handle workflow end without start', () => {
         expect(() => {
-          collector.recordWorkflowEnd('workflow-1', 500, 'success');
+          collector.recordWorkflowEnd('workflow-1', 500, 'completed', false);
         }).not.toThrow();
       });
 
       it('should handle zero duration', () => {
         expect(() => {
-          collector.recordWorkflowEnd('workflow-1', 0, 'success');
+          collector.recordWorkflowEnd('workflow-1', 0, 'skipped');
         }).not.toThrow();
       });
     });
@@ -589,7 +589,7 @@ describe('MetricsCollector', () => {
         collector.recordWorkflowStep('workflow-1', 'step-1');
         collector.recordWorkflowStep('workflow-1', 'step-2');
         collector.recordWorkflowStep('workflow-1', 'step-3');
-        collector.recordWorkflowEnd('workflow-1', 1500, 'success');
+        collector.recordWorkflowEnd('workflow-1', 1500, 'completed');
       }).not.toThrow();
     });
 

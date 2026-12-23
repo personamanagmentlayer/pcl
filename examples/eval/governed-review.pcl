@@ -1,0 +1,38 @@
+// Governed code review: objective checks gate the review, a diagnosis persona
+// handles failures, and cheap formatting runs on the fast tier with a cached
+// system prompt. Run: pcl eval examples/eval/suite.json
+
+persona Developer {
+  intent: "Implement the requested change"
+  tier: deep
+}
+
+persona Debugger {
+  intent: "Diagnose failed checks and return a corrected patch"
+  tier: deep
+}
+
+persona Formatter {
+  intent: "Format the review summary"
+  tier: fast
+  prompt_cache: true
+}
+
+persona Reviewer {
+  intent: "Review the patch"
+  tier: balanced
+}
+
+workflow GovernedReview {
+  gates {
+    types: "typescript.typecheck"
+    tests: "typescript.test"
+  }
+
+  retry: { count: 2, delay: 1s, backoff: exponential }
+  on_failure: escalate(Debugger, 2)
+  timeout: 30m
+  when: !isEmpty(input)
+
+  steps: Developer -> gate(types, tests) -> Reviewer -> Formatter -> Formatter
+}

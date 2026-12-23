@@ -1,0 +1,80 @@
+# Shop — container view
+direction: right
+
+title: |md
+  ## Shop — container view
+  Which deployable units make up the Shop, and how does an order flow between them?
+| {near: top-center}
+
+classes: {
+  boundary: {
+    style.fill: transparent
+    style.stroke-dash: 4
+    style.stroke: "#4B5563"
+    style.font-color: "#1F2937"
+  }
+  container: {
+    style.fill: "#2D6DB5"
+    style.stroke: "#1F4E85"
+    style.font-color: "#FFFFFF"
+  }
+  database: {
+    style.fill: "#2D6DB5"
+    style.stroke: "#1F4E85"
+    style.font-color: "#FFFFFF"
+  }
+  external: {
+    style.fill: "#6B6B6B"
+    style.stroke: "#4A4A4A"
+    style.font-color: "#FFFFFF"
+  }
+  person: {
+    style.fill: "#08427B"
+    style.stroke: "#052E56"
+    style.font-color: "#052E56"
+  }
+  queue: {
+    style.fill: "#2D6DB5"
+    style.stroke: "#1F4E85"
+    style.font-color: "#FFFFFF"
+  }
+}
+
+customer: "Customer\n[Person]\nBuys products online" {
+  shape: person
+  class: person
+}
+shop: "Shop [Software System]" {
+  class: boundary
+  web: "Web App\n[Container: Next.js]\nCatalogue, cart and checkout\nUI" {
+    shape: rectangle
+    class: container
+  }
+  api: "Orders API\n[Container: Go]\nValidates and places orders" {
+    shape: rectangle
+    class: container
+  }
+  db: "Orders DB\n[Database: PostgreSQL 17]\nOrders and order lines" {
+    shape: cylinder
+    class: database
+  }
+  bus: "Order events\n[Queue: Kafka]\nOrderPlaced, OrderPaid" {
+    shape: queue
+    class: queue
+  }
+  worker: "Fulfilment Worker\n[Container: Go]\nReserves stock, books shipping" {
+    shape: rectangle
+    class: container
+  }
+}
+pay: "Payment Provider\n[External Software System]\nCard payments" {
+  shape: rectangle
+  class: external
+}
+
+customer -> shop.web: "Browses and orders using\n[HTTPS]"
+shop.web -> shop.api: "Places orders\n[HTTPS/JSON]"
+shop.api -> shop.db: "Reads and writes orders\n[SQL/TLS]"
+shop.api -> pay: "Authorises payment\n[HTTPS/REST]"
+shop.api -> shop.bus: "Publishes OrderPlaced\n[Kafka/TLS]" {style.stroke-dash: 5}
+shop.bus -> shop.worker: "Delivers OrderPlaced\n[Kafka/TLS]" {style.stroke-dash: 5}

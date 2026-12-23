@@ -7,6 +7,7 @@ description: >-
   QA, scalability, performance testing, or JMeter, or when the task involves Load Testing
   Types, Key Metrics, Tools & Frameworks, or k6 Load Test Script.
 category: qa
+license: Apache-2.0
 tags:
   [
     performance,

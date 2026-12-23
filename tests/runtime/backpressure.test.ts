@@ -13,8 +13,11 @@ import {
   withRateLimit,
   createBackpressureController,
   createRateLimiter,
+  DEFAULT_RATE_LIMIT_MAX_QUEUE,
+  RateLimitQueueFullError,
   type BackpressureStats,
 } from '../../src/runtime/backpressure';
+import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
 
 // Zod schema for stats validation
 const BackpressureStatsSchema = z.object({
@@ -765,12 +768,264 @@ describe('RateLimiter', () => {
   });
 });
 
+describe('RateLimiter fails closed', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe('refuses a configuration it cannot honour, at construction', () => {
+    it.each([
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ])('requestsPerSecond = %s', (requestsPerSecond) => {
+      expect(() => createRateLimiter({ requestsPerSecond })).toThrow(
+        WorkflowConfigurationError
+      );
+      expect(() => createRateLimiter({ requestsPerSecond })).toThrow(
+        /requestsPerSecond must be a finite number greater than 0/
+      );
+    });
+
+    it.each([0, -5, Number.NaN, Number.POSITIVE_INFINITY])(
+      'burstSize = %s',
+      (burstSize) => {
+        expect(() =>
+          createRateLimiter({ requestsPerSecond: 10, burstSize })
+        ).toThrow(/burstSize must be a finite number greater than 0/);
+      }
+    );
+
+    it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+      'maxQueue = %s',
+      (maxQueue) => {
+        expect(() =>
+          createRateLimiter({ requestsPerSecond: 10, maxQueue })
+        ).toThrow(/maxQueue must be an integer of 0 or more/);
+      }
+    );
+
+    it('a rate so low that refilling the bucket exceeds what a timer can wait', () => {
+      // 1 token at 1e-9 req/s is 1e12 ms: setTimeout would clamp it to 1ms
+      // and spin, which is the busy loop this refusal exists to prevent.
+      expect(() =>
+        createRateLimiter({ requestsPerSecond: 1e-9, burstSize: 1 })
+      ).toThrow(/above the 2147483647ms a timer can wait/);
+    });
+
+    it('schedules no timer when it refuses', () => {
+      vi.useFakeTimers();
+      expect(() => createRateLimiter({ requestsPerSecond: 0 })).toThrow();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe('refuses a request that can never be satisfied, immediately', () => {
+    it('acquire(count) above the burst rejects without waiting', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({
+        requestsPerSecond: 100,
+        burstSize: 5,
+      });
+
+      await expect(limiter.acquire(6)).rejects.toThrow(
+        WorkflowConfigurationError
+      );
+      await expect(limiter.acquire(6)).rejects.toThrow(
+        /burst size is 5, so the bucket never holds that many/
+      );
+      expect(vi.getTimerCount()).toBe(0);
+      expect(limiter.queued()).toBe(0);
+      // Nothing was consumed by the refused calls.
+      expect(limiter.available()).toBe(5);
+    });
+
+    it('acquire(count) equal to the burst is still served', async () => {
+      const limiter = createRateLimiter({
+        requestsPerSecond: 100,
+        burstSize: 5,
+      });
+
+      await expect(limiter.acquire(5)).resolves.toBeUndefined();
+    });
+
+    it('tryAcquire(count) above the burst throws instead of returning false forever', () => {
+      const limiter = createRateLimiter({
+        requestsPerSecond: 100,
+        burstSize: 5,
+      });
+
+      expect(() => limiter.tryAcquire(6)).toThrow(WorkflowConfigurationError);
+    });
+
+    it.each([-1, Number.NaN, Number.POSITIVE_INFINITY])(
+      'acquire(%s) rejects',
+      async (count) => {
+        const limiter = createRateLimiter({
+          requestsPerSecond: 100,
+          burstSize: 5,
+        });
+
+        await expect(limiter.acquire(count)).rejects.toThrow(
+          /count must be a finite number of 0 or more/
+        );
+        expect(() => limiter.tryAcquire(count)).toThrow(
+          WorkflowConfigurationError
+        );
+      }
+    );
+  });
+
+  describe('bounds its queue', () => {
+    it('refuses the caller beyond maxQueue with RateLimitQueueFullError', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({
+        requestsPerSecond: 1,
+        burstSize: 1,
+        maxQueue: 2,
+      });
+
+      void limiter.acquire(); // served from the bucket
+      void limiter.acquire(); // waiter 1
+      void limiter.acquire(); // waiter 2
+      expect(limiter.queued()).toBe(2);
+
+      const refused = limiter.acquire();
+      await expect(refused).rejects.toBeInstanceOf(RateLimitQueueFullError);
+      await expect(refused).rejects.toMatchObject({
+        maxQueue: 2,
+        requested: 1,
+      });
+      await expect(refused).rejects.not.toBeInstanceOf(
+        WorkflowConfigurationError
+      );
+      expect(limiter.queued()).toBe(2);
+    });
+
+    it('applies a default bound when maxQueue is not declared', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({ requestsPerSecond: 1, burstSize: 1 });
+
+      void limiter.acquire();
+      for (let i = 0; i < DEFAULT_RATE_LIMIT_MAX_QUEUE; i++)
+        void limiter.acquire();
+      expect(limiter.queued()).toBe(DEFAULT_RATE_LIMIT_MAX_QUEUE);
+
+      await expect(limiter.acquire()).rejects.toBeInstanceOf(
+        RateLimitQueueFullError
+      );
+    });
+
+    it('maxQueue: 0 never lets a caller wait', async () => {
+      const limiter = createRateLimiter({
+        requestsPerSecond: 1,
+        burstSize: 1,
+        maxQueue: 0,
+      });
+
+      await limiter.acquire();
+      await expect(limiter.acquire()).rejects.toBeInstanceOf(
+        RateLimitQueueFullError
+      );
+    });
+
+    it('accepts waiters again once the queue drains', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({
+        requestsPerSecond: 10,
+        burstSize: 1,
+        maxQueue: 1,
+      });
+
+      await limiter.acquire();
+      const waiting = limiter.acquire();
+      await expect(limiter.acquire()).rejects.toBeInstanceOf(
+        RateLimitQueueFullError
+      );
+
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(waiting).resolves.toBeUndefined();
+      expect(limiter.queued()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      const next = limiter.acquire();
+      expect(limiter.queued()).toBe(1);
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(next).resolves.toBeUndefined();
+    });
+  });
+
+  describe('serves waiters in arrival order', () => {
+    it('resolves waiters FIFO, one refill interval apart', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({
+        requestsPerSecond: 10,
+        burstSize: 1,
+      });
+      const order: number[] = [];
+
+      await limiter.acquire();
+      const waiters = [1, 2, 3].map((n) =>
+        limiter.acquire().then(() => order.push(n))
+      );
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(order).toEqual([1]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(order).toEqual([1, 2]);
+      await vi.advanceTimersByTimeAsync(100);
+      await Promise.all(waiters);
+      expect(order).toEqual([1, 2, 3]);
+    });
+
+    it('a larger request at the head is not overtaken by smaller ones', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({
+        requestsPerSecond: 10,
+        burstSize: 3,
+      });
+      const order: string[] = [];
+
+      await limiter.acquire(3);
+      const big = limiter.acquire(3).then(() => order.push('big'));
+      const small = limiter.acquire(1).then(() => order.push('small'));
+
+      await vi.advanceTimersByTimeAsync(100); // 1 token: enough for small, not big
+      expect(order).toEqual([]);
+      await vi.advanceTimersByTimeAsync(300);
+      await Promise.all([big, small]);
+      expect(order).toEqual(['big', 'small']);
+    });
+
+    it('tryAcquire does not jump ahead of a waiter', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({
+        requestsPerSecond: 10,
+        burstSize: 1,
+      });
+
+      await limiter.acquire();
+      const waiting = limiter.acquire();
+      // Time passes but the drain timer has not fired yet.
+      vi.setSystemTime(Date.now() + 1000);
+      expect(limiter.tryAcquire()).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(waiting).resolves.toBeUndefined();
+    });
+  });
+});
+
 describe('withBackpressure - Stream Utility', () => {
-  // TODO: Fix withBackpressure completion detection issue
-  // Tests timeout because async generator doesn't complete properly
-  // Issue appears to be in src/runtime/backpressure.ts lines 227-246
-  // where the while(true) loop may not detect stream completion correctly
-  it.skip('should apply backpressure to stream', async () => {
+  async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> {
+    const out: T[] = [];
+    for await (const value of stream) out.push(value);
+    return out;
+  }
+
+  it('should apply backpressure to stream', async () => {
     const source = createAsyncGenerator([1, 2, 3, 4, 5]);
 
     const results: number[] = [];
@@ -784,7 +1039,7 @@ describe('withBackpressure - Stream Utility', () => {
     expect(results).toEqual([1, 2, 3, 4, 5]);
   });
 
-  it.skip('should handle empty stream', async () => {
+  it('should handle empty stream', async () => {
     const source = createAsyncGenerator<number>([]);
 
     const results: number[] = [];
@@ -795,7 +1050,7 @@ describe('withBackpressure - Stream Utility', () => {
     expect(results).toEqual([]);
   });
 
-  it.skip('should handle large stream', async () => {
+  it('should handle large stream', async () => {
     const values = Array.from({ length: 100 }, (_, i) => i);
     const source = createAsyncGenerator(values);
 
@@ -810,7 +1065,7 @@ describe('withBackpressure - Stream Utility', () => {
     expect(results).toHaveLength(100);
   });
 
-  it.skip('should handle slow consumer', async () => {
+  it('should handle slow consumer', async () => {
     const source = createAsyncGenerator([1, 2, 3]);
 
     const results: number[] = [];
@@ -823,6 +1078,118 @@ describe('withBackpressure - Stream Utility', () => {
     }
 
     expect(results).toEqual([1, 2, 3]);
+  });
+
+  it('delivers each value once, in order, under every strategy that keeps them', async () => {
+    const values = Array.from({ length: 20 }, (_, i) => i);
+    for (const strategy of ['buffer', 'pause'] as const) {
+      expect(
+        await collect(
+          withBackpressure(createAsyncGenerator(values), {
+            highWaterMark: 3,
+            lowWaterMark: 1,
+            strategy,
+          })
+        ),
+        strategy
+      ).toEqual(values);
+    }
+  });
+
+  it('the buffer strategy holds the reader while paused: it never reads past the high water mark ahead', async () => {
+    let read = 0;
+    async function* counted(): AsyncGenerator<number> {
+      for (let i = 0; i < 10; i++) {
+        read++;
+        yield i;
+      }
+    }
+    const stream = withBackpressure(counted(), {
+      highWaterMark: 2,
+      lowWaterMark: 0,
+      strategy: 'buffer',
+    });
+    const first = await stream.next();
+    expect(first).toEqual({ value: 0, done: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(read).toBeLessThanOrEqual(4);
+    await stream.return?.(undefined);
+  });
+
+  it('the drop strategy never waits, and keeps the newest values', async () => {
+    async function* burst(): AsyncGenerator<number> {
+      for (let i = 0; i < 10; i++) yield i;
+    }
+    const stream = withBackpressure(burst(), {
+      highWaterMark: 2,
+      strategy: 'drop',
+    });
+    // Let the reader run ahead before consuming anything.
+    const first = stream.next();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const rest = await collect({ [Symbol.asyncIterator]: () => stream });
+    const all = [(await first).value as number, ...rest];
+    expect(all.at(-1)).toBe(9);
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it('raises the source error after the values read before it', async () => {
+    const boom = new Error('source failed');
+    async function* failing(): AsyncGenerator<number> {
+      yield 1;
+      yield 2;
+      throw boom;
+    }
+    const seen: number[] = [];
+    await expect(
+      (async () => {
+        for await (const value of withBackpressure(failing())) seen.push(value);
+      })()
+    ).rejects.toBe(boom);
+    expect(seen).toEqual([1, 2]);
+  });
+
+  it('a consumer that stops early stops reading the source', async () => {
+    let read = 0;
+    let closed = false;
+    async function* endless(): AsyncGenerator<number> {
+      try {
+        while (true) {
+          read++;
+          yield read;
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+      } finally {
+        closed = true;
+      }
+    }
+    for await (const value of withBackpressure(endless(), {
+      highWaterMark: 2,
+      strategy: 'buffer',
+    })) {
+      if (value === 3) break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(closed).toBe(true);
+    const after = read;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(read).toBe(after);
+  });
+
+  it('refuses the pause strategy with a high water mark below 1, which could accept nothing', async () => {
+    const stream = withBackpressure(createAsyncGenerator([1]), {
+      highWaterMark: 0,
+      strategy: 'pause',
+    });
+    await expect(stream.next()).rejects.toThrow(WorkflowConfigurationError);
+    await expect(
+      withBackpressure(createAsyncGenerator([1]), {
+        highWaterMark: 0,
+        strategy: 'pause',
+      }).next()
+    ).rejects.toThrow(
+      "withBackpressure: the 'pause' strategy needs a highWaterMark of at least 1 (got 0); no value could ever be accepted."
+    );
   });
 });
 

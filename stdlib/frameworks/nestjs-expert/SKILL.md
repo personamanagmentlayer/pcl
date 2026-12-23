@@ -8,6 +8,7 @@ description: >-
   dependency injection, guards, interceptors, or backend microservices, or when the
   task involves NestJS Fundamentals, Providers and Modules, Microservices, or Testing.
 category: frameworks
+license: Apache-2.0
 tags:
   [
     nestjs,

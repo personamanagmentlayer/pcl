@@ -8,6 +8,7 @@ description: >-
   the task involves Chaos Engineering Principles, Failure Types, Tools & Platforms, or
   Chaos Toolkit Experiment.
 category: qa
+license: Apache-2.0
 tags:
   [
     chaos-engineering,

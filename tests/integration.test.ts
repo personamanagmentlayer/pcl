@@ -18,6 +18,9 @@ import {
   version,
 } from '../src';
 import type { PersonaDeclaration } from '../src/ast';
+import { MockProvider } from '../src/runtime/providers/mock';
+import { WorkflowConfigurationError } from '../src/runtime/workflow/errors';
+import { diagnosticsOf } from './helpers/diagnostics';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              INTEGRATION TESTS
@@ -55,7 +58,7 @@ describe('PCL Integration', () => {
 
     it('should generate system prompt', () => {
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const persona = parseResult.value.program.statements.find(
@@ -68,14 +71,15 @@ describe('PCL Integration', () => {
 
       const prompt = generatePrompt(persona);
 
-      expect(prompt).toContain('SEC');
+      // The text the runtime sends, which never names the persona (ADR-045).
+      expect(prompt).not.toContain('SEC\n');
       expect(prompt).toContain('Security analysis');
       expect(prompt).toContain('OWASP');
     });
 
     it('should generate JSON configuration', () => {
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const json = generateJSON(parseResult.value.program);
@@ -90,7 +94,7 @@ describe('PCL Integration', () => {
 
     it('should generate TypeScript code', () => {
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const ts = generateTypeScript(parseResult.value.program);
@@ -102,7 +106,7 @@ describe('PCL Integration', () => {
 
     it('should generate Markdown documentation', () => {
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const md = generateMarkdown(parseResult.value.program);
@@ -148,7 +152,7 @@ describe('PCL Integration', () => {
       `;
 
       const result = await execute(source, {
-        onEvent: (event) => events.push(event),
+        onEvent: (event) => void events.push(event),
       });
 
       expect(result.ok).toBe(true);
@@ -172,8 +176,9 @@ describe('PCL Integration', () => {
 
       expect(result.ok).toBe(true);
       if (result.ok) {
-        expect(result.value).toContain('HELPER');
-        expect(result.value).toContain('General assistance');
+        expect(result.value).toContain(
+          'You are a persona with the following intent: General assistance'
+        );
       }
     });
 
@@ -230,6 +235,16 @@ describe('PCL Integration', () => {
       expect(features.workflows).toBe(true);
       expect(features.generics).toBe(true);
     });
+
+    it('does not claim the forms the language refuses (ADR-039)', () => {
+      // A decorator is E_SEMANTIC_124 wherever it is written, and `async` is
+      // refused on a fn (065), on any other declaration (106) and as an
+      // expression (063): a flag saying `true` told a host otherwise.
+      expect(features.decorators).toBe(false);
+      expect(features.async).toBe(false);
+      const decorated = compile('@deprecated persona A { intent: "a" }');
+      expect(decorated.ok).toBe(false);
+    });
   });
 });
 
@@ -275,7 +290,6 @@ describe('End-to-End Scenarios', () => {
       /// Security review team
       team SECURITY_REVIEW {
         members: [SECURITY, CODE_REVIEWER]
-        primary: SECURITY
         merge: chain
       }
     `;
@@ -308,7 +322,7 @@ describe('End-to-End Scenarios', () => {
 
     it('should generate comprehensive prompt', () => {
       const parseResult = parse(securityReviewSource);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const securityPersona = parseResult.value.program.statements.find(
@@ -320,7 +334,6 @@ describe('End-to-End Scenarios', () => {
       const prompt = generatePrompt(securityPersona);
 
       // Verify all key information is in prompt
-      expect(prompt).toContain('SECURITY');
       expect(prompt).toContain('vulnerabilities');
       expect(prompt).toContain('OWASP');
       expect(prompt).toContain('STRIDE');
@@ -354,7 +367,6 @@ describe('End-to-End Scenarios', () => {
 
       team CONTENT_TEAM {
         members: [WRITER, EDITOR]
-        primary: WRITER
         merge: chain
       }
 
@@ -374,12 +386,27 @@ describe('End-to-End Scenarios', () => {
         runtime.activate('WRITER');
         runtime.activate('EDITOR');
 
+        // `execute` attaches no provider: a send is refused, never answered
+        // with a placeholder text.
+        const unanswered = await runtime.send('WRITER', 'Write something');
+        expect(unanswered.ok).toBe(false);
+        if (!unanswered.ok) {
+          expect(unanswered.error).toBeInstanceOf(WorkflowConfigurationError);
+        }
+
+        runtime.setDefaultProvider(
+          new MockProvider({ responses: ['a product description'] })
+        );
+
         // Send message to writer
         const writerResponse = await runtime.send(
           'WRITER',
           'Write a product description'
         );
         expect(writerResponse.ok).toBe(true);
+        if (writerResponse.ok) {
+          expect(writerResponse.value.content).toBe('a product description');
+        }
 
         // Team should be able to process
         const teamResponse = await runtime.sendToTeam(

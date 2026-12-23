@@ -11,8 +11,10 @@ import type {
   ModelInfo,
   CompletionRequest,
   CompletionResponse,
+  Message,
   StreamChunk,
 } from './provider-interface';
+import { packageVersion } from '../package-version.js';
 
 /**
  * DeepSeek API configuration
@@ -20,6 +22,30 @@ import type {
 interface DeepSeekConfig extends ProviderConfig {
   apiKey: string;
   baseUrl?: string;
+}
+
+interface DeepSeekChatResponse {
+  choices?: Array<{
+    message: {
+      content: string | null;
+      role: string;
+      tool_calls?: Array<{
+        id: string;
+        type: 'function';
+        function: { name: string; arguments: string };
+      }>;
+    };
+    finish_reason: string;
+  }>;
+  usage: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+  };
+}
+
+function textOf(content: Message['content']): string {
+  return typeof content === 'string' ? content : JSON.stringify(content);
 }
 
 /**
@@ -34,7 +60,7 @@ const DEEPSEEK_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 32000,
       maxOutputTokens: 4096,
@@ -56,7 +82,7 @@ const DEEPSEEK_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 32000,
       maxOutputTokens: 4096,
@@ -79,7 +105,7 @@ const DEEPSEEK_MODELS: ModelInfo[] = [
 export class DeepSeekProvider extends BaseProvider {
   readonly name = 'deepseek';
   readonly displayName = 'DeepSeek';
-  readonly version = '1.0.0';
+  readonly version = packageVersion();
 
   private apiKey: string = '';
   private baseUrl: string = 'https://api.deepseek.com/v1';
@@ -113,7 +139,7 @@ export class DeepSeekProvider extends BaseProvider {
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 32000,
       maxOutputTokens: 4096,
@@ -143,27 +169,24 @@ export class DeepSeekProvider extends BaseProvider {
       await this.handleErrorResponse(response);
     }
 
-    const deepseekResponse = await this.parseJsonResponse<{
-      choices: Array<{
-        message: {
-          content: string;
-          role: string;
-        };
-        finish_reason: string;
-      }>;
-      usage: {
-        prompt_tokens: number;
-        completion_tokens: number;
-        total_tokens: number;
-      };
-    }>(response);
+    const deepseekResponse =
+      await this.parseJsonResponse<DeepSeekChatResponse>(response);
 
     return this.convertResponse(deepseekResponse, request.model);
   }
 
+  /**
+   * Refuses a request with tools: a `StreamChunk` has no field for a tool
+   * call, so streaming it would end a turn on a call the caller never sees.
+   */
   protected async *doStream(
     request: CompletionRequest
   ): AsyncIterable<StreamChunk> {
+    if (request.tools && request.tools.length > 0) {
+      throw new Error(
+        "Provider deepseek: a streamed response cannot carry a tool call; send a request with tools through complete(), or use the runtime's DeepSeekProvider"
+      );
+    }
     const deepseekRequest = this.convertRequest(request);
     deepseekRequest.stream = true;
 
@@ -237,10 +260,10 @@ export class DeepSeekProvider extends BaseProvider {
                 finishReason: this.convertFinishReason(finishReason),
               };
             }
-          } catch (error) {
-            if (this.config.debug) {
-              console.error('[deepseek] Failed to parse SSE event:', error);
-            }
+          } catch {
+            // A dropped event is a hole in the answer that would pass as
+            // whole. The parse error is not carried: it quotes the body.
+            throw new Error('Provider deepseek: unreadable stream event');
           }
         }
       }
@@ -258,7 +281,7 @@ export class DeepSeekProvider extends BaseProvider {
    * Convert PCL request to DeepSeek format (OpenAI-compatible)
    */
   private convertRequest(request: CompletionRequest) {
-    const messages = [];
+    const messages: Array<Record<string, unknown>> = [];
 
     // Add system message if present
     if (request.system) {
@@ -268,15 +291,64 @@ export class DeepSeekProvider extends BaseProvider {
       });
     }
 
-    // Convert messages
+    // The history carries no call ids, and the API pairs each `tool` message
+    // with the call it answers by id: ids are numbered in history order, and a
+    // result answers the earliest unanswered call of the same name.
+    const unanswered: Array<{ id: string; name: string }> = [];
+    let callCount = 0;
     for (const message of request.messages) {
-      messages.push({
-        role: message.role === 'assistant' ? 'assistant' : 'user',
-        content:
-          typeof message.content === 'string'
-            ? message.content
-            : JSON.stringify(message.content),
-      });
+      switch (message.role) {
+        case 'system':
+          messages.push({ role: 'system', content: textOf(message.content) });
+          break;
+        case 'assistant': {
+          const converted: Record<string, unknown> = {
+            role: 'assistant',
+            content: textOf(message.content),
+          };
+          if (message.functionCall) {
+            const id = `call_${callCount++}`;
+            unanswered.push({ id, name: message.functionCall.name });
+            converted.tool_calls = [
+              {
+                id,
+                type: 'function',
+                function: {
+                  name: message.functionCall.name,
+                  arguments: message.functionCall.arguments,
+                },
+              },
+            ];
+          }
+          messages.push(converted);
+          break;
+        }
+        case 'function': {
+          const result = message.functionResponse;
+          if (!result) {
+            throw new Error(
+              "Provider deepseek: a 'function' message must carry functionResponse { name, content }"
+            );
+          }
+          const index = unanswered.findIndex(
+            (call) => call.name === result.name
+          );
+          if (index === -1) {
+            throw new Error(
+              `Provider deepseek: the result of "${result.name}" answers no earlier assistant function call in the history`
+            );
+          }
+          const [call] = unanswered.splice(index, 1);
+          messages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            content: result.content,
+          });
+          break;
+        }
+        default:
+          messages.push({ role: 'user', content: textOf(message.content) });
+      }
     }
 
     const deepseekRequest: Record<string, unknown> = {
@@ -300,6 +372,17 @@ export class DeepSeekProvider extends BaseProvider {
       deepseekRequest.stop = request.stopSequences;
     }
 
+    if (request.tools && request.tools.length > 0) {
+      deepseekRequest.tools = request.tools.map((tool) => ({
+        type: 'function',
+        function: {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.inputSchema,
+        },
+      }));
+    }
+
     return deepseekRequest;
   }
 
@@ -307,26 +390,25 @@ export class DeepSeekProvider extends BaseProvider {
    * Convert DeepSeek response to PCL format
    */
   private convertResponse(
-    response: {
-      choices: Array<{
-        message: {
-          content: string;
-          role: string;
-        };
-        finish_reason: string;
-      }>;
-      usage: {
-        prompt_tokens: number;
-        completion_tokens: number;
-        total_tokens: number;
-      };
-    },
+    response: DeepSeekChatResponse,
     model: string
   ): CompletionResponse {
-    const choice = response.choices[0];
+    const choice = response.choices?.[0];
+    if (!choice) {
+      throw new Error('Provider deepseek: the response carries no choice');
+    }
 
-    return {
-      content: choice.message.content,
+    const calls = choice.message.tool_calls ?? [];
+    // This interface carries one call per turn; keeping the first and
+    // dropping the rest would answer a model that asked for actions never run.
+    if (calls.length > 1) {
+      throw new Error(
+        `Provider deepseek: the model requested ${calls.length} tool calls in one turn; this provider interface carries one. Use the runtime's DeepSeekProvider, which carries several.`
+      );
+    }
+
+    const result: CompletionResponse = {
+      content: choice.message.content ?? '',
       finishReason: this.convertFinishReason(choice.finish_reason),
       usage: {
         inputTokens: response.usage.prompt_tokens,
@@ -335,23 +417,35 @@ export class DeepSeekProvider extends BaseProvider {
       },
       model,
     };
+    if (calls.length === 1) {
+      result.functionCall = {
+        name: calls[0].function.name,
+        arguments: calls[0].function.arguments,
+      };
+    }
+    return result;
   }
 
   /**
    * Convert DeepSeek finish reason to PCL format
    */
   private convertFinishReason(
-    reason: string
+    reason: string | null | undefined
   ): 'stop' | 'length' | 'function_call' | 'content_filter' | 'error' {
+    // Allowlist: a reason this client does not know (absent, new, filtered)
+    // is an error, never a silent `stop` that would pass a cut answer as whole.
     switch (reason) {
       case 'stop':
         return 'stop';
       case 'length':
         return 'length';
+      case 'tool_calls':
       case 'function_call':
         return 'function_call';
+      case 'content_filter':
+        return 'content_filter';
       default:
-        return 'stop';
+        return 'error';
     }
   }
 }

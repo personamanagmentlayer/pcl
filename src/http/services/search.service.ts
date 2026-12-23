@@ -1,264 +1,178 @@
 /**
  * Search Service
+ *
+ * `GET /search` is the registry's full-text search (ADR-074), not a search of
+ * its own: the query, the ranking, the highlights and the count are
+ * `RegistryManager.search` and `searchCount`, the ones `pcl registry search`
+ * uses. This service only states the filter and maps the answer.
+ *
+ * Search covers published, live artifacts only, for every caller — the owner
+ * of a draft included (ADR-056; security review: a search returns snippets
+ * over many objects, so drafts stay reachable only by id). The registry
+ * enforces that corpus itself; the filter below says it too, and every result
+ * is checked again before it is sent.
  */
 
+import type {
+  Artifact,
+  ArtifactType,
+  QueryFilter,
+  SearchResult,
+} from '../../registry/interfaces.js';
+import { APIException } from '../middleware/error-handler.js';
 import type {
   SearchQuery,
   SearchResponse,
   SearchSuggestions,
 } from '../schemas/search.schema.js';
-import { listArtifacts } from './artifact.service.js';
+import {
+  settled,
+  toArtifactResponse,
+  type ArtifactService,
+} from './artifact.service.js';
 
-/**
- * Calculate fuzzy match score (Levenshtein-based similarity)
- */
-function calculateSimilarity(str1: string, str2: string): number {
-  const s1 = str1.toLowerCase();
-  const s2 = str2.toLowerCase();
-
-  // Exact match
-  if (s1 === s2) return 1.0;
-
-  // Contains match
-  if (s1.includes(s2) || s2.includes(s1)) return 0.8;
-
-  // Levenshtein distance
-  const len1 = s1.length;
-  const len2 = s2.length;
-  const matrix: number[][] = [];
-
-  for (let i = 0; i <= len1; i++) {
-    matrix[i] = [i];
-  }
-
-  for (let j = 0; j <= len2; j++) {
-    matrix[0][j] = j;
-  }
-
-  for (let i = 1; i <= len1; i++) {
-    for (let j = 1; j <= len2; j++) {
-      const cost = s1[i - 1] === s2[j - 1] ? 0 : 1;
-      matrix[i][j] = Math.min(
-        matrix[i - 1][j] + 1, // deletion
-        matrix[i][j - 1] + 1, // insertion
-        matrix[i - 1][j - 1] + cost // substitution
-      );
-    }
-  }
-
-  const distance = matrix[len1][len2];
-  const maxLen = Math.max(len1, len2);
-  return 1 - distance / maxLen;
+export interface SearchService {
+  searchArtifacts(query: SearchQuery): Promise<SearchResponse>;
+  getSearchSuggestions(query: string): Promise<SearchSuggestions>;
 }
 
 /**
- * Escape HTML special characters to prevent XSS
+ * The search service of one server (ADR-056), over the registry the artifact
+ * service serves.
  */
-function escapeHtml(unsafe: string): string {
-  return unsafe
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
+export function createSearchService(artifacts: ArtifactService): SearchService {
+  return {
+    searchArtifacts: (query) => searchArtifacts(artifacts, query),
+    getSearchSuggestions: (query) => getSearchSuggestions(artifacts, query),
+  };
 }
 
+/** How many published artifacts contribute to the suggestion vocabulary. */
+const SUGGESTION_CORPUS_LIMIT = 100;
+
+const REGISTRY_ERROR = (): APIException =>
+  new APIException(
+    500,
+    'REGISTRY_ERROR',
+    'The registry could not complete the operation'
+  );
+
 /**
- * Highlight matches in text
+ * A result the HTTP answer may carry: its artifact re-read, published and
+ * live, and its engine named — as the registry contract says every result is.
  */
-function highlightText(text: string, query: string): string {
-  const lowerText = text.toLowerCase();
-  const lowerQuery = query.toLowerCase();
-  const index = lowerText.indexOf(lowerQuery);
-
-  if (index === -1) return escapeHtml(text);
-
-  const before = escapeHtml(text.substring(0, index));
-  const match = escapeHtml(text.substring(index, index + query.length));
-  const after = escapeHtml(text.substring(index + query.length));
-
-  return `${before}<em>${match}</em>${after}`;
+function sendable(result: SearchResult): result is SearchResult & {
+  artifact: Artifact;
+  scoreKind: NonNullable<SearchResult['scoreKind']>;
+} {
+  const artifact = result.artifact;
+  return (
+    artifact !== undefined &&
+    artifact.published === true &&
+    !artifact.deleted &&
+    result.scoreKind !== undefined
+  );
 }
 
 /**
  * Search artifacts with full-text search
  */
-export async function searchArtifacts(
+async function searchArtifacts(
+  service: ArtifactService,
   query: SearchQuery
 ): Promise<SearchResponse> {
   const startTime = Date.now();
+  // The same answer for every caller: search never widens with a token.
+  const registry = service.registryFor(undefined);
 
-  // Get all published artifacts
-  const { artifacts } = await listArtifacts({
-    published: 'true' as any,
-    limit: '1000' as any, // Get more for searching
-    offset: '0' as any,
-  });
+  const filter: QueryFilter = {
+    published: true,
+    deleted: false,
+    ...(query.type !== undefined && {
+      type: query.type as ArtifactType,
+    }),
+    // A yanked head leaves the results unless asked for (ADR-065).
+    ...(query.includeYanked !== true && { yanked: false }),
+  };
+  const criteria = {
+    query: query.q,
+    filter,
+    fuzzy: query.fuzzy,
+    highlight: query.highlight,
+  };
+  const { limit, offset } = query;
 
-  const searchTerms = query.q
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((t) => t.length > 0);
-  const fuzzyThreshold = 0.7;
+  const results = settled(
+    await registry.search({ ...criteria, pagination: { offset, limit } })
+  );
+  const total = settled(await registry.searchCount(criteria));
 
-  // Score and filter artifacts
-  const scoredResults = artifacts
-    .map((artifact) => {
-      let score = 0;
-      const highlights: Record<string, string[]> = {};
-
-      // Search in name (highest weight)
-      const nameScore = searchTerms.reduce((acc, term) => {
-        const similarity = calculateSimilarity(artifact.metadata.name, term);
-        if (
-          !query.fuzzy &&
-          artifact.metadata.name.toLowerCase().includes(term)
-        ) {
-          return acc + 0.5;
-        } else if (query.fuzzy && similarity >= fuzzyThreshold) {
-          return acc + 0.5 * similarity;
-        }
-        return acc;
-      }, 0);
-
-      if (nameScore > 0) {
-        score += nameScore * 3;
-        if (query.highlight) {
-          highlights.name = [highlightText(artifact.metadata.name, query.q)];
-        }
-      }
-
-      // Search in description (medium weight)
-      const descScore = searchTerms.reduce((acc, term) => {
-        const similarity = calculateSimilarity(
-          artifact.metadata.description,
-          term
-        );
-        if (
-          !query.fuzzy &&
-          artifact.metadata.description.toLowerCase().includes(term)
-        ) {
-          return acc + 0.3;
-        } else if (query.fuzzy && similarity >= fuzzyThreshold) {
-          return acc + 0.3 * similarity;
-        }
-        return acc;
-      }, 0);
-
-      if (descScore > 0) {
-        score += descScore * 2;
-        if (query.highlight) {
-          highlights.description = [
-            highlightText(artifact.metadata.description, query.q),
-          ];
-        }
-      }
-
-      // Search in tags (medium weight)
-      const tagMatches = artifact.metadata.tags.filter((tag) =>
-        searchTerms.some((term) => {
-          if (!query.fuzzy) {
-            return tag.toLowerCase().includes(term);
-          } else {
-            return calculateSimilarity(tag, term) >= fuzzyThreshold;
-          }
-        })
-      );
-
-      if (tagMatches.length > 0) {
-        score += tagMatches.length * 0.4;
-        if (query.highlight) {
-          highlights.tags = tagMatches.map((tag) =>
-            highlightText(tag, query.q)
-          );
-        }
-      }
-
-      // Search in keywords (low weight)
-      if (artifact.metadata.keywords) {
-        const keywordMatches = artifact.metadata.keywords.filter((keyword) =>
-          searchTerms.some((term) => {
-            if (!query.fuzzy) {
-              return keyword.toLowerCase().includes(term);
-            } else {
-              return calculateSimilarity(keyword, term) >= fuzzyThreshold;
-            }
-          })
-        );
-
-        if (keywordMatches.length > 0) {
-          score += keywordMatches.length * 0.2;
-        }
-      }
-
-      // Type filter
-      if (query.type && artifact.type !== query.type) {
-        score = 0;
-      }
-
-      // Normalize score
-      const normalizedScore = Math.min(score / 5, 1);
-
-      return {
-        artifact,
-        score: normalizedScore,
-        highlights: Object.keys(highlights).length > 0 ? highlights : undefined,
-      };
-    })
-    .filter((result) => result.score > 0)
-    .sort((a, b) => b.score - a.score);
-
-  // Paginate
-  const limit = query.limit ? parseInt(query.limit as any, 10) : 20;
-  const offset = query.offset ? parseInt(query.offset as any, 10) : 0;
-  const total = scoredResults.length;
-  const paginatedResults = scoredResults.slice(offset, offset + limit);
-
-  const took = Date.now() - startTime;
+  // Fail closed: a result the corpus excludes is a registry fault, never an
+  // answer — it would carry a draft's text into a snippet.
+  const sendableResults = results.filter(sendable);
+  if (sendableResults.length !== results.length) {
+    // A signal, no alert: nothing in this repository consumes it (ADR-056
+    // D11). It means a search engine broke the corpus rule — a security
+    // fault in the registry, refused here, to be investigated.
+    console.error(
+      '[registry] search returned an artifact outside its corpus; refusing the answer'
+    );
+    throw REGISTRY_ERROR();
+  }
 
   return {
-    results: paginatedResults,
+    results: sendableResults.map((result) => ({
+      artifact: toArtifactResponse(result.artifact, false),
+      score: result.score,
+      scoreKind: result.scoreKind,
+      ...(query.highlight &&
+        result.highlights !== undefined && { highlights: result.highlights }),
+    })),
     total,
     query: query.q,
-    took,
+    took: Date.now() - startTime,
     pagination: {
       offset,
       limit,
-      hasMore: offset + paginatedResults.length < total,
+      hasMore: offset + results.length < total,
     },
   };
 }
 
 /**
  * Get search suggestions based on existing artifacts
+ *
+ * Not the registry search (outside ADR-074): a vocabulary of the names, tags
+ * and keywords of the most recent published artifacts, read through the same
+ * published-only listing.
  */
-export async function getSearchSuggestions(
+async function getSearchSuggestions(
+  service: ArtifactService,
   query: string
 ): Promise<SearchSuggestions> {
-  const { artifacts } = await listArtifacts({
-    published: 'true' as any,
-    limit: '100' as any,
-    offset: '0' as any,
+  // Typed for the same reason as before: `'true' as any` made the published
+  // filter match nothing, so suggestions were always empty.
+  const { artifacts } = await service.listArtifacts({
+    published: true,
+    limit: SUGGESTION_CORPUS_LIMIT,
+    offset: 0,
+    // Explicit: the corpus order must be deterministic.
+    sort: 'createdAt:desc',
   });
 
   const lowerQuery = query.toLowerCase();
   const suggestions = new Set<string>();
 
-  // Collect suggestions from artifact names
   artifacts.forEach((artifact) => {
     const name = artifact.metadata.name;
     if (name.toLowerCase().includes(lowerQuery)) {
       suggestions.add(name);
     }
-
-    // Add tags as suggestions
     artifact.metadata.tags.forEach((tag) => {
       if (tag.toLowerCase().includes(lowerQuery)) {
         suggestions.add(tag);
       }
     });
-
-    // Add keywords as suggestions
     artifact.metadata.keywords?.forEach((keyword) => {
       if (keyword.toLowerCase().includes(lowerQuery)) {
         suggestions.add(keyword);

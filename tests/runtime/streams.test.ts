@@ -276,7 +276,9 @@ describe('Stream Operators', () => {
       const effects: number[] = [];
       const source = asyncFrom([1, 2, 3]);
 
-      const result = await collect(tap(source, (x) => effects.push(x * 2)));
+      const result = await collect(
+        tap(source, (x) => void effects.push(x * 2))
+      );
 
       expect(result).toEqual([1, 2, 3]); // Original values
       expect(effects).toEqual([2, 4, 6]); // Side effects
@@ -286,7 +288,7 @@ describe('Stream Operators', () => {
       const effects: string[] = [];
       const source = asyncFrom(['a', 'b']);
 
-      await collect(tap(source, (x, i) => effects.push(`${x}-${i}`)));
+      await collect(tap(source, (x, i) => void effects.push(`${x}-${i}`)));
 
       expect(effects).toEqual(['a-0', 'b-1']);
     });

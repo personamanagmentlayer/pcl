@@ -1,10 +1,20 @@
 /**
  * Provider Health Check System
  *
- * Implements circuit breaker pattern for provider reliability
+ * Implements circuit breaker pattern for provider reliability.
+ *
+ * A health check is a **real call** to the provider (by default one minimal
+ * generation, `maxTokens: 1`), bounded by `probeTimeout`: a local computation
+ * such as counting tokens says nothing about whether the vendor answers. A
+ * probe is therefore a billed request; `ProviderRegistry` records its usage
+ * on its cost trackers like any other call.
  */
 
-import type { AIProvider } from './index';
+import type {
+  AIProvider,
+  GenerationRequest,
+  GenerationResponse,
+} from './index';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Health Status Types
@@ -38,6 +48,54 @@ interface CircuitBreakerConfig {
 
   /** Health check interval (ms) */
   readonly checkInterval: number;
+
+  /** Longest a probe may take before it counts as a failure (ms) */
+  readonly probeTimeout: number;
+
+  /** The call a health check makes; {@link generationProbe} by default */
+  readonly probe: HealthProbe;
+}
+
+/**
+ * One health probe: resolves when the provider answered, rejects otherwise.
+ * `signal` aborts when the probe times out.
+ */
+export type HealthProbe = (
+  provider: AIProvider,
+  signal: AbortSignal
+) => Promise<void>;
+
+/** The request a generation probe sends: one token, no tools, no history. */
+export const HEALTH_PROBE_REQUEST: Omit<GenerationRequest, 'signal'> = {
+  prompt: 'ping',
+  maxTokens: 1,
+};
+
+/**
+ * A probe that asks the provider for a one-token answer. An answer whose
+ * finish reason is `error` or `cancelled` is a failed probe: the vendor
+ * replied, but not with a usable answer. `onResponse` sees each answer
+ * (the registry records its usage: a probe is billed).
+ */
+export function generationProbe(
+  onResponse?: (
+    request: GenerationRequest,
+    response: GenerationResponse
+  ) => void
+): HealthProbe {
+  return async (provider, signal) => {
+    const request: GenerationRequest = { ...HEALTH_PROBE_REQUEST, signal };
+    const response = await provider.generateResponse(request);
+    onResponse?.(request, response);
+    if (
+      response.finishReason === 'error' ||
+      response.finishReason === 'cancelled'
+    ) {
+      throw new Error(
+        `health probe answered with finish reason "${response.finishReason}"`
+      );
+    }
+  };
 }
 
 const DEFAULT_CIRCUIT_CONFIG: CircuitBreakerConfig = {
@@ -45,7 +103,15 @@ const DEFAULT_CIRCUIT_CONFIG: CircuitBreakerConfig = {
   recoveryTimeout: 30000, // 30 seconds
   successThreshold: 2,
   checkInterval: 300000, // 5 minutes
+  probeTimeout: 10000, // 10 seconds
+  probe: generationProbe(),
 };
+
+function assertInterval(name: string, value: number): void {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${name} must be a positive number of milliseconds`);
+  }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Provider Health Monitor
@@ -61,40 +127,61 @@ export class ProviderHealthMonitor {
   private lastCheck: Date = new Date();
   private lastResult: HealthCheckResult;
   private checkIntervalId?: NodeJS.Timeout;
+  private checkIntervalMs?: number;
   private recoveryTimeoutId?: NodeJS.Timeout;
+  private inFlight?: Promise<HealthCheckResult>;
 
   constructor(
     provider: AIProvider,
     config: Partial<CircuitBreakerConfig> = {}
   ) {
     this.provider = provider;
-    this.config = { ...DEFAULT_CIRCUIT_CONFIG, ...config };
+    const given = Object.fromEntries(
+      Object.entries(config).filter(([, value]) => value !== undefined)
+    ) as Partial<CircuitBreakerConfig>;
+    this.config = { ...DEFAULT_CIRCUIT_CONFIG, ...given };
+    assertInterval('checkInterval', this.config.checkInterval);
+    assertInterval('probeTimeout', this.config.probeTimeout);
+    assertInterval('recoveryTimeout', this.config.recoveryTimeout);
 
+    // Nothing has been measured yet: not "healthy" until a probe says so.
     this.lastResult = {
-      status: 'healthy',
+      status: 'unknown',
       timestamp: new Date(),
     };
   }
 
   /**
-   * Start automatic health checks
+   * Start automatic health checks, every `intervalMs` when given (else the
+   * configured `checkInterval`). Calling it again with another interval
+   * restarts the schedule at that interval.
    */
-  start(): void {
+  start(intervalMs?: number): void {
+    const interval = intervalMs ?? this.config.checkInterval;
+    assertInterval('intervalMs', interval);
+
     if (this.checkIntervalId) {
-      return; // Already started
+      if (this.checkIntervalMs === interval) {
+        return; // Already started at this interval
+      }
+      clearInterval(this.checkIntervalId);
+      this.checkIntervalId = undefined;
     }
 
     // Initial check
-    this.checkHealth().catch(() => {
-      // Ignore initial check errors
-    });
+    void this.checkHealth();
 
-    // Periodic checks
+    // Periodic checks. Unref'd: monitoring must not keep the process alive.
+    this.checkIntervalMs = interval;
     this.checkIntervalId = setInterval(() => {
-      this.checkHealth().catch(() => {
-        // Health checks should not throw
-      });
-    }, this.config.checkInterval);
+      void this.checkHealth();
+    }, interval);
+    this.checkIntervalId.unref?.();
+  }
+
+  /** The interval automatic checks run at, or undefined when stopped. */
+  getCheckInterval(): number | undefined {
+    return this.checkIntervalId ? this.checkIntervalMs : undefined;
   }
 
   /**
@@ -104,6 +191,7 @@ export class ProviderHealthMonitor {
     if (this.checkIntervalId) {
       clearInterval(this.checkIntervalId);
       this.checkIntervalId = undefined;
+      this.checkIntervalMs = undefined;
     }
 
     if (this.recoveryTimeoutId) {
@@ -113,19 +201,40 @@ export class ProviderHealthMonitor {
   }
 
   /**
-   * Manually trigger a health check
+   * Probe the provider now. Never rejects: a failed probe is recorded and
+   * returned as `unhealthy`. Concurrent calls share the probe in flight, so a
+   * scheduled check and a recovery check never send two requests at once.
    */
-  async checkHealth(): Promise<HealthCheckResult> {
+  checkHealth(): Promise<HealthCheckResult> {
+    this.inFlight ??= this.runProbe().finally(() => {
+      this.inFlight = undefined;
+    });
+    return this.inFlight;
+  }
+
+  private async runProbe(): Promise<HealthCheckResult> {
     const startTime = Date.now();
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(
+          new Error(
+            `health probe timed out after ${this.config.probeTimeout}ms`
+          )
+        );
+      }, this.config.probeTimeout);
+      timer.unref?.();
+    });
 
     try {
-      // Simple health check: count tokens (lightweight operation)
-      const testText = 'Health check';
-      const tokens = this.provider.countTokens(testText);
-
-      if (tokens <= 0) {
-        throw new Error('Invalid token count returned');
-      }
+      // Raced against the timeout: a provider that ignores the signal still
+      // cannot hold the check open.
+      await Promise.race([
+        this.config.probe(this.provider, controller.signal),
+        timeout,
+      ]);
 
       const latency = Date.now() - startTime;
 
@@ -146,6 +255,8 @@ export class ProviderHealthMonitor {
         timestamp: new Date(),
         error: error instanceof Error ? error.message : String(error),
       };
+    } finally {
+      clearTimeout(timer);
     }
 
     this.lastCheck = new Date();
@@ -249,16 +360,20 @@ export class ProviderHealthMonitor {
     this.circuitState = 'open';
     this.successCount = 0;
 
-    // Schedule recovery attempt
+    if (this.recoveryTimeoutId) {
+      clearTimeout(this.recoveryTimeoutId);
+    }
+
+    // Schedule recovery attempt. Unref'd: it must not keep the process alive.
     this.recoveryTimeoutId = setTimeout(() => {
+      this.recoveryTimeoutId = undefined;
       this.circuitState = 'half-open';
       this.successCount = 0;
 
-      // Attempt health check to test recovery
-      this.checkHealth().catch(() => {
-        // If health check fails, circuit will reopen
-      });
+      // Attempt health check to test recovery; a failure reopens the circuit
+      void this.checkHealth();
     }, this.config.recoveryTimeout);
+    this.recoveryTimeoutId.unref?.();
   }
 
   private determineStatus(latency: number): HealthStatus {
@@ -332,11 +447,13 @@ export class HealthMonitorRegistry {
   }
 
   /**
-   * Start all health monitors
+   * Start all health monitors, at `intervalMs` when given (else each
+   * monitor's configured interval)
    */
-  startAll(): void {
+  startAll(intervalMs?: number): void {
+    if (intervalMs !== undefined) assertInterval('intervalMs', intervalMs);
     for (const monitor of this.monitors.values()) {
-      monitor.start();
+      monitor.start(intervalMs);
     }
   }
 
@@ -378,13 +495,11 @@ export class HealthMonitorRegistry {
   }
 
   /**
-   * Start monitoring all providers
+   * Start monitoring all providers, every `intervalMs` when given (else each
+   * monitor's configured interval)
    */
   startMonitoring(intervalMs?: number): void {
-    // Note: intervalMs parameter is ignored - each monitor uses its configured interval
-    for (const monitor of this.monitors.values()) {
-      monitor.start();
-    }
+    this.startAll(intervalMs);
   }
 
   /**

@@ -9,7 +9,24 @@ import {
   createRuntime,
 } from '../../src/runtime/index';
 import { MockProvider } from '../../src/runtime/providers/mock';
-import type * as AST from '../../src/types/ast';
+import {
+  WorkflowCancelledError,
+  WorkflowConfigurationError,
+} from '../../src/runtime/workflow/errors';
+import type * as AST from '../../src/ast';
+import type { Span } from '../../src/types';
+import { stepRef, stepsExpression, workflowWith } from '../helpers/ast';
+
+/**
+ * The span every fixture node carries.
+ *
+ * `Identifier` requires one, and a node without it fails anything that reports
+ * a position — which is every diagnostic.
+ */
+const SPAN: Span = {
+  start: { line: 1, column: 1, offset: 0 },
+  end: { line: 1, column: 1, offset: 0 },
+};
 
 describe('WorkflowExecutor', () => {
   let mockProvider: MockProvider;
@@ -47,43 +64,10 @@ describe('WorkflowExecutor', () => {
         ['B', personaB],
       ]);
 
-      const workflow: AST.WorkflowDeclaration = {
-        kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'TestWorkflow' },
-        body: {
-          kind: 'WorkflowBody',
-          members: [
-            {
-              kind: 'WorkflowStepsDeclaration',
-              steps: {
-                kind: 'WorkflowSequenceExpr',
-                steps: [
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'A' },
-                      },
-                    },
-                  },
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'B' },
-                      },
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      };
+      const workflow = workflowWith(
+        'TestWorkflow',
+        stepsExpression('WorkflowSequenceExpr', ['A', 'B'])
+      );
 
       const executor = new WorkflowExecutor();
       const result = await executor.execute(
@@ -119,43 +103,10 @@ describe('WorkflowExecutor', () => {
         ['B', personaB],
       ]);
 
-      const workflow: AST.WorkflowDeclaration = {
-        kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'PipelineWorkflow' },
-        body: {
-          kind: 'WorkflowBody',
-          members: [
-            {
-              kind: 'WorkflowStepsDeclaration',
-              steps: {
-                kind: 'WorkflowSequenceExpr',
-                steps: [
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'A' },
-                      },
-                    },
-                  },
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'B' },
-                      },
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      };
+      const workflow = workflowWith(
+        'PipelineWorkflow',
+        stepsExpression('WorkflowSequenceExpr', ['A', 'B'])
+      );
 
       const executor = new WorkflowExecutor();
       const result = await executor.execute(
@@ -188,53 +139,10 @@ describe('WorkflowExecutor', () => {
         ['C', personaC],
       ]);
 
-      const workflow: AST.WorkflowDeclaration = {
-        kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'ThreeStepWorkflow' },
-        body: {
-          kind: 'WorkflowBody',
-          members: [
-            {
-              kind: 'WorkflowStepsDeclaration',
-              steps: {
-                kind: 'WorkflowSequenceExpr',
-                steps: [
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'A' },
-                      },
-                    },
-                  },
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'B' },
-                      },
-                    },
-                  },
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'C' },
-                      },
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      };
+      const workflow = workflowWith(
+        'ThreeStepWorkflow',
+        stepsExpression('WorkflowSequenceExpr', ['A', 'B', 'C'])
+      );
 
       const executor = new WorkflowExecutor();
       const result = await executor.execute(
@@ -271,43 +179,10 @@ describe('WorkflowExecutor', () => {
         ['B', personaB],
       ]);
 
-      const workflow: AST.WorkflowDeclaration = {
-        kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'ParallelWorkflow' },
-        body: {
-          kind: 'WorkflowBody',
-          members: [
-            {
-              kind: 'WorkflowStepsDeclaration',
-              steps: {
-                kind: 'WorkflowParallelExpr',
-                branches: [
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'A' },
-                      },
-                    },
-                  },
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'B' },
-                      },
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      };
+      const workflow = workflowWith(
+        'ParallelWorkflow',
+        stepsExpression('WorkflowParallelExpr', ['A', 'B'])
+      );
 
       const executor = new WorkflowExecutor();
       const start = Date.now();
@@ -349,53 +224,10 @@ describe('WorkflowExecutor', () => {
         ['C', personaC],
       ]);
 
-      const workflow: AST.WorkflowDeclaration = {
-        kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'ThreeParallelWorkflow' },
-        body: {
-          kind: 'WorkflowBody',
-          members: [
-            {
-              kind: 'WorkflowStepsDeclaration',
-              steps: {
-                kind: 'WorkflowParallelExpr',
-                branches: [
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'A' },
-                      },
-                    },
-                  },
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'B' },
-                      },
-                    },
-                  },
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'C' },
-                      },
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      };
+      const workflow = workflowWith(
+        'ThreeParallelWorkflow',
+        stepsExpression('WorkflowParallelExpr', ['A', 'B', 'C'])
+      );
 
       const executor = new WorkflowExecutor();
       const result = await executor.execute(
@@ -428,43 +260,10 @@ describe('WorkflowExecutor', () => {
         ['B', personaB],
       ]);
 
-      const workflow: AST.WorkflowDeclaration = {
-        kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'ParallelResultsWorkflow' },
-        body: {
-          kind: 'WorkflowBody',
-          members: [
-            {
-              kind: 'WorkflowStepsDeclaration',
-              steps: {
-                kind: 'WorkflowParallelExpr',
-                branches: [
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'A' },
-                      },
-                    },
-                  },
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'B' },
-                      },
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      };
+      const workflow = workflowWith(
+        'ParallelResultsWorkflow',
+        stepsExpression('WorkflowParallelExpr', ['A', 'B'])
+      );
 
       const executor = new WorkflowExecutor();
       const result = await executor.execute(
@@ -501,7 +300,7 @@ describe('WorkflowExecutor', () => {
 
       const workflow: AST.WorkflowDeclaration = {
         kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'ConditionalWorkflow' },
+        id: { kind: 'Identifier', name: 'ConditionalWorkflow', span: SPAN },
         body: {
           kind: 'WorkflowBody',
           members: [
@@ -509,25 +308,20 @@ describe('WorkflowExecutor', () => {
               kind: 'WorkflowStepsDeclaration',
               steps: {
                 kind: 'WorkflowConditionalExpr',
-                condition: {
-                  kind: 'BooleanLiteral',
-                  value: true,
-                },
-                then: {
-                  kind: 'WorkflowPersonaRef',
-                  ref: {
-                    kind: 'PersonaReference',
-                    ref: {
-                      type: 'id',
-                      id: { kind: 'Identifier', name: 'A' },
-                    },
-                  },
-                },
+                condition: { kind: 'BooleanLiteral', value: true, span: SPAN },
+                then: stepRef('A'),
                 else: null,
+                span: SPAN,
               },
+              span: SPAN,
             },
           ],
+          span: SPAN,
         },
+        decorators: [],
+        modifiers: [],
+        typeParameters: [],
+        span: SPAN,
       };
 
       const executor = new WorkflowExecutor();
@@ -559,7 +353,7 @@ describe('WorkflowExecutor', () => {
 
       const workflow: AST.WorkflowDeclaration = {
         kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'ConditionalElseWorkflow' },
+        id: { kind: 'Identifier', name: 'ConditionalElseWorkflow', span: SPAN },
         body: {
           kind: 'WorkflowBody',
           members: [
@@ -567,34 +361,20 @@ describe('WorkflowExecutor', () => {
               kind: 'WorkflowStepsDeclaration',
               steps: {
                 kind: 'WorkflowConditionalExpr',
-                condition: {
-                  kind: 'BooleanLiteral',
-                  value: false,
-                },
-                then: {
-                  kind: 'WorkflowPersonaRef',
-                  ref: {
-                    kind: 'PersonaReference',
-                    ref: {
-                      type: 'id',
-                      id: { kind: 'Identifier', name: 'B' },
-                    },
-                  },
-                },
-                else: {
-                  kind: 'WorkflowPersonaRef',
-                  ref: {
-                    kind: 'PersonaReference',
-                    ref: {
-                      type: 'id',
-                      id: { kind: 'Identifier', name: 'A' },
-                    },
-                  },
-                },
+                condition: { kind: 'BooleanLiteral', value: false, span: SPAN },
+                then: stepRef('B'),
+                else: stepRef('A'),
+                span: SPAN,
               },
+              span: SPAN,
             },
           ],
+          span: SPAN,
         },
+        decorators: [],
+        modifiers: [],
+        typeParameters: [],
+        span: SPAN,
       };
 
       const executor = new WorkflowExecutor();
@@ -612,7 +392,11 @@ describe('WorkflowExecutor', () => {
     test('returns input when condition is false and no else branch', async () => {
       const workflow: AST.WorkflowDeclaration = {
         kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'ConditionalNoElseWorkflow' },
+        id: {
+          kind: 'Identifier',
+          name: 'ConditionalNoElseWorkflow',
+          span: SPAN,
+        },
         body: {
           kind: 'WorkflowBody',
           members: [
@@ -620,19 +404,20 @@ describe('WorkflowExecutor', () => {
               kind: 'WorkflowStepsDeclaration',
               steps: {
                 kind: 'WorkflowConditionalExpr',
-                condition: {
-                  kind: 'BooleanLiteral',
-                  value: false,
-                },
-                then: {
-                  kind: 'WorkflowPersonaRef',
-                  persona: { kind: 'Identifier', name: 'A' },
-                },
+                condition: { kind: 'BooleanLiteral', value: false, span: SPAN },
+                then: stepRef('A'),
                 else: null,
+                span: SPAN,
               },
+              span: SPAN,
             },
           ],
+          span: SPAN,
         },
+        decorators: [],
+        modifiers: [],
+        typeParameters: [],
+        span: SPAN,
       };
 
       const executor = new WorkflowExecutor();
@@ -665,43 +450,10 @@ describe('WorkflowExecutor', () => {
 
       const personas = new Map([['A', personaA]]);
 
-      const workflow: AST.WorkflowDeclaration = {
-        kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'ChoiceWorkflow' },
-        body: {
-          kind: 'WorkflowBody',
-          members: [
-            {
-              kind: 'WorkflowStepsDeclaration',
-              steps: {
-                kind: 'WorkflowChoiceExpr',
-                branches: [
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'A' },
-                      },
-                    },
-                  },
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'B' },
-                      },
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      };
+      const workflow = workflowWith(
+        'ChoiceWorkflow',
+        stepsExpression('WorkflowChoiceExpr', ['A', 'B'])
+      );
 
       const executor = new WorkflowExecutor();
       const result = await executor.execute(
@@ -715,21 +467,14 @@ describe('WorkflowExecutor', () => {
       expect(executor.getState()?.status).toBe('completed');
     });
 
-    test('falls back to second branch if first fails', async () => {
-      const provider = new MockProvider({
-        responses: ['Second branch'],
-        simulateErrors: false,
-      });
-
-      // B exists but A does not
+    test('refuses a branch that references an unknown persona instead of skipping it', async () => {
+      const provider = new MockProvider({ responses: ['Second branch'] });
       const personaB = createPersona('B', 'B', {}, provider);
-      personaB.activate();
-
       const personas = new Map([['B', personaB]]);
 
-      const workflow: AST.WorkflowDeclaration = {
+      const workflow = {
         kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'ChoiceFallbackWorkflow' },
+        id: { kind: 'Identifier', name: 'ChoiceMisconfigured', span: SPAN },
         body: {
           kind: 'WorkflowBody',
           members: [
@@ -737,33 +482,53 @@ describe('WorkflowExecutor', () => {
               kind: 'WorkflowStepsDeclaration',
               steps: {
                 kind: 'WorkflowChoiceExpr',
-                branches: [
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'A' },
-                      }, // Doesn't exist
-                    },
+                branches: ['Missing', 'B'].map((name) => ({
+                  kind: 'WorkflowPersonaRef',
+                  ref: {
+                    kind: 'PersonaReference',
+                    ref: { type: 'id', id: { kind: 'Identifier', name } },
+                    span: SPAN,
                   },
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'B' },
-                      }, // Exists
-                    },
-                  },
-                ],
+                })),
               },
             },
           ],
         },
-      };
+      } as unknown as AST.WorkflowDeclaration;
+
+      const result = await new WorkflowExecutor().execute(
+        workflow,
+        'input',
+        personas,
+        new Map()
+      );
+
+      expect(result.ok).toBe(false);
+      if (!result.ok)
+        expect(result.error).toBeInstanceOf(WorkflowConfigurationError);
+    });
+
+    test('falls back to second branch if first fails', async () => {
+      const provider = new MockProvider({
+        responses: ['Second branch'],
+        simulateErrors: false,
+      });
+
+      // A fails at execution time (provider error); B succeeds
+      const failing = new MockProvider({ simulateErrors: true, errorRate: 1 });
+      const personaA = createPersona('A', 'A', {}, failing);
+      const personaB = createPersona('B', 'B', {}, provider);
+      personaB.activate();
+
+      const personas = new Map([
+        ['A', personaA],
+        ['B', personaB],
+      ]);
+
+      const workflow = workflowWith(
+        'ChoiceFallbackWorkflow',
+        stepsExpression('WorkflowChoiceExpr', ['A', 'B'])
+      );
 
       const executor = new WorkflowExecutor();
       const result = await executor.execute(
@@ -796,25 +561,22 @@ describe('WorkflowExecutor', () => {
 
       const workflow: AST.WorkflowDeclaration = {
         kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'StatusWorkflow' },
+        id: { kind: 'Identifier', name: 'StatusWorkflow', span: SPAN },
         body: {
           kind: 'WorkflowBody',
           members: [
             {
               kind: 'WorkflowStepsDeclaration',
-              steps: {
-                kind: 'WorkflowPersonaRef',
-                ref: {
-                  kind: 'PersonaReference',
-                  ref: {
-                    type: 'id',
-                    id: { kind: 'Identifier', name: 'A' },
-                  },
-                },
-              },
+              steps: stepRef('A'),
+              span: SPAN,
             },
           ],
+          span: SPAN,
         },
+        decorators: [],
+        modifiers: [],
+        typeParameters: [],
+        span: SPAN,
       };
 
       const executor = new WorkflowExecutor();
@@ -847,25 +609,22 @@ describe('WorkflowExecutor', () => {
 
       const workflow: AST.WorkflowDeclaration = {
         kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'EventWorkflow' },
+        id: { kind: 'Identifier', name: 'EventWorkflow', span: SPAN },
         body: {
           kind: 'WorkflowBody',
           members: [
             {
               kind: 'WorkflowStepsDeclaration',
-              steps: {
-                kind: 'WorkflowPersonaRef',
-                ref: {
-                  kind: 'PersonaReference',
-                  ref: {
-                    type: 'id',
-                    id: { kind: 'Identifier', name: 'A' },
-                  },
-                },
-              },
+              steps: stepRef('A'),
+              span: SPAN,
             },
           ],
+          span: SPAN,
         },
+        decorators: [],
+        modifiers: [],
+        typeParameters: [],
+        span: SPAN,
       };
 
       const executor = new WorkflowExecutor();
@@ -893,28 +652,8 @@ describe('WorkflowExecutor', () => {
 
       const personas = new Map([['A', personaA]]);
 
-      const workflow: AST.WorkflowDeclaration = {
-        kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'FailWorkflow' },
-        body: {
-          kind: 'WorkflowBody',
-          members: [
-            {
-              kind: 'WorkflowStepsDeclaration',
-              steps: {
-                kind: 'WorkflowPersonaRef',
-                ref: {
-                  kind: 'PersonaReference',
-                  ref: {
-                    type: 'id',
-                    id: { kind: 'Identifier', name: 'NonExistent' }, // This persona doesn't exist!
-                  },
-                },
-              },
-            },
-          ],
-        },
-      };
+      // The persona does not exist: this test is about the refusal.
+      const workflow = workflowWith('FailWorkflow', stepRef('NonExistent'));
 
       const executor = new WorkflowExecutor();
       const result = await executor.execute(
@@ -945,43 +684,10 @@ describe('WorkflowExecutor', () => {
 
       const personas = new Map([['A', personaA]]);
 
-      const workflow: AST.WorkflowDeclaration = {
-        kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'AbortWorkflow' },
-        body: {
-          kind: 'WorkflowBody',
-          members: [
-            {
-              kind: 'WorkflowStepsDeclaration',
-              steps: {
-                kind: 'WorkflowSequenceExpr',
-                steps: [
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'A' },
-                      },
-                    },
-                  },
-                  {
-                    kind: 'WorkflowPersonaRef',
-                    ref: {
-                      kind: 'PersonaReference',
-                      ref: {
-                        type: 'id',
-                        id: { kind: 'Identifier', name: 'A' },
-                      },
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      };
+      const workflow = workflowWith(
+        'AbortWorkflow',
+        stepsExpression('WorkflowSequenceExpr', ['A', 'A'])
+      );
 
       const executor = new WorkflowExecutor();
 
@@ -997,8 +703,10 @@ describe('WorkflowExecutor', () => {
 
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error.message).toContain('abort');
+        expect(result.error).toBeInstanceOf(WorkflowCancelledError);
+        expect(result.error.message).toBe('Workflow cancelled');
       }
+      expect(executor.getState()?.status).toBe('cancelled');
     });
   });
 
@@ -1020,7 +728,7 @@ describe('WorkflowExecutor', () => {
 
       const workflow: AST.WorkflowDeclaration = {
         kind: 'WorkflowDeclaration',
-        id: { kind: 'Identifier', name: 'GroupWorkflow' },
+        id: { kind: 'Identifier', name: 'GroupWorkflow', span: SPAN },
         body: {
           kind: 'WorkflowBody',
           members: [
@@ -1028,20 +736,18 @@ describe('WorkflowExecutor', () => {
               kind: 'WorkflowStepsDeclaration',
               steps: {
                 kind: 'WorkflowGroupExpr',
-                expr: {
-                  kind: 'WorkflowPersonaRef',
-                  ref: {
-                    kind: 'PersonaReference',
-                    ref: {
-                      type: 'id',
-                      id: { kind: 'Identifier', name: 'A' },
-                    },
-                  },
-                },
+                expr: stepRef('A'),
+                span: SPAN,
               },
+              span: SPAN,
             },
           ],
+          span: SPAN,
         },
+        decorators: [],
+        modifiers: [],
+        typeParameters: [],
+        span: SPAN,
       };
 
       const executor = new WorkflowExecutor();

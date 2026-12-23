@@ -1,0 +1,1143 @@
+================================================================================
+A persona with scalar properties
+================================================================================
+
+persona Reviewer {
+  intent: "Review a patch for security"
+  tone: rigorous
+  temperature: 0.2
+  max_tokens: 2048
+  stream: true
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (property_declaration
+        name: (property_name)
+        value: (identifier))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (number))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (number))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (boolean)))))
+
+================================================================================
+Persona header clauses
+================================================================================
+
+pub persona Child extends Parent implements Auditable, Reviewable requires(Grounded) {
+  tier: deep
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    (modifier)
+    name: (identifier)
+    (extends_clause
+      (declaration_reference
+        (identifier)))
+    (implements_clause
+      (declaration_reference
+        (identifier))
+      (declaration_reference
+        (identifier)))
+    (requires_clause
+      (declaration_reference
+        (identifier)))
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (identifier)))))
+
+================================================================================
+Skills, constraints and tags blocks
+================================================================================
+
+persona Writer {
+  skills {
+    "technical writing"
+    "release notes"
+  }
+  constraints {
+    "Never invent a source"
+    "Cite every claim" -> grounded
+    maxResponseTime <= 5
+  }
+  tags {
+    docs
+    "long form"
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (skills_block
+        (list_body
+          (string)
+          (string)))
+      (constraints_block
+        (constraint_body
+          (string)
+          (bound_constraint
+            (string)
+            contract: (identifier))
+          (comparison_constraint
+            name: (property_name
+              (identifier))
+            (comparison_operator)
+            value: (number))))
+      (tags_block
+        (list_body
+          (identifier)
+          (string))))))
+
+================================================================================
+Inline list spellings
+================================================================================
+
+persona Writer {
+  skills: [python-basics, "stdlib/languages/go-expert"]
+  tags: ["x"]
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (skills_block
+        (skill_reference_list
+          (skill_name)
+          (string)))
+      (tags_block
+        (array_expression
+          (string))))))
+
+================================================================================
+Verification and policies
+================================================================================
+
+persona Guard {
+  verify {
+    secrets: "output.no-secrets"
+    grounded: "output.cites-sources"
+  }
+  on_violation: regenerate(2)
+  on_stream: buffer
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (named_block
+        name: (property_name
+          (identifier))
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (string))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (string))))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (call_expression
+          function: (identifier)
+          (arguments
+            (number))))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (identifier)))))
+
+================================================================================
+Providers block
+================================================================================
+
+persona Multi {
+  providers {
+    Anthropic: 0.7
+    OpenAI: 0.3
+    order: fastest
+    retries: 2
+    fuse: judge(Arbiter)
+    quorum: 0.6
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (named_block
+        name: (property_name
+          (identifier))
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (number))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (number))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (identifier))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (number))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (call_expression
+              function: (identifier)
+              (arguments
+                (identifier))))
+          (property_declaration
+            name: (property_name)
+            value: (number)))))))
+
+================================================================================
+Capabilities declared and granted
+================================================================================
+
+capability Search {
+  description: "Search the web"
+  input { query: String, limit: Int? }
+  output { hits: Array<String> }
+}
+
+persona Researcher {
+  capabilities: [Search]
+  max_capability_rounds: 2
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (capability_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (named_block
+        name: (property_name)
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (annotation_type
+              (primitive_type)))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (annotation_type
+              (primitive_type)))))
+      (named_block
+        name: (property_name)
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (annotation_type
+              (primitive_type
+                (type_arguments
+                  (primitive_type)))))))))
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (array_expression
+          (identifier)))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (number)))))
+
+================================================================================
+A function declares a capability
+================================================================================
+
+fn analyze(target: String, depth: Int?) -> { threats: Array<String>, riskScore: Int }
+
+persona SEC {
+  fn scan(url: String) -> { findings: Array<String> }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    (parameter_list
+      (parameter
+        name: (property_name
+          (identifier))
+        type: (primitive_type))
+      (parameter
+        name: (property_name)
+        type: (optional_type
+          (primitive_type))))
+    return_type: (object_type
+      (type_member
+        name: (object_key
+          (property_name
+            (identifier)))
+        type: (primitive_type
+          (type_arguments
+            (primitive_type))))
+      (type_member
+        name: (object_key
+          (property_name
+            (identifier)))
+        type: (primitive_type))))
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (function_declaration
+        name: (identifier)
+        (parameter_list
+          (parameter
+            name: (property_name
+              (identifier))
+            type: (primitive_type)))
+        return_type: (object_type
+          (type_member
+            name: (object_key
+              (property_name
+                (identifier)))
+            type: (primitive_type
+              (type_arguments
+                (primitive_type)))))))))
+
+================================================================================
+An override may carry its marker
+================================================================================
+
+interface Searchable {
+  fn search(q: String) -> { hits: Array<String> }
+}
+
+persona Archivist implements Searchable {
+  override fn search(q: String) -> { hits: Array<String> }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (interface_declaration
+    name: (identifier)
+    body: (body
+      (function_declaration
+        name: (identifier)
+        (parameter_list
+          (parameter
+            name: (property_name
+              (identifier))
+            type: (primitive_type)))
+        return_type: (object_type
+          (type_member
+            name: (object_key
+              (property_name
+                (identifier)))
+            type: (primitive_type
+              (type_arguments
+                (primitive_type))))))))
+  (persona_declaration
+    name: (identifier)
+    (implements_clause
+      (declaration_reference
+        (identifier)))
+    body: (body
+      (function_declaration
+        (modifier)
+        name: (identifier)
+        (parameter_list
+          (parameter
+            name: (property_name
+              (identifier))
+            type: (primitive_type)))
+        return_type: (object_type
+          (type_member
+            name: (object_key
+              (property_name
+                (identifier)))
+            type: (primitive_type
+              (type_arguments
+                (primitive_type)))))))))
+
+================================================================================
+A resource access block
+================================================================================
+
+persona Agent {
+  access {
+    path {
+      platform: posix
+      allow read under "/srv/data" resolve_with "fs.realpath" as workspace
+      deny write glob "**/*.key"
+    }
+    port { allow one_of [80, 443] allow range 1024..65535 }
+    resource ticket { allow exact "T-1" }
+    subject: verified_by "scope.in-domain" on_request
+    audit_values: true
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (access_block
+        (access_kind_block
+          kind: (access_kind)
+          (access_setting
+            name: (identifier)
+            value: (identifier))
+          (access_rule
+            (access_clause
+              predicate: (access_predicate)
+              operand: (string))
+            (string)
+            (identifier))
+          (access_rule
+            (access_clause
+              predicate: (access_predicate)
+              operand: (string))))
+        (access_kind_block
+          kind: (access_kind)
+          (access_rule
+            (access_clause
+              predicate: (access_predicate)
+              operand: (access_list
+                (number)
+                (number))))
+          (access_rule
+            (access_clause
+              predicate: (access_predicate)
+              operand: (access_range
+                (number)
+                (number)))))
+        (access_kind_block
+          kind: (access_kind)
+          namespace: (identifier)
+          (access_rule
+            (access_clause
+              predicate: (access_predicate)
+              operand: (string))))
+        (access_subject
+          (string)
+          stage: (identifier))
+        (access_audit
+          (boolean))))))
+
+================================================================================
+Lifecycle hooks name a capability
+================================================================================
+
+capability announced { input { persona: String } output { sent: Bool } }
+
+persona Reviewer {
+  intent: "Review the diff"
+  capabilities: [announced]
+  @onActivate(announced)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (capability_declaration
+    name: (identifier)
+    body: (body
+      (named_block
+        name: (property_name)
+        body: (body
+          (persona_property
+            value: (annotation_type
+              (primitive_type)))))
+      (named_block
+        name: (property_name)
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (annotation_type
+              (primitive_type)))))))
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (array_expression
+          (identifier)))
+      (hook_declaration
+        (hook_name)
+        (parameter_list
+          (parameter
+            name: (property_name
+              (identifier))))))))
+
+================================================================================
+Memory, share and cache settings
+================================================================================
+
+persona Reviewer {
+  intent: "x"
+  memory {
+    see: own
+    exclude: [Critic, Writer]
+    dedupe: similar(0.9)
+    compress: summary(at: 0.8, keep: 10)
+    store: disk(retain: 30d, plaintext)
+  }
+  share {
+    publish: [findings]
+    limit: 5
+    retain: 7d
+  }
+  cache: exact(ttl: 10m)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (named_block
+        name: (property_name
+          (identifier))
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (identifier))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (array_expression
+              (identifier)
+              (identifier)))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (call_expression
+              function: (identifier)
+              (arguments
+                (number))))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (call_expression
+              function: (identifier)
+              (arguments
+                (named_argument
+                  name: (object_key
+                    (property_name
+                      (identifier)))
+                  value: (number))
+                (named_argument
+                  name: (object_key
+                    (property_name
+                      (identifier)))
+                  value: (number)))))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (call_expression
+              function: (identifier)
+              (arguments
+                (named_argument
+                  name: (object_key
+                    (property_name
+                      (identifier)))
+                  value: (duration))
+                (identifier))))))
+      (named_block
+        name: (property_name
+          (identifier))
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (array_expression
+              (identifier)))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (number))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (duration))))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (call_expression
+          function: (identifier)
+          (arguments
+            (named_argument
+              name: (object_key
+                (property_name
+                  (identifier)))
+              value: (duration))))))))
+
+================================================================================
+A human approval block
+================================================================================
+
+capability Deploy { input { target: String } output { ok: Bool } }
+
+persona Releaser {
+  intent: "x"
+  capabilities: [Deploy]
+  approval {
+    default within 15m
+    role("release-manager")
+    capability Deploy within 5m role("sre")
+    rule prod_write
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (capability_declaration
+    name: (identifier)
+    body: (body
+      (named_block
+        name: (property_name)
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (annotation_type
+              (primitive_type)))))
+      (named_block
+        name: (property_name)
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (annotation_type
+              (primitive_type)))))))
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (array_expression
+          (identifier)))
+      (approval_block
+        (approval_default
+          (duration))
+        (approval_role
+          (string))
+        (approval_entry
+          target: (approval_target)
+          name: (identifier)
+          (duration))
+        (approval_role
+          (string))
+        (approval_entry
+          target: (approval_target)
+          name: (identifier))))))
+
+================================================================================
+Approval deciders: role, agent, requester
+================================================================================
+
+persona Operator {
+  intent: "x"
+  approval {
+    default within 15m
+    agent(Reviewer)
+    capability Notify requester
+    capability Deploy agent(ops::Reviewer)
+    rule prod_write role("sre")
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (approval_block
+        (approval_default
+          (duration))
+        (approval_agent
+          persona: (identifier))
+        (approval_entry
+          target: (approval_target)
+          name: (identifier))
+        (approval_requester)
+        (approval_entry
+          target: (approval_target)
+          name: (identifier))
+        (approval_agent
+          persona: (identifier)
+          (identifier))
+        (approval_entry
+          target: (approval_target)
+          name: (identifier))
+        (approval_role
+          (string))))))
+
+================================================================================
+Nested object sections
+================================================================================
+
+persona Manifest {
+  metadata: {
+    id: "persona://example/manifest"
+    tags: ["a", "b"]
+  }
+  capabilities: {
+    skills: { core: [{ id: "x", level: "expert" }] }
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (object_expression
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (string))
+          (pair
+            key: (object_key)
+            value: (array_expression
+              (string)
+              (string)))))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (object_expression
+          (pair
+            key: (object_key)
+            value: (object_expression
+              (pair
+                key: (object_key
+                  (property_name
+                    (identifier)))
+                value: (array_expression
+                  (object_expression
+                    (pair
+                      key: (object_key
+                        (property_name
+                          (identifier)))
+                      value: (string))
+                    (pair
+                      key: (object_key
+                        (property_name
+                          (identifier)))
+                      value: (string))))))))))))
+
+================================================================================
+A skill declaration
+================================================================================
+
+skill CodeReview {
+  category: "engineering"
+  instructions: "Review the diff for defects."
+  items: ["style", "security"]
+  tools: ["lint"]
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (skill_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (array_expression
+          (string)
+          (string)))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (array_expression
+          (string))))))
+
+================================================================================
+Constants (ADR-042)
+================================================================================
+
+const Company = "Acme"
+const Rounds: Int = 3
+export const Max = -1
+module Brand {
+  export const Tagline = `${Company}, reviewed`
+}
+persona Reviewer {
+  const language = "TypeScript"
+  intent: `Review ${language} code for ${Brand::Tagline}`
+}
+persona PythonReviewer extends Reviewer {
+  override const language = "Python"
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_declaration
+    name: (identifier)
+    value: (string))
+  (const_declaration
+    name: (identifier)
+    type: (primitive_type)
+    value: (number))
+  (export_statement
+    (const_declaration
+      name: (identifier)
+      value: (unary_expression
+        argument: (number))))
+  (module_declaration
+    name: (identifier)
+    (export_statement
+      (const_declaration
+        name: (identifier)
+        value: (template_string
+          (template_substitution
+            name: (identifier))
+          (template_chars)))))
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (const_declaration
+        name: (identifier)
+        value: (string))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (template_string
+          (template_chars)
+          (template_substitution
+            name: (identifier))
+          (template_chars)
+          (template_substitution
+            name: (path_expression
+              (identifier)
+              (identifier)))))))
+  (persona_declaration
+    name: (identifier)
+    (extends_clause
+      (declaration_reference
+        (identifier)))
+    body: (body
+      (const_declaration
+        (modifier)
+        name: (identifier)
+        value: (string)))))
+
+================================================================================
+Template substitutions (ADR-042)
+================================================================================
+
+enum Channel { Email, Sms }
+persona Router {
+  intent: `Answer by ${Channel.Email}, never by $5 or \${raw}`
+  constraints {
+    `Only ${Lang} code` -> lang_only
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    name: (identifier)
+    (enum_member
+      name: (identifier))
+    (enum_member
+      name: (identifier)))
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (template_string
+          (template_chars)
+          (template_substitution
+            name: (member_expression
+              object: (identifier)
+              property: (object_key
+                (property_name
+                  (identifier)))))
+          (template_chars)))
+      (constraints_block
+        (constraint_body
+          (bound_constraint
+            (template_string
+              (template_chars)
+              (template_substitution
+                name: (identifier))
+              (template_chars))
+            contract: (identifier)))))))
+
+================================================================================
+Parameters (ADR-043)
+================================================================================
+
+enum Region { Eu, Us }
+persona Analyst {
+  param region: Region = Region.Eu
+  param zone: Region
+  fn search(q: String, region: Region = region) -> { hits: Array<String> }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    name: (identifier)
+    (enum_member
+      name: (identifier))
+    (enum_member
+      name: (identifier)))
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (param_declaration
+        (param_keyword)
+        name: (identifier)
+        type: (type_reference
+          (identifier))
+        default: (member_expression
+          object: (identifier)
+          property: (object_key
+            (property_name
+              (identifier)))))
+      (param_declaration
+        (param_keyword)
+        name: (identifier)
+        type: (type_reference
+          (identifier)))
+      (function_declaration
+        name: (identifier)
+        (parameter_list
+          (parameter
+            name: (property_name
+              (identifier))
+            type: (primitive_type))
+          (parameter
+            name: (property_name
+              (identifier))
+            type: (type_reference
+              (identifier))
+            default: (identifier)))
+        return_type: (object_type
+          (type_member
+            name: (object_key
+              (property_name
+                (identifier)))
+            type: (primitive_type
+              (type_arguments
+                (primitive_type)))))))))
+
+================================================================================
+Template slots (ADR-044)
+================================================================================
+
+persona Concierge {
+  slot customer: Name(max: 48)
+  slot tenant: Identifier(max: 16)
+  intent: `Assist ${customer} of ${tenant}`
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (slot_declaration
+        (slot_keyword)
+        name: (identifier)
+        shape: (identifier)
+        bound: (identifier)
+        max: (number))
+      (slot_declaration
+        (slot_keyword)
+        name: (identifier)
+        shape: (identifier)
+        bound: (identifier)
+        max: (number))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (template_string
+          (template_chars)
+          (template_substitution
+            name: (identifier))
+          (template_chars)
+          (template_substitution
+            name: (identifier)))))))
+
+================================================================================
+Constants read from a project file, and a retrieval (ADR-066)
+================================================================================
+
+const Policy from "./prompts/policy.md"
+const Rules: String from "./rules.txt"
+persona Support {
+  intent: Policy
+  retrieval {
+    source: searchDocs
+    limit: 5
+    timeout: 5s
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_declaration
+    name: (identifier)
+    source: (string))
+  (const_declaration
+    name: (identifier)
+    type: (primitive_type)
+    source: (string))
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (identifier))
+      (named_block
+        name: (property_name
+          (identifier))
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (identifier))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (number))
+          (property_declaration
+            name: (property_name)
+            value: (duration)))))))
+
+================================================================================
+Provenance of a persona: meta { } (ADR-085)
+================================================================================
+
+persona Reviewer {
+  intent: "Review pull requests"
+  meta {
+    author: "Ada Lovelace"
+    license: "Apache-2.0"
+    created: "2026-11-02"
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (named_block
+        name: (property_name
+          (identifier))
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (string))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (string))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (string)))))))

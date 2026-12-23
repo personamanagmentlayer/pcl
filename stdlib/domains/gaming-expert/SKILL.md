@@ -7,6 +7,7 @@ description: >-
   game development, Unity or Unreal, gameplay mechanics, multiplayer netcode, game
   analytics, or in-game monetization.
 category: domains
+license: Apache-2.0
 tags:
   [
     gaming,

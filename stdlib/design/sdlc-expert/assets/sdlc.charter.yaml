@@ -1,0 +1,604 @@
+# =============================================================================
+# sdlc.charter.yaml — the machine-readable life-cycle charter
+# =============================================================================
+#
+# WHY THIS FILE EXISTS
+#
+#   Most of what the nine gates ask cannot be decided from repository contents.
+#   "Has the rollback been executed outside production?" "Does at least one
+#   measure come from a perception survey?" "Who may bypass branch protection,
+#   and was that list reviewed this quarter?" No file in the repository answers
+#   those. So the team declares them here, in version control, and
+#   `scripts/audit_sdlc.py` audits the declaration alongside the repository —
+#   including this file's own staleness, its missing fields, and the places
+#   where it contradicts what the repository actually shows.
+#
+#   The distinction the harness keeps, and you should too: a repo-sourced check
+#   verifies a FACT. A charter-sourced check verifies a CLAIM. A claim is worth
+#   something — it is dated, owned, reviewable and diffable — but it is not
+#   evidence. Where a claim and a fact disagree, the harness reports an error,
+#   because a control you claimed but never ran is worse than one you never
+#   claimed (`references/compliance.md` §6).
+#
+# HOW TO USE IT
+#
+#   1. Copy to the repository root as `sdlc.charter.yaml` (or `.sdlc/charter.yaml`,
+#      or `docs/sdlc.charter.yaml` — the harness searches all three).
+#   2. Replace every `<placeholder>`. A placeholder left in place is a finding.
+#   3. Delete nothing structural. A section you do not need is still declared,
+#      with a value saying so, because "we decided not to" and "nobody decided"
+#      are different facts and only one of them is a charter.
+#   4. Run `python scripts/audit_sdlc.py . --risk <your default class>`.
+#   5. Review it on `review_period_days`. The date below is checked.
+#
+#   Conventions: dates are ISO `YYYY-MM-DD`, quoted. SLSA and ASVS levels are
+#   written with their prefix — `Build L2`, `ASVS L2` — because a bare `L2` in
+#   this skill is invariant L2, not a standard's level.
+#
+#   The worked example throughout is the billing platform's **invoice service**,
+#   the same one the references use. Replace it wholesale; do not edit around it.
+# =============================================================================
+
+schema_version: 1          # Integer. Bump only when assets/sdlc.charter.schema.json changes shape.
+
+# -----------------------------------------------------------------------------
+# charter — this document's own governance (L1)
+# -----------------------------------------------------------------------------
+# A charter nobody reviews describes the pipeline you had, not the one that runs.
+# `govern.md` §7 gives the decay test: does it describe the pipeline that runs?
+charter:
+  owner: "Priya Raman (Head of Billing Platform)"   # A named person, not a team. Someone answers for it.
+  last_reviewed: "2026-09-01"                       # Good value: within review_period_days of today. → CH006
+  review_period_days: 180                           # Good value: 90 at R3-R4, 180 at R0-R2. Never > 365.
+  next_review_trigger: "a gate added, removed or re-scoped; a risk class redefined"
+
+# -----------------------------------------------------------------------------
+# product — what this charter governs (L1)
+# -----------------------------------------------------------------------------
+product:
+  name: "invoice-service"                            # The service or product this charter covers.
+  repository: "github.com/acme/invoice-service"
+  owner_team: "billing-platform"                     # The accountable team (L12).
+  owner_person: "Priya Raman"                        # The named accountable person in it. "The team" is not an owner.
+  escalation: "billing-platform-oncall (PagerDuty schedule BILL-P1)"
+  artefact: "ghcr.io/acme/invoice-service"           # What the pipeline publishes. Named by digest, never by tag.
+  default_risk_class: "R2"                           # R0-R4. The system's DEFAULT; any change's own properties
+                                                     # override it upward, never downward (lifecycle-models.md §8).
+  traceable_origin_required: true                    # L1 — every demand names a customer, incident, regulation
+                                                     # or measured outcome. `false` here is a declaration that
+                                                     # you accept anonymous work; the harness will say so.
+
+# -----------------------------------------------------------------------------
+# lifecycle — the model chosen, and why (L2)
+# -----------------------------------------------------------------------------
+# One of: continuous-flow | iterative | release-train | v-model.
+# Choose on the drivers in `references/lifecycle-models.md` §4 — batch size,
+# reversibility, evidence obligation — not on methodology identity.
+lifecycle:
+  model: "continuous-flow"
+  rationale: "Deployment cost near zero, full reversibility in minutes, pipeline evidence satisfies audit."
+  phases_in_use: ["Intake", "Specify", "Design", "Build", "Verify", "Release", "Operate", "Learn", "Retire"]
+  gate_names: ["Committed", "Specified", "Designed", "Merged", "Releasable", "Deployed", "Supported", "Learned", "Disposed"]
+  gate_return_rate_tracked: true                     # lifecycle-models.md §6 — a gate that has never sent
+                                                     # anything back measures nothing. Chart the rate.
+  mixed_cadences:                                    # Optional. Where one repository runs two cadences and why.
+    - component: "payment-rails-connector"
+      model: "release-train"
+      reason: "Partner certification window; reversibility driver differs from the invoice service."
+
+# -----------------------------------------------------------------------------
+# risk_policy — the ceremony dial (L2)
+# -----------------------------------------------------------------------------
+# All five classes R0-R4 must be present, even the ones you believe you never
+# use: a class with no policy is a class someone will assign under pressure.
+# Definitions are `references/lifecycle-models.md` §5 — do not redefine them
+# here, declare what each one COSTS in your organisation.
+#
+# Per class:
+#   gates      — which of the nine gates are enforced. R0 may skip Specify/Design/Learn.
+#   approvals  — integer count of human approvals required to merge.
+#   reviewers  — the constraint on WHO, not just how many (build-pipeline.md §2).
+#   evidence   — the artefacts that must exist for the gate to pass.
+#   agent      — what an agent may do unsupervised at this class (L17, ai-in-sdlc.md §3).
+risk_policy:
+  R0:
+    gates: ["Merged", "Deployed"]
+    approvals: 0
+    reviewers: "any maintainer, or none under the automated-change policy"
+    evidence: ["pipeline-run", "change-record"]
+    agent: "unsupervised: formatting, lint, docs, pinned-range dependency bumps, test-only additions; merge may be automated when CI is green"
+  R1:
+    gates: ["Merged", "Releasable", "Deployed"]
+    approvals: 1
+    reviewers: "CODEOWNERS of the touched path"
+    evidence: ["pipeline-run", "change-record", "tests-for-changed-behaviour", "scan-results"]
+    agent: "draft: single-module implementation against a stated spec and existing tests; human review before merge"
+  R2:
+    gates: ["Committed", "Specified", "Designed", "Merged", "Releasable", "Deployed", "Supported", "Learned", "Retire"]
+    approvals: 1
+    reviewers: "code owner, not the author's pair; design note linked from the PR"
+    evidence: ["spec-with-acceptance-criteria", "adr", "contract-diff", "test-evidence", "sbom", "signature", "change-record"]
+    agent: "draft only: may open a PR for a cross-module change, may not merge"
+  R3:
+    gates: ["Committed", "Specified", "Designed", "Merged", "Releasable", "Deployed", "Supported", "Learned", "Retire"]
+    approvals: 2
+    reviewers: "one approver outside the authoring team; named approver for migration and rollback"
+    evidence: ["r2-evidence", "migration-plan", "forward-compatible-window", "rehearsed-rollback", "security-review"]
+    agent: "draft under a scoped, time-bounded envelope; no schema, authz, infrastructure or dependency changes"
+  R4:
+    gates: ["Committed", "Specified", "Designed", "Merged", "Releasable", "Deployed", "Supported", "Learned", "Retire"]
+    approvals: 2
+    reviewers: "named change authority accountable for the risk not the schedule; one reviewer independent of delivery"
+    evidence: ["r3-evidence", "regulator-mapped-controls", "dual-approval", "production-like-dry-run", "support-and-eol-dates"]
+    agent: "nothing unsupervised: may propose, may not author the merged change"
+  self_classification_allowed_up_to: "R2"            # Nobody classifies their own R3 or R4 alone
+                                                     # (lifecycle-models.md §5, rule 2).
+  revisable: "upward by evidence, never downward by deadline"
+
+# -----------------------------------------------------------------------------
+# environments — and the parity statement (L10)
+# -----------------------------------------------------------------------------
+# Environments differ only in configuration and data, never in build. The
+# parity_statement is the sentence you would defend to an auditor; the
+# differences list is what you have consciously accepted.
+environments:
+  parity_statement: "The same artefact digest runs in every environment. Only endpoint configuration, credential scope, replica count and data differ. No code path is selected by environment name."
+  production_data_in_lower_environments: false       # `true` here is a finding, not a configuration
+                                                     # (release-deploy.md §9, L11).
+  synthetic_data_source: "tools/gen-invoice-fixtures — generated to production's cardinality and distribution"
+  preview_environments_ttl_hours: 72                 # Ephemeral per-PR environments. 0 = none.
+  list:
+    - name: "preview"
+      purpose: "one per pull request, destroyed on merge or at TTL"
+      promotes_from: "none — built from the PR digest"
+      declared_differences: ["single replica", "sandbox tax provider", "synthetic data"]
+    - name: "staging"
+      purpose: "the environment a production deploy is promoted FROM"
+      promotes_from: "trunk build"
+      declared_differences: ["3 replicas against production's 12", "sandbox payment provider", "synthetic data at 5% of production cardinality"]
+    - name: "production"
+      purpose: "serves customers"
+      promotes_from: "staging, by digest, with no build step"
+      declared_differences: []
+
+# -----------------------------------------------------------------------------
+# branching — the trunk policy (L6)
+# -----------------------------------------------------------------------------
+# The single most predictive variable is branch lifetime. Declare the cap, and
+# mean it: a branch over the defect threshold is filed as a defect, with an
+# owner and a date (build-pipeline.md §1).
+branching:
+  model: "trunk-based"                               # trunk-based | release-branch | gitflow
+  trunk: "main"
+  max_branch_age_days: 2                             # Good value: 2. Over 7 is a defect at any model. → BP001
+  branch_age_defect_threshold_days: 7
+  trunk_always_releasable: true                      # L6. `false` is a declaration that trunk is not
+                                                     # releasable, which makes every other gate optional.
+  signed_commits_required: true                      # L1, L17 — attributable authorship, agents included.
+                                                     # If true, the harness looks for the ruleset that
+                                                     # enforces it and reports a contradiction if absent. → CH010
+  linear_history_required: true
+  force_push_blocked: true
+  merge_queue: true                                  # If true, every required workflow must also trigger on
+                                                     # `merge_group`, or the queue stalls (build-pipeline.md §2).
+  ruleset_config: ".github/rulesets/trunk.json"      # Where the protection lives AS CODE. A protection that
+                                                     # exists only in a settings UI cannot be reviewed in a diff.
+  bypass_actors:                                     # Named automation only. A human here is a standing
+    - actor: "release-bot (Integration)"             # exception with no expiry. → BP003
+      reason: "applies the generated version bump commit after release-please"
+      mode: "pull_request"
+  bypass_actors_last_reviewed: "2026-07-15"          # Quarterly. Older than 100 days is a finding. → BP003
+  long_lived_branches_open: 0                        # Count today. Non-zero means each is filed as a defect.
+
+# -----------------------------------------------------------------------------
+# pipeline — the only legitimate path from a commit to a production artefact (L3)
+# -----------------------------------------------------------------------------
+# A pipeline slower than the developer's patience will be worked around, and
+# every workaround is worse than the slow pipeline. Treat p90 wall time as a
+# service level (build-pipeline.md §3).
+pipeline:
+  definition: ".github/workflows/pipeline.yml"
+  stages: ["fast", "verify", "package"]              # Fast feedback <3 min · build <5 · verify <10 · package/attest/publish <7
+  p90_pr_to_mergeable_minutes: 12                    # Budget: under 15 at p90. A breach is treated as a defect. → BP006
+  p90_charted_at: "metrics/pipeline_p90.sql"         # Charted, not remembered.
+  blocking_gates: ["build", "unit-tests", "integration-tests", "lint", "types",
+                   "secret-scan", "licence", "sbom", "provenance", "signature"]
+  advisory_gates: ["sast", "mutation-score"]         # A check that neither blocks nor is read is cost with no
+                                                     # control — promote it or delete it (build-pipeline.md §7).
+  build_once_promote_by_digest: true                 # One commit, one artefact, one digest through every
+                                                     # environment (L3, L10). → BP007
+  network_in_build_step: false                       # A build that reaches the internet can produce a different
+                                                     # artefact tomorrow, and you will not know which one ran. → BP008
+  cache_keys_from: "lockfile hash only"              # Never a branch name, never `latest`. A cache must never
+                                                     # change the output, only make it arrive sooner. → BP011
+  deploy_requires_pipeline_artefact: true            # Admission refuses anything the pipeline did not build. → BP012
+  break_glass_path: "none"                           # Answer BP012 last and most carefully. Most organisations
+  break_glass_last_tested: "none"                    # find exactly one such path, it is called "the emergency
+                                                     # procedure", and nobody has tested it since it was written.
+                                                     # If you have one, name it and give it a tested date.
+
+# -----------------------------------------------------------------------------
+# release — strategy, versioning, rollback (L7, L8, L9)
+# -----------------------------------------------------------------------------
+release:
+  deploy_is_not_release: true                        # L7. If false, every marketing date is a deploy date.
+  versioning: "semver"                               # semver | calver | digest-only (release-deploy.md §2)
+  version_automation: "release-please-action@v5"     # A hand-typed version is a typo waiting for a release night.
+  compatibility_policy: "A breaking change to a published interface is at least R3 and may not ship without a declared deprecation window."
+  deprecation_window_days: 180                       # L16. The window declared BEFORE the breaking change ships.
+  release_notes_generated_from: "change-record"      # Not "written from memory". → RD004
+  channels: ["alpha", "beta", "rc", "stable"]
+  promote_by: "digest"                               # Never "rebuild". L3.
+
+  strategy: "canary"                                 # recreate | rolling | blue-green | canary | shadow | progressive
+  canary:
+    metric: "invoice_issue_errors_total error ratio, and p99 invoice_issue_duration, per version"
+    threshold: "error ratio > 1% or p99 > 3s aborts the rollout"
+    bake_window_minutes: 20                          # Must be long enough that the metric MOVES. A canary with
+                                                     # no metric that moves in the window is a slow rolling deploy.
+    steps: ["5% for 10m", "25% for 10m", "50%, then wait for a human"]
+    controller: "argo-rollouts"
+
+  flags:
+    register: "config/flags.yaml"                    # Where flags live, with owner and expiry, in code. → RD006
+    expiry_enforced_by: ".github/workflows/flag-expiry.yml"
+    default_safe_when_provider_down: true            # The flag provider is a dependency. Decide its failure mode.
+    evaluation_bucket_key: "account_id"              # Stable key, not request id (release-deploy.md §5).
+
+  migrations:
+    pattern: "expand-contract"                       # The only pattern that makes rolling and canary legal.
+    expand_only_per_deploy: true                     # The contract step is a separate, later deploy. → RD007
+    backfills_are_jobs: true                         # Batched, idempotent, resumable, emitting progress. → RD008
+    lock_timeout: "3s"
+    irreversible_steps_declared_in: "docs/migrations/"  # Each with a verified backup and a TIMED restore. → RD009
+
+  rollback:                                          # L8 — five fields, and a plan missing one is prose.
+    trigger: "invoice_issue_errors_total error ratio > 2% over 5 min, or p99 issue latency > 3s, or any failed payment reconciliation"
+    decider: "the on-call engineer, alone, without escalation"
+    command: "kubectl rollout undo deploy/invoice-service --to-revision=<n> && kubectl rollout status deploy/invoice-service --timeout=5m"
+    time_to_safe_minutes: 4                          # Flag flip: 90s. Rollout: 4 min. Measured, not guessed.
+    cannot_be_undone: "rows written by the new code into total_minor; emails already sent; webhooks already delivered to customers"
+    forward_fix_only: false                          # `true` when the change destroys information or an external
+                                                     # party has consumed the output (release-deploy.md §7).
+    last_rehearsed: "2026-08-28"                     # THE field. Executed outside production, with a date.
+                                                     # Stale or absent is the finding you meet at 02:00. → RD011
+    rehearsal_environment: "staging"
+    rehearsal_period_days: 90                        # How often the rehearsal must be repeated. → RD011
+
+  change_record:                                     # L9 — emitted by the pipeline, never typed by a human.
+    emitted_by: ".github/workflows/pipeline.yml (deploy job)"
+    store: "append-only object store, s3://acme-change-records/, plus the GitHub Deployments API"
+    fields: ["change_id", "digest_before", "digest_after", "commit_range", "environment", "risk_class",
+             "actor", "authorship_class", "approvers", "started_at", "finished_at", "strategy",
+             "final_traffic_weight", "verification_result", "rollback_outcome", "linked_incident"]
+    retention: "7 years"                             # Same artefact as compliance evidence (L13). Never build
+                                                     # a second, parallel record for auditors.
+
+# -----------------------------------------------------------------------------
+# supply_chain — what must be true of an artefact before it runs (L3, L4, L5)
+# -----------------------------------------------------------------------------
+# Levels are written with their prefix: `Build L2`, `Source L3`. A bare L3 in
+# this skill is the invariant "nothing reaches production the pipeline did not
+# build" — not SLSA's hardened-build level.
+supply_chain:
+  slsa_build_level: "Build L2"                       # Build L0 | Build L1 | Build L2 | Build L3.
+                                                     # Claim what your PLATFORM does, not what you want.
+  slsa_build_level_rationale: "GitHub-hosted runners, Sigstore keyless signing, platform-held key. Build L3 needs ephemeral runners with no tenant access to signing material — a platform decision not yet taken."
+  slsa_source_level: "Source L3"                     # Source L1-L4. Most teams are at L2-L3 and have never claimed it.
+  reproducibility_rung: 3                            # 1 pinned toolchain · 2 frozen lockfile · 3 hermetic build,
+                                                     # one build per commit · 4 SOURCE_DATE_EPOCH + normalisation
+                                                     # · 5 verified rebuild. State the rung HONESTLY (BP009).
+                                                     # Claiming rung 5 from rung 2 is the failure mode.
+  rebuild_and_compare: "nightly, .github/workflows/reproducibility.yml"   # "none" is an acceptable value at rung ≤3.
+  sbom_format: "cyclonedx-1.7"                       # cyclonedx-1.7 | spdx-3.0.1. Emit one canonically, convert on demand.
+  sbom_generated_at: "build"                         # build | post-build. Build-time beats post-build, and it is
+                                                     # not close (supply-chain.md §4.2).
+  sbom_attached_to: "digest (OCI referrers)"         # Not "a CI job artefact that expires in 90 days".
+  signing: "sigstore-keyless"                        # sigstore-keyless | cosign-key | gpg | none
+  provenance_predicate: "https://slsa.dev/provenance/v1"
+  provenance_verified_at: "admission"                # admission | ci-only | none. Anything but `admission` means
+                                                     # the attestation is decoration (supply-chain.md §3.4). → SC004
+  admission_policy: "k8s/policies/require-slsa-provenance.yaml"
+  verification_asserts: ["subject-digest", "signer-identity", "builder-id", "external-parameters"]
+                                                     # Skip external-parameters and anyone who can open a PR
+                                                     # can produce provenance that passes the other three.
+  lockfile: "uv.lock"                                # The committed lockfile. → SC005, CH011
+  frozen_install_command: "uv sync --frozen"
+  licence_policy: "policy/licences.allow"            # An ALLOWLIST enforced in CI, with an exceptions file
+                                                     # naming an owner and an expiry. → SC008
+  dependency_update_automation: "dependabot"         # dependabot | renovate | none. → SC007
+  dependency_update_batching: "weekly, grouped by ecosystem; security updates never batched with routine ones"
+  vex_format: "openvex"                              # openvex | cyclonedx-vex | csaf | none. → SC009
+  vex_emitted_by: "the triage decision, attached to the digest"
+  internal_proxy: "artifactory.acme.internal (all public registries proxied, with retention)"
+  immutable_tags: true
+  vulnerability_sla:                                 # supply-chain.md §6 — triage by reachability, not CVSS alone.
+    kev_or_exploited: "triage 4h, fix in production 24h, incident path"
+    critical_reachable: "triage 24h, fix 7 days"
+    high_reachable: "triage 3 working days, fix 30 days"
+    not_reachable: "triage 10 working days, VEX not_affected with a justification, re-evaluate next release"
+
+# -----------------------------------------------------------------------------
+# security — posture, not aspiration (L11, L14)
+# -----------------------------------------------------------------------------
+security:
+  data_classification: ["customer-pii", "financial-records", "billing-identifiers", "payment-references"]
+  asvs_level: "ASVS L2"                              # ASVS L1 | ASVS L2 | ASVS L3. A FUNCTION of the data
+                                                     # classification, not of ambition (security.md §3):
+                                                     #   public/synthetic only          → ASVS L1  (R0-R1)
+                                                     #   customer PII, financial records → ASVS L2  (R2-R3)
+                                                     #   payment credentials, funds movement → ASVS L3 (R3-R4)
+  asvs_rationale: "Holds customer names, tax identifiers and payment references but never payment credentials and never moves funds itself; the processor holds the credentials."
+  asvs_verification_record: "docs/security/asvs-l2-verification.md"
+  asvs_verified_on: "2026-08-19"                     # Dated THIS release cycle, or the level is a claim. → SEC010
+  threat_model: "docs/security/threat-model.md"      # The output is a list of accepted risks and mitigations,
+  threat_model_last_reviewed: "2026-07-30"           # each with a named owner — not a diagram. → SEC006
+  threat_model_rerun_triggers: ["new trust boundary", "new data class", "new external integration",
+                                "authn or authz change", "tenancy model change", "an incident in this service"]
+  threat_model_independently_reviewed: false         # Required at R4 (SEC014). Honest `false` beats a claim.
+  scanners: ["secret", "sast", "sca", "iac", "container", "dast"]      # fuzzing added at R3 (SEC013).
+  secret_scanning: "push-protection + CI on full history"              # Blocks at EVERY risk class. → SEC002
+  secrets_source: "workload identity via the secret manager; no static keys, none in image, env dump or log"
+  sast_blocking: "high-severity rules only; the rest warn (the noise problem, security.md §7)"
+  scanner_baseline: "policy/sast-baseline.json"      # The baseline/ratchet technique. It may never GROW.
+  pen_test_cadence_months: 24                        # none at R0-R1 · 24 at R2 · 12 at R3 · 12 + red team at R4
+  pen_test_last: "2026-02-17"
+  pen_test_scope: "authenticated, credentials at every privilege level, object-level authorisation across tenants"
+  security_txt: ".well-known/security.txt"           # RFC 9116. Contact and Expires at minimum. → SEC012, CM005
+  disclosure_policy: "SECURITY.md"
+  disclosure_ack_sla_days: 3
+  disclosure_publication_window_days: 90
+  security_alerts_runbook_dir: "runbooks/security/"  # The §9 minimum signal set, each with a runbook. → SEC009
+  object_level_authz_tests: "tests/security/test_object_authz.py"      # At least one test per protected resource. → SEC007
+
+# -----------------------------------------------------------------------------
+# compliance — obligation → control → automatically produced evidence (L13)
+# -----------------------------------------------------------------------------
+# The test for every row: who produces the evidence, and would it exist if
+# nobody were watching? If the honest answer is "an engineer, on request", the
+# control is not implemented — it is scheduled.
+#
+# `produced_by` must name a MECHANISM (a pipeline job, a platform API, a policy
+# engine), never a person. A person's name in that field is the finding. → CM001
+compliance:
+  frameworks_in_scope: ["CRA", "GDPR", "SOC2"]       # CRA | AI-Act | GDPR | SOC2 | ISO27001 | IEC62304 |
+                                                     # DO-178C | ISO26262 | EN50716 | none
+  counsel_confirmed: true                            # Scope is counsel's determination, not engineering's.
+  matrix: "COMPLIANCE-MATRIX.csv"                    # The full matrix lives in a CSV beside this file.
+  data_retention_statement: "docs/compliance/retention.md"    # Classify, retain per class, delete what may go,
+                                                              # archive what must stay — backups included. → CM003
+  disposal_record_dir: "docs/compliance/disposals/"   # One per retired service. → OP016
+  incident_reporting_runbook: "runbooks/security/cra-reporting.md"
+                                                     # Required whenever CRA is in scope: 24h early warning,
+                                                     # 72h notification, 14-day final. The first time you use
+                                                     # the platform must not be during a real event. → CM002
+  evidence_index: "docs/compliance/evidence-index.md"
+  audit_self_sample_cadence: "quarterly, 25 production changes"
+  obligations:
+    - id: "CRA-14-EW"
+      framework: "CRA"
+      obligation: "Early warning to the coordinating CSIRT within 24h of an actively exploited vulnerability (Reg (EU) 2024/2847 Art. 14)"
+      control: "The security-incident path triggers the CRA runbook; timestamps recorded against the clock"
+      evidence_artefact: "incident record with cra_reportable=true and its notification timestamps"
+      produced_by: "incident tooling, automatically on incident declaration"
+      retention: "10 years"
+      owner: "Priya Raman"
+      last_verified: "2026-09-01"
+    - id: "CRA-AI2-SBOM"
+      framework: "CRA"
+      obligation: "Identify and document components, including a machine-readable SBOM (Annex I Part II)"
+      control: "SBOM generated at build, signed, attached to the artefact digest (L5)"
+      evidence_artefact: "CycloneDX 1.7 SBOM attestation, retrievable per running digest"
+      produced_by: ".github/workflows/pipeline.yml — package job"
+      retention: "support period + 2 years"
+      owner: "Priya Raman"
+      last_verified: "2026-09-01"
+    - id: "CRA-13-8"
+      framework: "CRA"
+      obligation: "Declare and honour a support period of no less than 5 years unless the lifetime is shorter (Art. 13(8))"
+      control: "Support and EOL dates declared before first release and carried in the release metadata (L16)"
+      evidence_artefact: "supported_until and eol in the service catalogue entry and every release record"
+      produced_by: "release workflow, from this charter's support section"
+      retention: "support period + 2 years"
+      owner: "Priya Raman"
+      last_verified: "2026-09-01"
+    - id: "SOC2-CC8.1"
+      framework: "SOC2"
+      obligation: "Changes are authorised, designed, tested and approved before implementation"
+      control: "Branch protection with required approvals; the pipeline is the only deploy path (L3, L9)"
+      evidence_artefact: "merge records naming approvers, joined to the deployment ledger"
+      produced_by: "GitHub merge API and the deploy job's change record"
+      retention: "7 years"
+      owner: "Dinesh Achar"
+      last_verified: "2026-09-01"
+    - id: "GDPR-33"
+      framework: "GDPR"
+      obligation: "Notify the supervisory authority without undue delay and not later than 72 hours (Art. 33)"
+      control: "Personal-data determination step inside the security-incident path, with its own clock"
+      evidence_artefact: "incident record with personal_data=true and its notification timestamp"
+      produced_by: "incident tooling, automatically on incident declaration"
+      retention: "6 years"
+      owner: "Dinesh Achar"
+      last_verified: "2026-09-01"
+
+# -----------------------------------------------------------------------------
+# reliability — SLOs and the error-budget policy (L12, L14)
+# -----------------------------------------------------------------------------
+# An SLO with no consequence is a dashboard. The consequence is agreed in
+# advance, in writing, while nothing is on fire.
+reliability:
+  slos:
+    - name: "invoice-issue-availability"
+      sli: "issue requests returning 2xx within 2s ÷ all issue requests"
+      measured_at: "the load balancer"               # As close to the user as you can get. Not the
+                                                     # application's view of itself. → OP002
+      objective: 0.995
+      window_days: 28
+      rolling: true                                  # Not calendar-month, or the budget resets and so does behaviour.
+      exclusions: "none"                             # Exclude nothing without writing down why. Excluding
+                                                     # "planned maintenance" quietly excludes the outages.
+      derived_from_measurement: true                 # First SLO set from the measured level, slightly better —
+      measured_baseline: "99.2% over the 28 days to 2026-03-31"   # not a round number picked in a meeting. → OP003
+      as_code: "slo/invoice-issue-availability.yaml"
+  error_budget_policy:                               # → OP004
+    above_50_percent: "normal — ship features, R0-R1 needs no extra ceremony"
+    between_10_and_50: "caution — deploys go canary with analysis; risky migrations wait for the next window"
+    exhausted: "feature work stops until the budget recovers; only R0 fixes, security patches and reliability work ship"
+    exhausted_twice_in_a_quarter: "escalate to the accountable owner and re-derive the SLO from measurement"
+    last_enforced: "2026-05-14"                      # Has it EVER actually stopped feature work? A policy never
+                                                     # enforced is a dashboard with a paragraph. → OP005
+  alerting:
+    symptom_based: true                              # "Invoice issue success rate below SLO" pages.
+                                                     # "CPU above 80%" does not.
+    runbook_in_alert_payload: true                   # Linked from the payload, not a wiki index. → OP006
+    alert_definitions: "monitoring/alerts/"
+    runbook_dir: "runbooks/"
+    review_cadence: "monthly"                        # For each rule: how many fired, how many were actioned,
+    actionability_floor_percent: 50                  # how many were false. Below this, repair or delete. → OP007
+    last_reviewed: "2026-08-05"
+    deploy_markers_on_dashboards: true               # The first question in every incident is "what changed?" → OP008
+    flag_change_markers_on_dashboards: true
+  observability:
+    correlation_ids: true                            # Every log line carries the trace correlation id. → OP009
+    log_redaction: "redaction layer in the logging library plus a CI check on the exception paths"
+    no_personal_data_in_logs: true                   # L11. Enforced, not intended.
+    metric_labels_bounded: true                      # Identifiers belong on traces and logs, not metric labels. → OP010
+    conventions: "opentelemetry semantic conventions 1.44.0"
+  oncall:
+    rotation_size: 7                                 # At least 6. Fewer and the cycle is punishing, and one
+                                                     # absence breaks it. → OP011
+    shift_length: "one week"
+    second_tier: "billing-platform-escalation, used a mean of 1.2 times per month"
+    compensation: "time off in lieu, one day per weekend shift"
+    written_handover: "runbooks/handover.md, completed at every rotation change"
+  incidents:
+    severity_definition: "by user impact and budget burn, never by how alarming it feels"
+    roles_separate_at_sev1: ["incident-commander", "communications-lead", "operations-lead"]
+    ic_does_not_debug: true                          # → OP012
+    comms_cadence: "every 30 min on Sev 1, every 60 on Sev 2, even when there is nothing new"
+    postmortem_dir: "docs/postmortems/"
+    postmortem_required_fields: ["timeline", "contributing-factors", "what-went-well", "what-was-luck", "actions"]
+                                                     # → OP013
+    actions_enter_backlog: true                      # The same backlog as feature work, with the incident id.
+    action_overdue_percent: 12                       # Measured, this quarter. Above ~40% the team is writing
+    action_overdue_escalates_to: "Priya Raman"       # documents, not learning. → OP014
+    security_incident_path_separate: true            # Preserve evidence, then contain. Different first instinct,
+                                                     # different comms, different clocks (security.md §9).
+
+# -----------------------------------------------------------------------------
+# metrics — and the decision each one is allowed to drive (L14)
+# -----------------------------------------------------------------------------
+# A metric with no decision attached is removed. A metric that may drive
+# anything drives blame. Every duration is a percentile with an n, never a mean.
+metrics:
+  review_cadence: ["weekly: budget burn, incidents open, overdue actions",
+                   "monthly: the five DORA metrics in pairs, flow efficiency, queue vs touch",
+                   "quarterly: SPACE survey, change failure by risk class, AI-authorship measures",
+                   "annually: the metric set itself — delete what drove nothing"]
+  read_first_by: "the owning team"                   # A metric a team first sees in a leadership deck becomes
+                                                     # a defence, not a diagnosis.
+  queries_dir: "metrics/"                            # A metric nobody can reproduce from raw data is a rumour.
+                                                     # Every number has a query, in version control. → MX003
+  durations_as: "p50 and p90 with n"                 # Never a mean. Delivery durations are right-skewed. → MX004
+  individual_productivity_metrics_published: false   # `true` is the finding (MX008). The team is the smallest
+                                                     # honest unit of delivery measurement.
+  lead_time_starts_at: "first commit on the branch"  # Not ticket creation, not PR open. → MX002
+  lead_time_ends_at: "serving production traffic"    # Not merged, not published.
+  change_failure_by_risk_class: true                 # The cross-tabulation nobody produces and everybody needs.
+                                                     # If R1 fails as often as R3, the classification is decorative. → MX006
+  ai_authorship_tracked: ["share-by-class", "review-time-by-class", "failure-rate-by-class", "rework-rate-by-class"]
+                                                     # All four, or you cannot tell whether autonomy is helping. → MX007
+  ai_acceptance_rate_used_as_target: false           # Counts suggestions taken. An input, not an outcome, and
+                                                     # maximised by scrutinising less (metrics.md §6).
+  tracked:
+    - name: "deployment frequency"
+      dimension: "throughput"
+      pair: "change fail rate"                       # Every throughput metric names its instability pair. → MX001
+      decision: "whether batch size is the constraint; triggers a pipeline investment decision at the monthly review"
+      query: "metrics/deployment_frequency.sql"
+    - name: "change lead time"
+      dimension: "throughput"
+      pair: "deployment rework rate"
+      decision: "where to attack the queues; a p90/p50 gap over 5x opens a flow investigation"
+      query: "metrics/change_lead_time.sql"
+    - name: "failed deployment recovery time"
+      dimension: "throughput"
+      pair: "deployment frequency"
+      decision: "whether rollback actually works; a long tail schedules a rollback rehearsal"
+      query: "metrics/recovery_time.sql"
+    - name: "change fail rate"
+      dimension: "instability"
+      pair: "deployment frequency"
+      decision: "risk-class calibration at the quarterly review"
+      query: "metrics/change_fail_rate.sql"
+    - name: "deployment rework rate"
+      dimension: "instability"
+      pair: "change lead time"
+      decision: "whether velocity is being borrowed rather than earned"
+      query: "metrics/rework_rate.sql"
+    - name: "queue time vs touch time"
+      dimension: "flow"
+      pair: "flow efficiency"
+      decision: "which queue to attack next; reviewed monthly"
+      query: "metrics/queue_vs_touch.sql"
+    - name: "delivery friction perception"
+      dimension: "perception"                        # At least one measure must come from a SURVEY. No system
+      pair: "flow efficiency"                        # of record contains "staging is broken twice a week so I
+      decision: "what the next quarter's platform work protects"   # batch my changes". → MX005
+      query: "metrics/space_survey.sql"
+      instrument: "quarterly 5-question SPACE survey, identical wording each time"
+
+# -----------------------------------------------------------------------------
+# ai — agent autonomy and attribution (L17)
+# -----------------------------------------------------------------------------
+# Autonomy is bounded by the change's risk class, and every AI-authored change
+# is attributable and reviewable. The most common failure is not an agent
+# exceeding its envelope — it is an envelope that was never assigned.
+ai:
+  agents_in_use: true                                # `false` is a real answer, and the harness will stop asking.
+  attribution_mechanism: "commit-trailer"            # commit-trailer | pr-label | platform-metadata | none.
+                                                     # `none` is the finding (AG001). A field populated only
+                                                     # when someone remembers is worse than none, because the
+                                                     # absent values look like human authorship.
+  attribution_trailers: ["Assisted-by", "Authored-scope", "Satisfies", "Risk-class"]
+  attribution_mandatory: true                        # Never retroactive, never optional.
+  author_of_record: "the human who merges"           # Attribution documents provenance; it does not transfer
+                                                     # responsibility.
+  max_autonomy_class: "R1"                           # The highest class at which an agent may act unsupervised.
+                                                     # Must not exceed what risk_policy[class].agent permits. → AG002
+  human_approval_required_above: "R1"                # Enforced by CODEOWNERS on the paths that define the class. → AG004
+  distinct_identity_per_agent: true                  # Not a shared bot account. → AG005
+  protected_paths: ["specs/**", "contracts/**", ".github/workflows/**", "infra/**", "migrations/**", "policy/**"]
+  protected_path_hook: ".claude/hooks/deny-protected-paths.sh"
+  agent_cannot_bypass_branch_protection: true        # The agent "fixing" CI by pushing past it. → AG003
+  max_open_agent_prs: 6                              # A fleet producing more review than the team can absorb has
+  max_files_per_agent_diff: 20                       # not increased throughput; it has moved the queue.
+  dependency_additions_require_human: true
+  ci_is_the_only_source_of_truth: true               # Not the agent's report of a partial local run.
+  licence_similarity_scan: "on the release artefact, quarterly — not on every diff"
+  prompt_egress_policy: "source code yes, under the enterprise agreement with no-training terms; production data, customer PII, invoice contents, payment identifiers, credentials: never"
+  adoption_rung: 4                                   # 1 trustworthy pipeline · 2 attribution + risk classes ·
+                                                     # 3 deterministic guardrails · 4 spec-first and test-first
+                                                     # above R1 · 5 explicit envelopes · 6 measured by authorship.
+                                                     # Rung 6 is the gate that matters (ai-in-sdlc.md §11).
+
+# -----------------------------------------------------------------------------
+# support — declared before the first release, not when someone wants it gone (L16)
+# -----------------------------------------------------------------------------
+# Declaring at the end is how you discover three customers you did not know
+# depended on you. Under the CRA a support period is no less than five years
+# unless the product's lifetime is shorter.
+support:
+  first_release: "2026-04-01"
+  supported_until: "2031-04-01"                      # Must be in the future. → CH008, RD014, OP015
+  eol: "2031-10-01"                                  # The date it stops running at all. On or after supported_until.
+  support_period_years: 5
+  deprecation_notice_days: 180
+  notice_channels: ["response headers", "changelog", "account contact"]   # Not only a blog post.
+  replacement: "not yet designated"
+  shutdown_stages: ["stop new signups", "brownout", "read-only", "off", "artefacts archived"]
+  data_disposal_policy: "docs/compliance/retention.md"     # Retention obligations for financial and tax records
+                                                           # run to years, so "delete everything" can itself be
+                                                           # a breach. Classify, then apply the rule per class.
+  disposal_record_required: true                     # What was deleted, what was retained and under which
+                                                     # obligation, when, by whom, verified how. → OP016

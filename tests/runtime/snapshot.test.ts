@@ -15,6 +15,9 @@ import type {
   TeamState,
   WorkflowState,
 } from '../../src/runtime/runtime-types';
+import { createPersona, createTeam } from '../../src/runtime';
+import type { Message } from '../../src/runtime/runtime-types';
+import { message } from '../helpers/result';
 
 describe('SnapshotManager - Unit Tests', () => {
   let snapshotManager: ReturnType<typeof createSnapshotManager>;
@@ -83,8 +86,16 @@ describe('SnapshotManager - Unit Tests', () => {
 
     it('should exclude memory when includeMemory is false', () => {
       const personas = new Map<string, PersonaState>();
-      const personaState = createMockPersonaState('test');
-      personaState.memory.shortTerm.push(createMockMessage('test message'));
+      // The state is readonly, as the runtime hands it out: the memory is
+      // declared with the persona rather than pushed into afterwards.
+      const base = createMockPersonaState('test');
+      const personaState: PersonaState = {
+        ...base,
+        memory: {
+          ...base.memory,
+          shortTerm: [createMockMessage('test message')],
+        },
+      };
       personas.set('test', personaState);
 
       const result = snapshotManager.createSnapshot(
@@ -161,14 +172,7 @@ describe('SnapshotManager - Unit Tests', () => {
 
     it('should handle empty persona state', () => {
       const personas = new Map<string, PersonaState>();
-      personas.set('empty', {
-        id: 'empty',
-        memory: {
-          shortTerm: [],
-          context: new Map(),
-          facts: new Map(),
-        },
-      } as PersonaState);
+      personas.set('empty', createMockPersonaState('empty'));
 
       const result = snapshotManager.createSnapshot(
         personas,
@@ -413,38 +417,34 @@ describe('RestoreManager - Unit Tests', () => {
 // Helper functions
 
 function createMockPersonaState(id: string): PersonaState {
-  return {
-    id,
-    memory: {
-      shortTerm: [],
-      context: new Map(),
-      facts: new Map(),
-    },
-  } as PersonaState;
+  // Complete, not asserted: the snapshot manager serialises the whole state, so
+  // a fixture missing `config` or `stats` snapshotted `undefined` while the
+  // `as PersonaState` said otherwise.
+  return createPersona(id, id).getState();
 }
 
 function createMockTeamState(id: string): TeamState {
-  return {
-    id,
-    members: [],
-  } as TeamState;
+  return createTeam(id, id, []).getState();
 }
 
 function createMockWorkflowState(id: string): WorkflowState {
   return {
     id,
+    name: id,
+    status: 'pending',
     currentStep: 0,
-    context: {},
-  } as WorkflowState;
+    input: undefined,
+    output: undefined,
+    steps: [],
+    startTime: new Date(),
+    endTime: null,
+  };
 }
 
-function createMockMessage(content: string) {
-  return {
-    id: crypto.randomUUID(),
-    role: 'user' as const,
-    content,
-    timestamp: new Date(),
-  };
+function createMockMessage(content: string): Message {
+  // `Message` has `from`/`to`, not `role`: the previous shape was a chat
+  // message of another library, and the snapshot stored a field nothing reads.
+  return message({ from: 'user', content });
 }
 
 function createMockSnapshot(): RuntimeSnapshot {

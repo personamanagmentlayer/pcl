@@ -9,6 +9,7 @@ description: >-
   task involves grounding answers in sources, citation, or fixing a retrieval system that
   returns irrelevant results.
 category: ai
+license: Apache-2.0
 tags:
   [
     rag,

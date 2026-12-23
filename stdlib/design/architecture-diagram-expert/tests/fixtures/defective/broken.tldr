@@ -1,0 +1,137 @@
+{
+ "tldrawFileFormatVersion": 1,
+ "schema": {
+  "schemaVersion": 2,
+  "sequences": {}
+ },
+ "records": [
+  {
+   "id": "document:document",
+   "typeName": "document",
+   "gridSize": 10,
+   "name": "",
+   "meta": {}
+  },
+  {
+   "id": "page:p",
+   "typeName": "page",
+   "name": "P",
+   "index": "a1",
+   "meta": {}
+  },
+  {
+   "id": "shape:a",
+   "typeName": "shape",
+   "type": "geo",
+   "parentId": "page:p",
+   "index": "a1",
+   "x": 0,
+   "y": 0,
+   "rotation": 0,
+   "isLocked": false,
+   "opacity": 1,
+   "meta": {},
+   "props": {
+    "geo": "rectangle",
+    "w": 100,
+    "h": 60,
+    "color": "#ff0000",
+    "labelColor": "black",
+    "richText": {
+     "type": "doc",
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "API"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "shape:b",
+   "typeName": "shape",
+   "type": "geo",
+   "parentId": "page:p",
+   "index": "a1",
+   "x": 200,
+   "y": 0,
+   "rotation": 0,
+   "isLocked": false,
+   "opacity": 1,
+   "meta": {},
+   "props": {
+    "geo": "rectangle",
+    "w": 100,
+    "h": 60,
+    "color": "blue",
+    "labelColor": "black",
+    "richText": {
+     "type": "doc",
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "DB"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "shape:c",
+   "typeName": "shape",
+   "type": "geo",
+   "parentId": "page:nope",
+   "index": "a2",
+   "x": 0,
+   "y": 200,
+   "rotation": 0,
+   "isLocked": false,
+   "opacity": 1,
+   "meta": {},
+   "props": {
+    "geo": "rectangle",
+    "w": 10,
+    "h": 10,
+    "color": "black"
+   }
+  },
+  {
+   "id": "arrow1",
+   "typeName": "shape",
+   "type": "arrow",
+   "parentId": "page:p",
+   "index": "a3",
+   "x": 0,
+   "y": 0,
+   "rotation": 0,
+   "isLocked": false,
+   "opacity": 1,
+   "meta": {},
+   "props": {
+    "color": "black"
+   }
+  },
+  {
+   "id": "binding:x",
+   "typeName": "binding",
+   "type": "arrow",
+   "fromId": "arrow1",
+   "toId": "shape:zzz",
+   "meta": {},
+   "props": {
+    "terminal": "end"
+   }
+  }
+ ]
+}

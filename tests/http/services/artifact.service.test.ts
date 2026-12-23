@@ -10,7 +10,13 @@ import type {
   CreateArtifactInput,
   UpdateArtifactInput,
 } from '../../../src/http/schemas/artifact.schema';
-import {
+import { createArtifactService } from '../../../src/http/services/artifact.service';
+import { memoryRegistry } from '../helpers/registry';
+import { listQuery } from '../../helpers/http';
+import { present } from '../../helpers/ast';
+
+// The service of one server, over the registry it serves (ADR-056).
+const {
   createArtifact,
   getArtifactById,
   updateArtifact,
@@ -19,7 +25,7 @@ import {
   starArtifact,
   unstarArtifact,
   trackDownload,
-} from '../../../src/http/services/artifact.service';
+} = createArtifactService(await memoryRegistry());
 
 // ============================================================================
 // Test Data Helpers
@@ -54,7 +60,10 @@ function createValidInput(
     type: 'persona',
     metadata: createValidMetadata(overrides?.metadata),
     source: 'persona TestPersona {\n  description: "A test persona"\n}',
-    published: false,
+    // Published unless a case says otherwise: most cases here are about what
+    // a read does, not about who may read, and an unpublished artifact is
+    // visible to its author only (asserted in its own section below).
+    published: true,
     ...overrides,
   };
 }
@@ -99,7 +108,9 @@ describe('createArtifact', () => {
         authorUsername: username,
       });
       expect(result.id).toBeDefined();
-      expect(result.id).toMatch(/^artifact_/);
+      expect(result.id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      );
       expect(result.stats).toEqual({
         downloads: 0,
         stars: 0,
@@ -311,7 +322,9 @@ describe('createArtifact', () => {
         generateUsername()
       );
 
-      expect(result.metadata.slug.length).toBeLessThanOrEqual(100);
+      expect(
+        present(result.metadata.slug, 'the generated slug').length
+      ).toBeLessThanOrEqual(100);
     });
 
     it('should handle numbers in name', async () => {
@@ -540,10 +553,33 @@ describe('updateArtifact', () => {
       expect(result.metadata.version).toBe(created.metadata.version); // Unchanged
     });
 
-    it('should update artifact source', async () => {
+    it('refuses a new source for a published version: a published version never changes (ADR-059)', async () => {
       const userId = generateUserId();
       const created = await createArtifact(
-        createValidInput(),
+        createValidInput({ published: true }),
+        userId,
+        generateUsername()
+      );
+      const changed = 'persona Changed {\n  description: "Changed"\n}';
+
+      await expect(
+        updateArtifact(created.id, { source: changed }, userId)
+      ).rejects.toMatchObject({ statusCode: 400, code: 'VALIDATION_ERROR' });
+
+      // A new version number takes the new source.
+      const bumped = await updateArtifact(
+        created.id,
+        { source: changed, metadata: { version: '1.1.0' } },
+        userId
+      );
+      expect(bumped.metadata.version).toBe('1.1.0');
+      expect(bumped.source).toBe(changed);
+    });
+
+    it('should update the source of a draft', async () => {
+      const userId = generateUserId();
+      const created = await createArtifact(
+        createValidInput({ published: false }),
         userId,
         generateUsername()
       );
@@ -1011,7 +1047,7 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({});
+      const result = await listArtifacts(listQuery());
 
       expect(result.artifacts).toBeDefined();
       expect(Array.isArray(result.artifacts)).toBe(true);
@@ -1019,7 +1055,7 @@ describe('listArtifacts', () => {
     });
 
     it('should return pagination metadata', async () => {
-      const result = await listArtifacts({});
+      const result = await listArtifacts(listQuery());
 
       expect(result.pagination).toMatchObject({
         total: expect.any(Number),
@@ -1030,13 +1066,13 @@ describe('listArtifacts', () => {
     });
 
     it('should default to limit 20', async () => {
-      const result = await listArtifacts({});
+      const result = await listArtifacts(listQuery());
 
       expect(result.pagination.limit).toBe(20);
     });
 
     it('should default to offset 0', async () => {
-      const result = await listArtifacts({});
+      const result = await listArtifacts(listQuery());
 
       expect(result.pagination.offset).toBe(0);
     });
@@ -1058,7 +1094,7 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ type: 'persona' });
+      const result = await listArtifacts(listQuery({ type: 'persona' }));
 
       expect(result.artifacts.every((a) => a.type === 'persona')).toBe(true);
     });
@@ -1073,7 +1109,7 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ type: 'skill' });
+      const result = await listArtifacts(listQuery({ type: 'skill' }));
 
       expect(result.artifacts.every((a) => a.type === 'skill')).toBe(true);
     });
@@ -1088,7 +1124,7 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ type: 'workflow' });
+      const result = await listArtifacts(listQuery({ type: 'workflow' }));
 
       expect(result.artifacts.every((a) => a.type === 'workflow')).toBe(true);
     });
@@ -1103,7 +1139,7 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ type: 'team' });
+      const result = await listArtifacts(listQuery({ type: 'team' }));
 
       expect(result.artifacts.every((a) => a.type === 'team')).toBe(true);
     });
@@ -1114,7 +1150,7 @@ describe('listArtifacts', () => {
       const userId = generateUserId();
       const username = generateUsername();
 
-      await createArtifact(
+      const published = await createArtifact(
         createValidInput({ published: true }),
         userId,
         username
@@ -1125,24 +1161,125 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ published: 'true' });
+      const result = await listArtifacts(
+        listQuery({ published: true, author: username }),
+        userId
+      );
 
+      // Not vacuous: `every` over an empty list is true, so the published one
+      // must be there for the filter to have been exercised.
+      expect(result.artifacts.map((a) => a.id)).toContain(published.id);
       expect(result.artifacts.every((a) => a.published === true)).toBe(true);
     });
 
-    it('should filter unpublished artifacts', async () => {
+    it('should filter unpublished artifacts, for their author', async () => {
       const userId = generateUserId();
       const username = generateUsername();
 
-      await createArtifact(
+      const draft = await createArtifact(
         createValidInput({ published: false }),
         userId,
         username
       );
 
-      const result = await listArtifacts({ published: 'false' });
+      const result = await listArtifacts(
+        listQuery({ published: false, author: username }),
+        userId
+      );
 
+      expect(result.artifacts.map((a) => a.id)).toContain(draft.id);
       expect(result.artifacts.every((a) => a.published === false)).toBe(true);
+    });
+  });
+
+  describe('visibility of unpublished artifacts', () => {
+    it('lists them to their author only, and counts them for nobody else', async () => {
+      const author = generateUserId();
+      const authorName = generateUsername();
+      const draft = await createArtifact(
+        createValidInput({ published: false }),
+        author,
+        authorName
+      );
+
+      const anonymous = await listArtifacts(listQuery({ author: authorName }));
+      const stranger = await listArtifacts(
+        listQuery({ published: false }),
+        generateUserId()
+      );
+      const own = await listArtifacts(
+        listQuery({ author: authorName }),
+        author
+      );
+      expect(own.artifacts.map((a) => a.id)).toEqual([draft.id]);
+
+      expect(anonymous.artifacts.map((a) => a.id)).not.toContain(draft.id);
+      expect(stranger.artifacts.map((a) => a.id)).not.toContain(draft.id);
+      // Only the caller's own drafts are counted: a stranger owns none.
+      expect(stranger.pagination.total).toBe(0);
+    });
+
+    it('is not found by id for anyone but the author', async () => {
+      const author = generateUserId();
+      const draft = await createArtifact(
+        createValidInput({ published: false }),
+        author,
+        generateUsername()
+      );
+
+      await expect(getArtifactById(draft.id)).rejects.toMatchObject({
+        statusCode: 404,
+        code: 'ARTIFACT_NOT_FOUND',
+      });
+      await expect(
+        getArtifactById(draft.id, generateUserId())
+      ).rejects.toMatchObject({ statusCode: 404 });
+      await expect(getArtifactById(draft.id, author)).resolves.toMatchObject({
+        id: draft.id,
+      });
+    });
+
+    it.each([
+      ['star', (id: string, user: string) => starArtifact(id, user)],
+      ['unstar', (id: string, user: string) => unstarArtifact(id, user)],
+      [
+        'track a download of',
+        (id: string, user: string) => trackDownload(id, user),
+      ],
+      [
+        'update',
+        (id: string, user: string) =>
+          updateArtifact(id, { published: true }, user),
+      ],
+      ['delete', (id: string, user: string) => deleteArtifact(id, user)],
+    ])(
+      'answers 404, not 403, to a stranger trying to %s it',
+      async (_verb, act) => {
+        const draft = await createArtifact(
+          createValidInput({ published: false }),
+          generateUserId(),
+          generateUsername()
+        );
+
+        await expect(act(draft.id, generateUserId())).rejects.toMatchObject({
+          statusCode: 404,
+          code: 'ARTIFACT_NOT_FOUND',
+        });
+      }
+    );
+
+    it('does not count a view when the read is refused', async () => {
+      const author = generateUserId();
+      const draft = await createArtifact(
+        createValidInput({ published: false }),
+        author,
+        generateUsername()
+      );
+
+      await expect(getArtifactById(draft.id)).rejects.toThrow(APIException);
+
+      const own = await getArtifactById(draft.id, author);
+      expect(own.stats.views).toBe(1);
     });
   });
 
@@ -1162,7 +1299,7 @@ describe('listArtifacts', () => {
         username2
       );
 
-      const result = await listArtifacts({ author: username1 });
+      const result = await listArtifacts(listQuery({ author: username1 }));
 
       expect(
         result.artifacts.every((a) => a.authorUsername === username1)
@@ -1170,7 +1307,9 @@ describe('listArtifacts', () => {
     });
 
     it('should return empty list for non-existent author', async () => {
-      const result = await listArtifacts({ author: 'nonexistent-author' });
+      const result = await listArtifacts(
+        listQuery({ author: 'nonexistent-author' })
+      );
 
       expect(result.artifacts).toHaveLength(0);
     });
@@ -1198,7 +1337,7 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ tags: 'ai' });
+      const result = await listArtifacts(listQuery({ tags: 'ai' }));
 
       expect(
         result.artifacts.every((a) =>
@@ -1228,7 +1367,7 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ tags: 'tag1,tag2' });
+      const result = await listArtifacts(listQuery({ tags: 'tag1,tag2' }));
 
       expect(result.artifacts.length).toBeGreaterThanOrEqual(2);
     });
@@ -1246,7 +1385,9 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ tags: ' spaced , other ' });
+      const result = await listArtifacts(
+        listQuery({ tags: ' spaced , other ' })
+      );
 
       expect(
         result.artifacts.some((a) => a.metadata.tags.includes('spaced'))
@@ -1266,7 +1407,7 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ tags: 'casesensitive' });
+      const result = await listArtifacts(listQuery({ tags: 'casesensitive' }));
 
       expect(
         result.artifacts.some((a) =>
@@ -1291,7 +1432,7 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ search: uniqueName });
+      const result = await listArtifacts(listQuery({ search: uniqueName }));
 
       expect(result.artifacts.some((a) => a.metadata.name === uniqueName)).toBe(
         true
@@ -1314,7 +1455,7 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ search: uniqueWord });
+      const result = await listArtifacts(listQuery({ search: uniqueWord }));
 
       expect(
         result.artifacts.some((a) =>
@@ -1337,7 +1478,7 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ search: uniqueTag });
+      const result = await listArtifacts(listQuery({ search: uniqueTag }));
 
       expect(
         result.artifacts.some((a) => a.metadata.tags.includes(uniqueTag))
@@ -1357,7 +1498,9 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ search: 'casesensitivename' });
+      const result = await listArtifacts(
+        listQuery({ search: 'casesensitivename' })
+      );
 
       expect(
         result.artifacts.some((a) => a.metadata.name === 'CaseSensitiveName')
@@ -1367,7 +1510,7 @@ describe('listArtifacts', () => {
 
   describe('sorting', () => {
     it('should sort by createdAt desc (default)', async () => {
-      const result = await listArtifacts({ sort: 'createdAt:desc' });
+      const result = await listArtifacts(listQuery({ sort: 'createdAt:desc' }));
 
       if (result.artifacts.length > 1) {
         for (let i = 0; i < result.artifacts.length - 1; i++) {
@@ -1379,7 +1522,7 @@ describe('listArtifacts', () => {
     });
 
     it('should sort by createdAt asc', async () => {
-      const result = await listArtifacts({ sort: 'createdAt:asc' });
+      const result = await listArtifacts(listQuery({ sort: 'createdAt:asc' }));
 
       if (result.artifacts.length > 1) {
         for (let i = 0; i < result.artifacts.length - 1; i++) {
@@ -1391,7 +1534,7 @@ describe('listArtifacts', () => {
     });
 
     it('should sort by downloads desc', async () => {
-      const result = await listArtifacts({ sort: 'downloads:desc' });
+      const result = await listArtifacts(listQuery({ sort: 'downloads:desc' }));
 
       if (result.artifacts.length > 1) {
         for (let i = 0; i < result.artifacts.length - 1; i++) {
@@ -1403,7 +1546,7 @@ describe('listArtifacts', () => {
     });
 
     it('should sort by downloads asc', async () => {
-      const result = await listArtifacts({ sort: 'downloads:asc' });
+      const result = await listArtifacts(listQuery({ sort: 'downloads:asc' }));
 
       if (result.artifacts.length > 1) {
         for (let i = 0; i < result.artifacts.length - 1; i++) {
@@ -1415,7 +1558,7 @@ describe('listArtifacts', () => {
     });
 
     it('should sort by stars desc', async () => {
-      const result = await listArtifacts({ sort: 'stars:desc' });
+      const result = await listArtifacts(listQuery({ sort: 'stars:desc' }));
 
       if (result.artifacts.length > 1) {
         for (let i = 0; i < result.artifacts.length - 1; i++) {
@@ -1427,7 +1570,7 @@ describe('listArtifacts', () => {
     });
 
     it('should sort by stars asc', async () => {
-      const result = await listArtifacts({ sort: 'stars:asc' });
+      const result = await listArtifacts(listQuery({ sort: 'stars:asc' }));
 
       if (result.artifacts.length > 1) {
         for (let i = 0; i < result.artifacts.length - 1; i++) {
@@ -1453,7 +1596,7 @@ describe('listArtifacts', () => {
         );
       }
 
-      const result = await listArtifacts({ limit: '3' });
+      const result = await listArtifacts(listQuery({ limit: 3 }));
 
       expect(result.artifacts.length).toBeLessThanOrEqual(3);
       expect(result.pagination.limit).toBe(3);
@@ -1472,7 +1615,7 @@ describe('listArtifacts', () => {
         );
       }
 
-      const result = await listArtifacts({ offset: '2', limit: '10' });
+      const result = await listArtifacts(listQuery({ offset: 2, limit: 10 }));
 
       expect(result.pagination.offset).toBe(2);
     });
@@ -1490,7 +1633,7 @@ describe('listArtifacts', () => {
         );
       }
 
-      const result = await listArtifacts({ limit: '2' });
+      const result = await listArtifacts(listQuery({ limit: 2 }));
 
       if (result.pagination.total > 2) {
         expect(result.pagination.hasMore).toBe(true);
@@ -1498,20 +1641,22 @@ describe('listArtifacts', () => {
     });
 
     it('should handle offset beyond total', async () => {
-      const result = await listArtifacts({ offset: '10000', limit: '10' });
+      const result = await listArtifacts(
+        listQuery({ offset: 10000, limit: 10 })
+      );
 
       expect(result.artifacts).toHaveLength(0);
       expect(result.pagination.hasMore).toBe(false);
     });
 
     it('should handle limit of 1', async () => {
-      const result = await listArtifacts({ limit: '1' });
+      const result = await listArtifacts(listQuery({ limit: 1 }));
 
       expect(result.artifacts.length).toBeLessThanOrEqual(1);
     });
 
     it('should handle large limit up to 100', async () => {
-      const result = await listArtifacts({ limit: '100' });
+      const result = await listArtifacts(listQuery({ limit: 100 }));
 
       expect(result.pagination.limit).toBe(100);
     });
@@ -1528,10 +1673,12 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({
-        type: 'persona',
-        published: 'true',
-      });
+      const result = await listArtifacts(
+        listQuery({
+          type: 'persona',
+          published: true,
+        })
+      );
 
       expect(
         result.artifacts.every(
@@ -1549,7 +1696,9 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({ type: 'skill', author: username });
+      const result = await listArtifacts(
+        listQuery({ type: 'skill', author: username })
+      );
 
       expect(
         result.artifacts.every(
@@ -1574,10 +1723,12 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts({
-        search: 'Searchable',
-        tags: 'findme',
-      });
+      const result = await listArtifacts(
+        listQuery({
+          search: 'Searchable',
+          tags: 'findme',
+        })
+      );
 
       expect(result.artifacts.length).toBeGreaterThanOrEqual(0);
     });

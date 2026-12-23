@@ -43,7 +43,8 @@ describe('ProviderRegistry Enhancements', () => {
       const status = registry.getHealthStatus();
       expect(status.has('mock')).toBe(true);
       const mockStatus = status.get('mock');
-      expect(mockStatus?.status).toBe('healthy');
+      // No probe has run: the status is not asserted healthy without one.
+      expect(mockStatus?.status).toBe('unknown');
     });
 
     test('detects unhealthy providers after failures', async () => {
@@ -329,13 +330,19 @@ describe('ProviderRegistry Enhancements', () => {
       await promise; // Wait for completion
     });
 
-    test.skip('records failure in health monitor on error', async () => {
-      // Skipped: requires vi.fn() mocking which has issues in current setup
-      registry.register(mockProvider1);
+    test('records failure in health monitor on error', async () => {
+      registry.register(
+        new MockProvider({ simulateErrors: true, errorRate: 1 })
+      );
 
-      // Check that failure was recorded
-      const monitor = registry.getHealthMonitor('mock');
-      expect(monitor).toBeDefined();
+      await expect(
+        registry.generateWithTracking('mock', { prompt: 'Test prompt' })
+      ).rejects.toThrow('Mock provider error (simulated)');
+
+      expect(registry.getHealthMonitor('mock')!.getStats()).toMatchObject({
+        failureCount: 1,
+        successCount: 0,
+      });
     });
   });
 
@@ -344,23 +351,32 @@ describe('ProviderRegistry Enhancements', () => {
   // ───────────────────────────────────────────────────────────────────────────
 
   describe('Integration Tests', () => {
-    test.skip('full workflow with tracking and fallback', async () => {
-      // Skipped: requires vi.fn() mocking
-      const provider2 = { ...mockProvider2, name: 'mock2' };
-      registry.register(mockProvider1);
-      registry.register(provider2 as any);
+    test('full workflow with tracking and fallback', async () => {
+      // A second provider under another name; the prototype keeps its methods.
+      const backup = Object.create(new MockProvider(), {
+        name: { value: 'mock2' },
+      }) as MockProvider;
+      registry.register(
+        new MockProvider({ simulateErrors: true, errorRate: 1 })
+      );
+      registry.register(backup);
 
-      // Create fallback chain
       const chain = registry.createSequentialFallback('mock', 'mock2');
 
       const request: GenerationRequest = {
         prompt: 'Test prompt',
       };
 
-      // Should fall back to mock2 if first fails
       const result = await chain.generateResponse(request);
 
-      expect(result.result).toBeDefined();
+      expect(result.provider).toBe('mock2');
+      expect(result.result.content).toContain('Test prompt');
+      expect(result.errors.length).toBeGreaterThan(0);
+      expect(
+        result.errors.map((entry) => [entry.provider, entry.error.message])
+      ).toEqual(
+        result.errors.map(() => ['mock', 'Mock provider error (simulated)'])
+      );
     });
 
     test('clears all registries on clear', () => {

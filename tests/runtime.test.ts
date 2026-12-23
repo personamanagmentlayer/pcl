@@ -13,7 +13,22 @@ import {
   TeamInstance,
   Runtime,
 } from '../src/runtime';
-import { parse } from '../src/parser';
+import { MockProvider } from '../src/runtime/providers/mock';
+import { WorkflowConfigurationError } from '../src/runtime/workflow/errors';
+import { diagnosticsOf } from './helpers/diagnostics';
+import { parseAnalysed } from './helpers/analysed';
+
+/** A message addressed to `to`, as a host builds one. */
+function messageTo(to: string, content: string, id = 'msg-1') {
+  return {
+    id,
+    from: null,
+    to,
+    content,
+    metadata: {},
+    timestamp: new Date(),
+  };
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              PERSONA INSTANCE TESTS
@@ -27,7 +42,10 @@ describe('PersonaInstance', () => {
       intent: 'Test persona for unit testing',
       tone: 'balanced',
       skills: ['testing', 'mocking'],
-      constraints: ['be helpful', 'be accurate'],
+      constraints: [
+        { text: 'be helpful', contract: null, from: null, kind: 'rule' },
+        { text: 'be accurate', contract: null, from: null, kind: 'rule' },
+      ],
     });
   });
 
@@ -99,6 +117,14 @@ describe('PersonaInstance', () => {
   });
 
   describe('message processing', () => {
+    // The answer comes from a provider: these tests attach one. Without one
+    // the call is refused (below) — it used to return a placeholder text.
+    beforeEach(() => {
+      persona.setProvider(
+        new MockProvider({ responses: ['the model answered'] })
+      );
+    });
+
     it('should process messages when active', async () => {
       persona.activate();
 
@@ -111,9 +137,8 @@ describe('PersonaInstance', () => {
         timestamp: new Date(),
       });
 
-      expect(response).toBeDefined();
       expect(response.personaId).toBe('test-persona');
-      expect(response.content).toBeDefined();
+      expect(response.content).toBe('the model answered');
     });
 
     it('should track message stats', async () => {
@@ -138,6 +163,76 @@ describe('PersonaInstance', () => {
       });
 
       expect(persona.getState().stats.messagesProcessed).toBe(2);
+    });
+  });
+
+  // A persona with no provider answered with a fabricated text —
+  // "[Name] Response to: … (No provider configured)", tokensUsed: 100 — that
+  // its caller and its own memory read as the model's answer. It is refused,
+  // with the error class the workflow executor already used for it.
+  describe('without a provider', () => {
+    it('refuses process() with a typed error instead of a placeholder', async () => {
+      persona.activate();
+
+      const refused = persona.process(messageTo('test-persona', 'Hello?'));
+
+      await expect(refused).rejects.toBeInstanceOf(WorkflowConfigurationError);
+      await expect(refused).rejects.toMatchObject({
+        code: 'WORKFLOW_CONFIGURATION',
+        message: expect.stringContaining(
+          'Persona "TestPersona" has no AI provider configured'
+        ),
+      });
+    });
+
+    it('remembers nothing, announces nothing and counts nothing', async () => {
+      persona.activate();
+      const events: string[] = [];
+      persona.on((event) => {
+        events.push(event.type);
+      });
+
+      await expect(
+        persona.process(messageTo('test-persona', 'Hello?'))
+      ).rejects.toBeInstanceOf(WorkflowConfigurationError);
+
+      expect(persona.getState().memory.shortTerm).toEqual([]);
+      expect(persona.getState().stats.messagesProcessed).toBe(0);
+      expect(events).toEqual([]);
+    });
+
+    it('refuses processStream() before the first chunk, remembering nothing', async () => {
+      persona.activate();
+      const chunks: string[] = [];
+      const events: string[] = [];
+      persona.on((event) => {
+        events.push(event.type);
+      });
+
+      await expect(
+        (async () => {
+          for await (const piece of persona.processStream(
+            messageTo('test-persona', 'Stream?')
+          )) {
+            chunks.push(piece.chunk);
+          }
+        })()
+      ).rejects.toBeInstanceOf(WorkflowConfigurationError);
+
+      expect(chunks).toEqual([]);
+      expect(events).toEqual([]);
+      expect(persona.getState().memory.shortTerm).toEqual([]);
+    });
+
+    it('answers once a provider is attached', async () => {
+      persona.activate();
+      persona.setProvider(new MockProvider({ responses: ['answered'] }));
+
+      const response = await persona.process(
+        messageTo('test-persona', 'Hello?')
+      );
+
+      expect(response.content).toBe('answered');
     });
   });
 
@@ -191,12 +286,18 @@ describe('TeamInstance', () => {
   let team: TeamInstance;
 
   beforeEach(() => {
-    personaA = createPersona('persona-a', 'PersonaA', {
-      intent: 'First persona',
-    });
-    personaB = createPersona('persona-b', 'PersonaB', {
-      intent: 'Second persona',
-    });
+    personaA = createPersona(
+      'persona-a',
+      'PersonaA',
+      { intent: 'First persona' },
+      new MockProvider({ responses: ['A answered'] })
+    );
+    personaB = createPersona(
+      'persona-b',
+      'PersonaB',
+      { intent: 'Second persona' },
+      new MockProvider({ responses: ['B answered'] })
+    );
     team = createTeam('test-team', 'TestTeam', [personaA, personaB], {
       mergeMode: 'primary',
     });
@@ -315,7 +416,25 @@ describe('TeamInstance', () => {
       );
 
       expect(response.content).toContain('---'); // Separator in append mode
+      expect(response.content).toContain('A answered');
+      expect(response.content).toContain('B answered');
     });
+  });
+
+  it('is refused, not merged from placeholders, when its members have no provider', async () => {
+    const bare = [
+      createPersona('bare-a', 'BareA', { intent: 'A' }),
+      createPersona('bare-b', 'BareB', { intent: 'B' }),
+    ];
+    for (const member of bare) member.activate();
+    const bareTeam = createTeam('bare-team', 'BareTeam', bare, {
+      mergeMode: 'append',
+    });
+
+    await expect(
+      bareTeam.process(messageTo('bare-team', 'Hello, team!'), bare)
+    ).rejects.toBeInstanceOf(WorkflowConfigurationError);
+    expect(bareTeam.getState().stats.requestsProcessed).toBe(0);
   });
 });
 
@@ -342,8 +461,8 @@ describe('Runtime', () => {
         }
       `;
 
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      const parseResult = parseAnalysed(source);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       runtime.load(parseResult.value.program);
@@ -363,8 +482,8 @@ describe('Runtime', () => {
         }
       `;
 
-      const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      const parseResult = parseAnalysed(source);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       runtime.load(parseResult.value.program);
@@ -381,7 +500,7 @@ describe('Runtime', () => {
           intent: "Test persona"
         }
       `;
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       if (parseResult.ok) {
         runtime.load(parseResult.value.program);
       }
@@ -418,7 +537,7 @@ describe('Runtime', () => {
           intent: "Chat persona"
         }
       `;
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       if (parseResult.ok) {
         runtime.load(parseResult.value.program);
         runtime.activate('CHAT');
@@ -426,11 +545,27 @@ describe('Runtime', () => {
     });
 
     it('should send message to persona', async () => {
+      runtime.setDefaultProvider(
+        new MockProvider({ responses: ['CHAT answered'] })
+      );
       const result = await runtime.send('CHAT', 'Hello!');
       expect(result.ok).toBe(true);
 
       if (result.ok) {
-        expect(result.value.content).toBeDefined();
+        expect(result.value.content).toBe('CHAT answered');
+      }
+    });
+
+    it('returns the typed refusal, not a placeholder, when no provider is attached', async () => {
+      const result = await runtime.send('CHAT', 'Hello!');
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toBeInstanceOf(WorkflowConfigurationError);
+        expect(result.error.message).toContain(
+          'Persona "CHAT" has no AI provider configured'
+        );
+        expect(result.error.message).not.toContain('Response to:');
       }
     });
 
@@ -457,7 +592,7 @@ describe('Runtime', () => {
           merge: append
         }
       `;
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       if (parseResult.ok) {
         runtime.load(parseResult.value.program);
         runtime.activate('A');
@@ -466,8 +601,18 @@ describe('Runtime', () => {
     });
 
     it('should send message to team', async () => {
+      runtime.setDefaultProvider(new MockProvider({ responses: ['ok'] }));
       const result = await runtime.sendToTeam('AB', 'Hello team!');
       expect(result.ok).toBe(true);
+    });
+
+    it('refuses a team whose members have no provider', async () => {
+      const result = await runtime.sendToTeam('AB', 'Hello team!');
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toBeInstanceOf(WorkflowConfigurationError);
+      }
     });
 
     it('should fail with no active members', async () => {
@@ -486,7 +631,7 @@ describe('Runtime', () => {
         persona B { intent: "B" }
         persona C { intent: "C" }
       `;
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       if (parseResult.ok) {
         runtime.load(parseResult.value.program);
       }
@@ -502,7 +647,7 @@ describe('Runtime', () => {
       const source = `
         persona TEST { intent: "Test" }
       `;
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       if (parseResult.ok) {
         runtime.load(parseResult.value.program);
       }
@@ -521,7 +666,7 @@ describe('Runtime', () => {
       const source = `
         persona TEST { intent: "Test" }
       `;
-      const parseResult = parse(source);
+      const parseResult = parseAnalysed(source);
       if (parseResult.ok) {
         runtime.load(parseResult.value.program);
       }

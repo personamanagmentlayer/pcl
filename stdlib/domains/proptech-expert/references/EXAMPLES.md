@@ -575,3 +575,101 @@ def example_smart_building():
 if __name__ == "__main__":
     example_smart_building()
 ```
+
+### Parcel Identity, Lease Escalation and a Valuation Input
+
+Demonstrates generating a lease's annual rent schedule with a compounding
+escalation in Decimal, keyed to a parcel and unit identity that survives a change
+of owner or manager, and feeding the resulting NOI into direct capitalisation.
+
+```python
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
+from typing import List
+
+
+@dataclass(frozen=True)
+class UnitIdentity:
+    # The assessor's parcel number is issued outside the system and outlives
+    # every internal id, so it is what reconciles a lease against tax, title
+    # and valuation records after a sale or a change of manager.
+    assessor_parcel_number: str
+    building_id: str
+    unit_number: str
+    rentable_sq_ft: Decimal
+
+    def key(self) -> str:
+        return f"{self.assessor_parcel_number}/{self.building_id}/{self.unit_number}"
+
+
+@dataclass(frozen=True)
+class Lease:
+    unit: UnitIdentity
+    commencement: date
+    term_months: int
+    base_rent_monthly: Decimal
+    annual_escalation_pct: Decimal
+    free_rent_months: int = 0
+
+
+def rent_schedule(lease: Lease) -> List[dict]:
+    # Escalation compounds on the prior lease year's rent, and each year's
+    # figure is rounded to the cent exactly once. Rounding a compounded series
+    # at every step drifts away from what the lease actually says is owed.
+    rows: List[dict] = []
+    rent = lease.base_rent_monthly
+    years = (lease.term_months + 11) // 12
+
+    for year in range(years):
+        if year:
+            rent = (rent * (Decimal("1") + lease.annual_escalation_pct / 100)).quantize(
+                Decimal("0.01"), ROUND_HALF_UP
+            )
+        months_in_year = min(12, lease.term_months - year * 12)
+        # Free rent is an abatement, not a rent reduction: the contract rent is
+        # unchanged and the escalation in later years still compounds on it.
+        billed = months_in_year - (lease.free_rent_months if year == 0 else 0)
+        rows.append({
+            "lease_year": year + 1,
+            "contract_rent_monthly": rent,
+            "months_billed": billed,
+            "cash_rent_for_year": rent * billed,
+            "contract_rent_psf_annual": (rent * 12 / lease.unit.rentable_sq_ft).quantize(
+                Decimal("0.01"), ROUND_HALF_UP
+            ),
+        })
+    return rows
+
+
+def capitalised_value(annual_noi: Decimal, cap_rate_pct: Decimal) -> Decimal:
+    # Direct capitalisation: value = NOI / cap rate. Both inputs must be annual
+    # and on the same basis - pairing an in-place NOI with a stabilised cap
+    # rate is the most common error in a rent-roll valuation model.
+    if cap_rate_pct <= 0:
+        raise ValueError("cap rate must be positive")
+    return (annual_noi / (cap_rate_pct / 100)).quantize(Decimal("1"), ROUND_HALF_UP)
+
+
+if __name__ == "__main__":
+    unit = UnitIdentity(
+        assessor_parcel_number="036-1182-014",
+        building_id="BLDG-NORTHFIELD",
+        unit_number="0420",
+        rentable_sq_ft=Decimal("2850"),
+    )
+    lease = Lease(
+        unit=unit,
+        commencement=date(2026, 9, 1),
+        term_months=60,
+        base_rent_monthly=Decimal("8412.50"),
+        annual_escalation_pct=Decimal("3.0"),
+        free_rent_months=2,
+    )
+    print("unit key:", unit.key())
+    for row in rent_schedule(lease):
+        print(row)
+
+    stabilised_noi = sum(r["cash_rent_for_year"] for r in rent_schedule(lease)[1:2]) * Decimal("0.68")
+    print("capitalised value at 6.25%:", capitalised_value(stabilised_noi, Decimal("6.25")))
+```

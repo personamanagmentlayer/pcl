@@ -1,0 +1,14 @@
+# CLEAN FIXTURE
+[project]
+name = "items"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi[standard]>=0.141.0,<0.142.0",
+  "pyjwt>=2.10",
+  "pwdlib[argon2]>=0.2",
+  "sqlalchemy[asyncio]>=2.0.36,<2.1",
+]
+
+[tool.fastapi]
+entrypoint = "app.edge_cases:app"

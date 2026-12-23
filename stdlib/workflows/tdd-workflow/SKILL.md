@@ -9,6 +9,7 @@ description: >-
   involves red-green-refactor, characterisation tests, or working safely on untested legacy
   code.
 category: workflows
+license: Apache-2.0
 tags:
   [
     tdd,

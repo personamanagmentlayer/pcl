@@ -7,6 +7,7 @@ description: >-
   production, quality, MES, or PLCs, or when the task involves Manufacturing Systems,
   Standards and Protocols, Production Management, or Quality Management.
 category: domains
+license: Apache-2.0
 tags: [manufacturing, industry40, production, quality, mes, plc]
 allowed-tools:
   - Read

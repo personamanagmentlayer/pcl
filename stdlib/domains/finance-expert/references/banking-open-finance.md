@@ -291,7 +291,8 @@ asset, gain/loss), or a modification adjustment discounting the new cash flows a
 
 A charge-off removes the asset; it does not extinguish the legal claim. Keep the receivable alive in a
 memo/recovery sub-ledger with its own balance, or you lose track of what collections is chasing. PD/LGD/EAD, ECL
-staging and model governance are in `risk-fraud-aml.md`.
+staging are in `risk-fraud-credit.md`, and model governance in
+`financial-crime-model-governance.md`.
 
 ## 5. Balance semantics
 

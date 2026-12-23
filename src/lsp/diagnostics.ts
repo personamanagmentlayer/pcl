@@ -8,7 +8,7 @@ import {
   Connection,
   Diagnostic,
   DiagnosticSeverity,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 
 import { DocumentManager } from './document-manager';
 import {
@@ -27,6 +27,15 @@ export class DiagnosticsProvider {
     private documentManager: DocumentManager,
     private debounceMs: number = 300
   ) {}
+
+  /**
+   * Applies `pcl.diagnosticsDebounce` from the client's initialization
+   * options (ADR-034). Affects the next edit's debounce timer; a timer
+   * already pending keeps the delay it was scheduled with.
+   */
+  setDebounceMs(debounceMs: number): void {
+    this.debounceMs = debounceMs;
+  }
 
   /**
    * Publish diagnostics for a document
@@ -57,46 +66,58 @@ export class DiagnosticsProvider {
       const docInfo = this.documentManager.getDocumentInfo(uri);
 
       if (!docInfo) {
-        // Document not found, clear diagnostics
-        this.connection.sendDiagnostics({ uri, diagnostics: [] });
+        // Not open: a file an open document imports carries the diagnostics
+        // its own analysis found (ADR-037 D9); anything else is cleared.
+        const imported = this.documentManager.getImportedDiagnostics(uri);
+        this.connection.sendDiagnostics({
+          uri,
+          diagnostics: imported
+            ? [
+                ...convertErrorsToDiagnostics(
+                  imported.errors,
+                  DiagnosticSeverity.Error
+                ),
+                ...convertErrorsToDiagnostics(
+                  imported.warnings,
+                  DiagnosticSeverity.Warning
+                ),
+              ]
+            : [],
+        });
         return;
       }
 
-      // Collect parse errors
-      if (!docInfo.ast) {
-        // Parse failed - try to get error from parse result
-        const document = this.documentManager.getDocument(uri);
-        if (document) {
-          // Re-parse to get errors
-          const { parse } = await import('../parser');
-          const parseResult = parse(document.getText(), { source: uri });
+      // Parse diagnostics.
+      //
+      // This used to read `parseResult.error`, and only when `docInfo.ast` was
+      // missing. Both conditions are unreachable in practice: the parser
+      // recovers, so it answers `ok: true` with an AST **and** its diagnostics
+      // in `value.errors`. The editor therefore showed nothing at all for a
+      // file `pcl check` refused — the documented API trap, shipped.
+      diagnostics.push(
+        ...convertErrorsToDiagnostics(
+          docInfo.parseErrors ?? [],
+          DiagnosticSeverity.Error
+        ),
+        ...convertErrorsToDiagnostics(
+          docInfo.parseWarnings ?? [],
+          DiagnosticSeverity.Warning
+        )
+      );
 
-          if (!parseResult.ok) {
-            const parseDiagnostics = convertErrorsToDiagnostics(
-              parseResult.error
-            );
-            diagnostics.push(...parseDiagnostics);
-          }
-        }
-      }
-
-      // Collect semantic errors and warnings
+      // Semantic diagnostics. Severity comes from which array the diagnostic
+      // is in, as `pcl check` prints it — a `PCLError` carries no severity.
       if (docInfo.analysis) {
-        // Add errors
-        if (docInfo.analysis.errors && docInfo.analysis.errors.length > 0) {
-          const errorDiagnostics = convertErrorsToDiagnostics(
-            docInfo.analysis.errors
-          );
-          diagnostics.push(...errorDiagnostics);
-        }
-
-        // Add warnings
-        if (docInfo.analysis.warnings && docInfo.analysis.warnings.length > 0) {
-          const warningDiagnostics = convertErrorsToDiagnostics(
-            docInfo.analysis.warnings
-          );
-          diagnostics.push(...warningDiagnostics);
-        }
+        diagnostics.push(
+          ...convertErrorsToDiagnostics(
+            docInfo.analysis.errors,
+            DiagnosticSeverity.Error
+          ),
+          ...convertErrorsToDiagnostics(
+            docInfo.analysis.warnings,
+            DiagnosticSeverity.Warning
+          )
+        );
       }
 
       // Sort diagnostics by position (line, then character)

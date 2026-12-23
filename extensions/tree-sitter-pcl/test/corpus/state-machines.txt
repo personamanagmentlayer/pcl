@@ -1,0 +1,162 @@
+================================================================================
+A state machine with outcomes, a bound and an action
+================================================================================
+
+state_machine ReviewProcess {
+  initial: Draft
+  final: [Published, Rejected]
+  max_transitions: 12
+
+  states {
+    Draft     { run: Author }
+    InReview  { run: Reviewer, outcomes: [approved, rejected, needs_work] }
+    Published
+    Rejected
+  }
+
+  transitions {
+    Draft    -> InReview
+    InReview -> Published on approved
+    InReview -> Draft     on needs_work
+    InReview -> Rejected  on [rejected]
+  }
+
+  on_transition {
+    Draft -> InReview: notify_reviewers
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (state_machine_declaration
+    name: (identifier)
+    body: (state_machine_body
+      (state_machine_initial
+        state: (identifier))
+      (state_machine_final
+        (state_list
+          (identifier)
+          (identifier)))
+      (state_machine_bound
+        bound: (number))
+      (state_machine_states
+        (state_declaration
+          name: (identifier)
+          run: (declaration_reference
+            (identifier)))
+        (state_declaration
+          name: (identifier)
+          run: (declaration_reference
+            (identifier))
+          outcomes: (state_list
+            (identifier)
+            (identifier)
+            (identifier)))
+        (state_declaration
+          name: (identifier))
+        (state_declaration
+          name: (identifier)))
+      (state_machine_transitions
+        (state_transition
+          from: (identifier)
+          to: (identifier))
+        (state_transition
+          from: (identifier)
+          to: (identifier)
+          outcome: (identifier))
+        (state_transition
+          from: (identifier)
+          to: (identifier)
+          outcome: (identifier))
+        (state_transition
+          from: (identifier)
+          to: (identifier)
+          outcome: (state_list
+            (identifier))))
+      (state_machine_actions
+        (state_action
+          from: (identifier)
+          to: (identifier)
+          capability: (identifier))))))
+
+================================================================================
+A state machine in a module, running a qualified workflow
+================================================================================
+
+module Desk {
+  export state_machine Filing {
+    initial: Start
+    final: [Filed]
+    states { Start { run: Desk::Intake } Filed }
+    transitions { Start -> Filed }
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    name: (identifier)
+    (export_statement
+      (state_machine_declaration
+        name: (identifier)
+        body: (state_machine_body
+          (state_machine_initial
+            state: (identifier))
+          (state_machine_final
+            (state_list
+              (identifier)))
+          (state_machine_states
+            (state_declaration
+              name: (identifier)
+              run: (declaration_reference
+                (identifier)
+                (identifier)))
+            (state_declaration
+              name: (identifier)))
+          (state_machine_transitions
+            (state_transition
+              from: (identifier)
+              to: (identifier))))))))
+
+================================================================================
+The refused call form is read, so the compiler's refusal is the only complaint
+================================================================================
+
+state_machine M {
+  initial: A
+  final: [B]
+  states { A { run: P } B }
+  transitions { A -> B }
+  on_transition { A -> B: notify() }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (state_machine_declaration
+    name: (identifier)
+    body: (state_machine_body
+      (state_machine_initial
+        state: (identifier))
+      (state_machine_final
+        (state_list
+          (identifier)))
+      (state_machine_states
+        (state_declaration
+          name: (identifier)
+          run: (declaration_reference
+            (identifier)))
+        (state_declaration
+          name: (identifier)))
+      (state_machine_transitions
+        (state_transition
+          from: (identifier)
+          to: (identifier)))
+      (state_machine_actions
+        (state_action
+          from: (identifier)
+          to: (identifier)
+          capability: (identifier)
+          (arguments))))))

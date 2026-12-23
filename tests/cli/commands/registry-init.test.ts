@@ -4,16 +4,23 @@
  */
 
 import { homedir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { initCommand } from '../../../src/cli/commands/registry/init';
 
-// Mock modules
-vi.mock('../../../src/cli/config/registry', () => ({
-  saveConfig: vi.fn(),
-  initConfigDir: vi.fn(),
-  hasConfig: vi.fn(),
-  createBackend: vi.fn(),
-}));
+// Mock modules; the path resolution is the real one.
+vi.mock('../../../src/cli/config/registry', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../../src/cli/config/registry')>();
+  return {
+    saveConfig: vi.fn(),
+    initConfigDir: vi.fn(),
+    hasConfig: vi.fn(),
+    createBackendFromConfig: vi.fn(),
+    resolveUserPath: actual.resolveUserPath,
+    // What `init` shows of a driver's message (ADR-081 R7): the real one.
+    redactedDriverMessage: actual.redactedDriverMessage,
+  };
+});
 
 describe('PCL Registry Init Command', () => {
   let consoleLogSpy: any;
@@ -41,7 +48,7 @@ describe('PCL Registry Init Command', () => {
     vi.mocked(config.hasConfig).mockReturnValue(false);
     vi.mocked(config.initConfigDir).mockReturnValue('/config/dir');
     vi.mocked(config.saveConfig).mockImplementation(() => {});
-    vi.mocked(config.createBackend).mockResolvedValue(mockBackend);
+    vi.mocked(config.createBackendFromConfig).mockResolvedValue(mockBackend);
 
     mockBackend.connect.mockResolvedValue({ ok: true });
     mockBackend.disconnect.mockResolvedValue(undefined);
@@ -135,6 +142,27 @@ describe('PCL Registry Init Command', () => {
       );
     });
 
+    it('tests the backend it is about to save, not the one on disk', async () => {
+      const config = await import('../../../src/cli/config/registry');
+      await initCommand({
+        backend: 'postgres',
+        host: 'db.internal',
+        database: 'pcl',
+        poolSize: 5,
+      });
+
+      // It used to test `createBackend('local')`: whatever was configured
+      // before, or the default JSON file.
+      expect(config.createBackendFromConfig).toHaveBeenCalledWith({
+        type: 'postgres',
+        host: 'db.internal',
+        port: 5432,
+        database: 'pcl',
+        user: 'pcl_user',
+        max: 5,
+      });
+    });
+
     it('should test backend connection', async () => {
       await initCommand({ backend: 'memory' });
 
@@ -195,12 +223,36 @@ describe('PCL Registry Init Command', () => {
           registry: expect.objectContaining({
             backends: expect.objectContaining({
               local: expect.objectContaining({
-                filePath: customPath,
+                filePath: resolve(customPath),
               }),
             }),
           }),
         }),
         'global'
+      );
+    });
+  });
+
+  describe('Database path', () => {
+    it('stores a relative --db as the absolute path it names from here', async () => {
+      const config = await import('../../../src/cli/config/registry');
+
+      await initCommand({ backend: 'json-file', db: '.pcl/registry.json' });
+
+      const saved = vi.mocked(config.saveConfig).mock.calls[0]![0];
+      expect(saved.registry.backends.local!.filePath).toBe(
+        resolve(process.cwd(), '.pcl/registry.json')
+      );
+    });
+
+    it('expands ~ in --db to the home directory', async () => {
+      const config = await import('../../../src/cli/config/registry');
+
+      await initCommand({ backend: 'sqlite', db: '~/pcl/registry.db' });
+
+      const saved = vi.mocked(config.saveConfig).mock.calls[0]![0];
+      expect(saved.registry.backends.local!.path).toBe(
+        join(homedir(), 'pcl', 'registry.db')
       );
     });
   });
@@ -238,7 +290,7 @@ describe('PCL Registry Init Command', () => {
           registry: expect.objectContaining({
             backends: expect.objectContaining({
               local: expect.objectContaining({
-                path: customPath,
+                path: resolve(customPath),
               }),
             }),
           }),
@@ -257,7 +309,6 @@ describe('PCL Registry Init Command', () => {
         host: 'localhost',
         database: 'pcl_registry',
         user: 'pcl_user',
-        password: 'secret',
       });
 
       expect(config.saveConfig).toHaveBeenCalledWith(
@@ -269,13 +320,27 @@ describe('PCL Registry Init Command', () => {
                 host: 'localhost',
                 database: 'pcl_registry',
                 user: 'pcl_user',
-                password: 'secret',
               }),
             }),
           }),
         }),
         'global'
       );
+    });
+
+    it('writes no password to the configuration it saves and prints', async () => {
+      // The password comes from PCL_REGISTRY_PASSWORD when the backend
+      // connects; the file — plain JSON — and the printed summary never hold it.
+      const config = await import('../../../src/cli/config/registry');
+
+      await initCommand({
+        backend: 'postgres',
+        host: 'localhost',
+        database: 'pcl_registry',
+      });
+
+      const saved = vi.mocked(config.saveConfig).mock.calls.at(-1)![0];
+      expect(JSON.stringify(saved)).not.toMatch(/password/i);
     });
 
     it('should use default port if not specified', async () => {
@@ -381,7 +446,7 @@ describe('PCL Registry Init Command', () => {
         backend: 'postgres',
         host: 'localhost',
         database: 'pcl_registry',
-        max: 50,
+        poolSize: 50,
       });
 
       expect(config.saveConfig).toHaveBeenCalledWith(
@@ -440,23 +505,38 @@ describe('PCL Registry Init Command', () => {
     });
   });
 
-  describe('Migration Process', () => {
-    it('should run database migrations', async () => {
+  describe('Schema', () => {
+    // This command printed "Database migrations complete" for every backend,
+    // the memory one included, while no backend applied any schema.
+    const logged = (): string =>
+      consoleLogSpy.mock.calls
+        .map((call: unknown[]) => String(call[0]))
+        .join('\n');
+
+    it('claims no migration for a backend that has no schema', async () => {
       await initCommand({ backend: 'memory' });
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Running database migrations')
-      );
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Database migrations complete')
-      );
+      expect(logged()).not.toContain('migration');
+      expect(logged()).not.toContain('schema');
     });
 
-    it('should test database connection during migration', async () => {
-      await initCommand({ backend: 'memory' });
+    it('reports the SQLite schema the connection applies', async () => {
+      await initCommand({ backend: 'sqlite' });
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Testing database connection')
+      expect(logged()).toContain('SQLite schema in place');
+    });
+
+    it('tells the operator the PostgreSQL schema is theirs to apply', async () => {
+      await initCommand({
+        backend: 'postgres',
+        host: 'localhost',
+        database: 'registry',
+        user: 'registry',
+      });
+
+      expect(logged()).toContain('not applied by this command');
+      expect(logged()).toContain(
+        'scripts/migrations/postgresql/001_initial_schema.sql'
       );
     });
   });
@@ -536,7 +616,7 @@ describe('PCL Registry Init Command', () => {
 
     it('should handle backend creation errors', async () => {
       const config = await import('../../../src/cli/config/registry');
-      vi.mocked(config.createBackend).mockRejectedValue(
+      vi.mocked(config.createBackendFromConfig).mockRejectedValue(
         new Error('Backend creation failed')
       );
 

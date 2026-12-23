@@ -24,6 +24,7 @@ import {
   createTeamProcessor,
   createTeamValidator,
 } from '../../src/runtime/team-edge-cases';
+import { personaConfig } from '../helpers/result';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              STATE MACHINE TESTS
@@ -193,7 +194,7 @@ describe('Team Edge Case Handling', () => {
                 id: '1',
                 personaId: 'slow',
                 content: 'Too late!',
-                confidence: 0.5,
+                confidence: { value: 0.5, source: 'override', basis: 'test' },
                 metadata: {},
                 timestamp: new Date(),
               }),
@@ -296,7 +297,7 @@ describe('Team Edge Case Handling', () => {
         id: '1',
         personaId: 'p1',
         content: 'Success after retries!',
-        confidence: 0.9,
+        confidence: { value: 0.9, source: 'override', basis: 'test' },
         metadata: {},
         timestamp: new Date(),
       });
@@ -692,7 +693,7 @@ describe('Snapshot and Restore', () => {
             id: 'p1',
             name: 'Persona 1',
             active: true,
-            config: {
+            config: personaConfig({
               intent: '',
               tone: 'formal',
               depth: 'standard',
@@ -703,7 +704,7 @@ describe('Snapshot and Restore', () => {
               skills: [],
               constraints: [],
               tags: [],
-            },
+            }),
             memory: {
               shortTerm: [],
               context: new Map(),

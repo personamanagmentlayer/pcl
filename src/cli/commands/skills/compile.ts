@@ -4,18 +4,19 @@
  * Compile skill files and output metadata
  */
 
-import { readFile, writeFile } from 'fs/promises';
-import { parseSkillMd } from '../../../skills/skill-loader';
-import { SkillCompiler } from '../../../skills/skill-compiler';
+import { mkdir, readFile, writeFile } from 'fs/promises';
+import { dirname, resolve } from 'path';
+import { parseSkillMd } from '../../../skills/skill-loader.js';
+import { SkillCompiler } from '../../../skills/skill-compiler.js';
 import {
   formatError,
   formatOutput,
-  type OutputFormat,
-} from '../../utils/output';
+  type CliOutputFormat,
+} from '../../utils/output.js';
 
 export interface SkillCompileOptions {
   output?: string;
-  format?: OutputFormat;
+  format?: CliOutputFormat;
   verbose?: boolean;
 }
 
@@ -93,6 +94,7 @@ export async function skillCompileCommand(
             ? formatOutput([compiledData], 'yaml')
             : formatOutput([compiledData], format);
 
+      await mkdir(dirname(resolve(output)), { recursive: true });
       await writeFile(output, outputContent, 'utf-8');
       console.log(`\n✓ Compiled skill written to: ${output}`);
     } else {

@@ -1,0 +1,255 @@
+{
+  "version": 6,
+  "description": "PCL registry on MongoDB, schema version 6: version 5 (005_text_index.json) plus abuse reports. The `reports` collection holds one document per report, the report id as _id; `artifactId` is a plain field with no link to `artifacts`, so a purge leaves the reports. `reporterPrincipalId` is personal data, set to null 180 days after resolution and when its account is deleted. `open_unique` refuses a second open report by one reporter on one artefact and version (a null version is the artefact as a whole). The `report_quota` collection holds, per reporter (_id), the filing instants inside the 24-hour quota window, written by compare-and-set: what makes the daily quota hold under concurrent filings without a transaction. A database at version 1 to 5 is upgraded by connect(): the new indexes are created and version 6 is recorded; no document is rewritten.",
+  "collections": {
+    "artifacts": {
+      "indexes": [
+        {
+          "name": "slug_unique_live",
+          "key": {
+            "metadata.slug": 1
+          },
+          "unique": true,
+          "partialFilterExpression": {
+            "deleted": false,
+            "metadata.slug": {
+              "$type": "string"
+            }
+          }
+        },
+        {
+          "name": "type",
+          "key": {
+            "type": 1
+          }
+        },
+        {
+          "name": "tags",
+          "key": {
+            "metadata.tags": 1
+          }
+        },
+        {
+          "name": "skills",
+          "key": {
+            "metadata.skills": 1
+          }
+        },
+        {
+          "name": "author",
+          "key": {
+            "metadata.author": 1
+          }
+        },
+        {
+          "name": "organization",
+          "key": {
+            "metadata.organization": 1
+          }
+        },
+        {
+          "name": "visibility",
+          "key": {
+            "published": 1,
+            "deleted": 1
+          }
+        },
+        {
+          "name": "access_owner",
+          "key": {
+            "access.owner": 1
+          }
+        },
+        {
+          "name": "access_editors",
+          "key": {
+            "access.editors": 1
+          }
+        },
+        {
+          "name": "access_viewers",
+          "key": {
+            "access.viewers": 1
+          }
+        },
+        {
+          "name": "created",
+          "key": {
+            "createdAt": 1,
+            "_id": 1
+          }
+        },
+        {
+          "name": "search_text",
+          "key": {
+            "search.name": "text",
+            "search.description": "text",
+            "search.tags": "text",
+            "search.skills": "text",
+            "search.keywords": "text",
+            "search.source": "text"
+          },
+          "weights": {
+            "search.name": 10,
+            "search.description": 3,
+            "search.tags": 2,
+            "search.skills": 2,
+            "search.keywords": 2,
+            "search.source": 1
+          },
+          "default_language": "none",
+          "language_override": "pcl_text_language_unused"
+        }
+      ]
+    },
+    "versions": {
+      "indexes": [
+        {
+          "name": "artifact_version_unique",
+          "key": {
+            "artifactId": 1,
+            "version": 1
+          },
+          "unique": true
+        },
+        {
+          "name": "yanked",
+          "key": {
+            "yanked": 1
+          }
+        }
+      ]
+    },
+    "accounts": {
+      "indexes": [
+        {
+          "name": "username_unique",
+          "key": {
+            "usernameKey": 1
+          },
+          "unique": true
+        },
+        {
+          "name": "email_unique",
+          "key": {
+            "emailKey": 1
+          },
+          "unique": true
+        }
+      ]
+    },
+    "sessions": {
+      "indexes": [
+        {
+          "name": "account",
+          "key": {
+            "accountId": 1
+          }
+        }
+      ]
+    },
+    "audit": {
+      "indexes": [
+        {
+          "name": "at",
+          "key": {
+            "at": -1,
+            "_id": -1
+          }
+        },
+        {
+          "name": "artifact",
+          "key": {
+            "artifactId": 1,
+            "at": -1
+          }
+        },
+        {
+          "name": "principal",
+          "key": {
+            "principal": 1,
+            "at": -1
+          }
+        }
+      ]
+    },
+    "orgs": {
+      "indexes": []
+    },
+    "state": {
+      "indexes": []
+    },
+    "reports": {
+      "indexes": [
+        {
+          "name": "open_unique",
+          "key": {
+            "reporterPrincipalId": 1,
+            "artifactId": 1,
+            "version": 1
+          },
+          "unique": true,
+          "partialFilterExpression": {
+            "status": "open",
+            "reporterPrincipalId": {
+              "$type": "string"
+            }
+          }
+        },
+        {
+          "name": "reporter",
+          "key": {
+            "reporterPrincipalId": 1,
+            "filedAt": 1
+          }
+        },
+        {
+          "name": "artifact",
+          "key": {
+            "artifactId": 1,
+            "filedAt": -1
+          }
+        },
+        {
+          "name": "status",
+          "key": {
+            "status": 1,
+            "filedAt": -1
+          }
+        },
+        {
+          "name": "resolved",
+          "key": {
+            "resolvedAt": 1
+          }
+        },
+        {
+          "name": "filed",
+          "key": {
+            "filedAt": -1,
+            "_id": -1
+          }
+        }
+      ]
+    },
+    "report_quota": {
+      "indexes": [
+        {
+          "name": "last",
+          "key": {
+            "lastAt": 1
+          },
+          "expireAfterSeconds": 86400
+        }
+      ]
+    }
+  },
+  "down": {
+    "description": "Back to version 5, for a PCL release that knows version 5 only (it refuses a database recording 6). Every abuse report is lost. Run by hand against the database; no backend downgrades by itself.",
+    "steps": [
+      "db.getCollection('<prefix>reports').drop()",
+      "db.getCollection('<prefix>report_quota').drop()",
+      "db.getCollection('<prefix>schema').updateOne({ _id: 'registry', version: 6 }, { $set: { version: 5 } })"
+    ]
+  }
+}

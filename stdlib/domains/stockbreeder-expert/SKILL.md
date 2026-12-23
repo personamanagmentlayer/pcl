@@ -7,6 +7,7 @@ description: >-
   management, or veterinary, or when the task involves Livestock Management, Animal Health,
   or Technologies.
 category: domains
+license: Apache-2.0
 tags: [livestock, animal-husbandry, breeding, ranch-management, veterinary]
 allowed-tools:
   - Read

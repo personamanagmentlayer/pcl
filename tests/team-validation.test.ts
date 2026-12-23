@@ -444,7 +444,17 @@ describe('Phase 1.0A: Team Validation', () => {
   // Test 5: Circular Reference Detection
   // ─────────────────────────────────────────────────────────────────────────────
 
+  // A team member that is a team is refused where it is written
+  // (E_SEMANTIC_232), which refuses every cycle of teams at each of its edges;
+  // no separate cycle pass exists for teams.
   describe('circular reference detection', () => {
+    const nestedTeamErrors = (
+      errors: readonly { code?: string; message: string }[]
+    ) =>
+      errors
+        .filter((e) => e.code === 'E_SEMANTIC_232')
+        .map((e) => ({ message: e.message.split('\n')[0] }));
+
     it('should detect direct circular reference', () => {
       const source = `
         persona Alice {
@@ -464,10 +474,12 @@ describe('Phase 1.0A: Team Validation', () => {
       expect(result.ok).toBe(true);
       if (!result.ok) return;
 
-      const circularError = result.value.errors.find((e) =>
-        e.message.includes('Circular team reference detected')
-      );
-      expect(circularError).toBeDefined();
+      expect(
+        nestedTeamErrors(result.value.errors).map((e) => e.message)
+      ).toEqual([
+        'TeamB is a team, not a persona — nested teams are not supported',
+        'TeamA is a team, not a persona — nested teams are not supported',
+      ]);
     });
 
     it('should detect indirect circular reference', () => {
@@ -493,13 +505,16 @@ describe('Phase 1.0A: Team Validation', () => {
       expect(result.ok).toBe(true);
       if (!result.ok) return;
 
-      const circularError = result.value.errors.find((e) =>
-        e.message.includes('Circular team reference detected')
-      );
-      expect(circularError).toBeDefined();
+      expect(
+        nestedTeamErrors(result.value.errors).map((e) => e.message)
+      ).toEqual([
+        'TeamB is a team, not a persona — nested teams are not supported',
+        'TeamC is a team, not a persona — nested teams are not supported',
+        'TeamA is a team, not a persona — nested teams are not supported',
+      ]);
     });
 
-    it('should allow valid nested teams without cycles', () => {
+    it('should refuse a nested team even without a cycle', () => {
       const source = `
         persona Alice {
           intent: "Developer"
@@ -522,10 +537,11 @@ describe('Phase 1.0A: Team Validation', () => {
       expect(result.ok).toBe(true);
       if (!result.ok) return;
 
-      const circularError = result.value.errors.find((e) =>
-        e.message.includes('Circular team reference detected')
-      );
-      expect(circularError).toBeUndefined();
+      expect(
+        nestedTeamErrors(result.value.errors).map((e) => e.message)
+      ).toEqual([
+        'SubTeam is a team, not a persona — nested teams are not supported',
+      ]);
     });
   });
 

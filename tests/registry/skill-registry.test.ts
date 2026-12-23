@@ -22,11 +22,13 @@ import {
   SkillCategory,
   SkillComplexity,
   SkillCompatibility,
-  SkillRelationType,
   type SkillMetadata,
 } from '../../src/registry/skill-metadata';
 import { ArtifactType } from '../../src/registry/interfaces';
 import { MockBackend } from './__mocks__/mock-backend';
+import { MemoryBackend } from '../../src/registry/backends/memory';
+import { RegistryManager } from '../../src/registry/manager';
+import { expectOk } from '../helpers/result';
 
 describe('SkillRegistry', () => {
   let backend: MockBackend;
@@ -106,7 +108,7 @@ describe('SkillRegistry', () => {
       const result = await registry.searchSkills('typescript');
 
       expect(result.ok).toBe(true);
-      expect(result.value?.length).toBeGreaterThan(0);
+      expect(expectOk(result).length).toBeGreaterThan(0);
     });
 
     it('should filter skills by category', async () => {
@@ -115,9 +117,9 @@ describe('SkillRegistry', () => {
       });
 
       expect(result.ok).toBe(true);
-      expect(result.value?.length).toBeGreaterThan(0);
+      expect(expectOk(result).length).toBeGreaterThan(0);
       expect(
-        result.value?.every(
+        expectOk(result).every(
           (s) => s.metadata.category === SkillCategory.FRAMEWORK
         )
       ).toBe(true);
@@ -130,7 +132,7 @@ describe('SkillRegistry', () => {
 
       expect(result.ok).toBe(true);
       expect(
-        result.value?.every(
+        expectOk(result).every(
           (s) => s.metadata.complexity === SkillComplexity.EXPERT
         )
       ).toBe(true);
@@ -143,28 +145,17 @@ describe('SkillRegistry', () => {
 
       expect(result.ok).toBe(true);
       expect(
-        result.value?.every((s) => s.metadata.tools.includes('Bash'))
+        expectOk(result).every((s) => s.metadata.tools.includes('Bash'))
       ).toBe(true);
     });
 
-    it('should filter skills by minimum rating', async () => {
-      // Add rating to a skill
-      const skills = backend.getAll();
-      if (skills[0]) {
-        await backend.update(skills[0].id, {
-          metadata: {
-            ...skills[0].metadata,
-            rating: 4.5,
-          } as SkillMetadata,
-        });
-      }
-
-      const result = await registry.searchSkills('', {
-        minRating: 4.0,
-      });
-
-      expect(result.ok).toBe(true);
-    });
+    // A `minRating` filter test stood here and went with the filter. It is
+    // worth recording why it never caught anything: it wrote `rating: 4.5`
+    // into the fixture by hand and then asserted only `result.ok === true`, so
+    // it demonstrated that the comparison compiles while hiding the fact that
+    // no production path writes `metadata.rating` at all. Supplying the field
+    // the code under test can never see is how a filter that could only return
+    // nothing kept a green test.
 
     it('should filter skills by token range', async () => {
       const result = await registry.searchSkills('', {
@@ -180,14 +171,14 @@ describe('SkillRegistry', () => {
       });
 
       expect(result.ok).toBe(true);
-      expect(result.value?.length).toBeGreaterThan(0);
+      expect(expectOk(result).length).toBeGreaterThan(0);
     });
 
     it('should limit search results', async () => {
       const result = await registry.searchSkills('', {}, { limit: 1 });
 
       expect(result.ok).toBe(true);
-      expect(result.value?.length).toBeLessThanOrEqual(1);
+      expect(expectOk(result).length).toBeLessThanOrEqual(1);
     });
 
     it('should offset search results', async () => {
@@ -203,11 +194,12 @@ describe('SkillRegistry', () => {
     it('should return relevance scores', async () => {
       const result = await registry.searchSkills('typescript');
 
-      expect(result.ok).toBe(true);
-      if (result.value && result.value.length > 0) {
-        expect(result.value[0].relevance).toBeDefined();
-        expect(result.value[0].relevance).toBeGreaterThan(0);
-      }
+      // Asserted, not conditional: `if (result.value && …)` made the whole
+      // block vanish on a failed search, and the test still passed.
+      const results = expectOk(result, 'searchSkills');
+      expect(results.length).toBeGreaterThan(0);
+      expect(results[0].relevance).toBeDefined();
+      expect(results[0].relevance).toBeGreaterThan(0);
     });
   });
 
@@ -231,15 +223,15 @@ describe('SkillRegistry', () => {
         deleted: false,
       });
 
-      skillId = created.value!.id;
+      skillId = expectOk(created).id;
     });
 
     it('should get skill by ID', async () => {
       const result = await registry.getSkill(skillId);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.id).toBe(skillId);
-      expect(result.value?.metadata.name).toBe('Test Skill');
+      expect(expectOk(result).id).toBe(skillId);
+      expect(expectOk(result).metadata.name).toBe('Test Skill');
     });
 
     it('should fail for non-existent skill', async () => {
@@ -262,55 +254,9 @@ describe('SkillRegistry', () => {
         deleted: false,
       });
 
-      const result = await registry.getSkill(persona.value!.id);
+      const result = await registry.getSkill(expectOk(persona).id);
 
       expect(result.ok).toBe(false);
-    });
-  });
-
-  describe('Usage Tracking', () => {
-    let skillId: string;
-
-    beforeEach(async () => {
-      const created = await backend.create({
-        type: ArtifactType.SKILL,
-        metadata: {
-          name: 'Tracked Skill',
-          version: '1.0.0',
-          tags: [],
-          category: SkillCategory.TOOLS,
-          tools: [],
-          complexity: SkillComplexity.BEGINNER,
-        } as SkillMetadata,
-        source: 'skill TrackedSkill {}',
-        stats: { downloads: 0, stars: 0, views: 0 },
-        published: true,
-        deleted: false,
-      });
-
-      skillId = created.value!.id;
-    });
-
-    it('should track skill usage', async () => {
-      const result = await registry.trackUsage(skillId, {
-        skillId,
-        activations: 10,
-        successCount: 8,
-        failureCount: 2,
-        totalTokens: 5000,
-        avgTokens: 500,
-        lastUsed: new Date(),
-      });
-
-      expect(result.ok).toBe(true);
-    });
-
-    it('should get usage metrics', async () => {
-      const result = await registry.getUsageMetrics(skillId);
-
-      expect(result.ok).toBe(true);
-      expect(result.value?.skillId).toBe(skillId);
-      expect(result.value?.activations).toBeDefined();
     });
   });
 
@@ -368,9 +314,9 @@ describe('SkillRegistry', () => {
         deleted: false,
       });
 
-      skill1Id = s1.value!.id;
-      skill2Id = s2.value!.id;
-      skill3Id = s3.value!.id;
+      skill1Id = expectOk(s1).id;
+      skill2Id = expectOk(s2).id;
+      skill3Id = expectOk(s3).id;
     });
 
     it('should check compatibility between skills', async () => {
@@ -380,15 +326,15 @@ describe('SkillRegistry', () => {
       ]);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.skillId).toBe(skill1Id);
-      expect(result.value?.results).toHaveLength(2);
+      expect(expectOk(result).skillId).toBe(skill1Id);
+      expect(expectOk(result).results).toHaveLength(2);
     });
 
     it('should calculate compatibility scores', async () => {
       const result = await registry.checkCompatibility(skill1Id, [skill2Id]);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.results[0].compatible).toBeDefined();
+      expect(expectOk(result).results[0].compatible).toBeDefined();
     });
 
     it('should calculate overall compatibility score', async () => {
@@ -398,9 +344,9 @@ describe('SkillRegistry', () => {
       ]);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.overallScore).toBeDefined();
-      expect(result.value?.overallScore).toBeGreaterThanOrEqual(0);
-      expect(result.value?.overallScore).toBeLessThanOrEqual(100);
+      expect(expectOk(result).overallScore).toBeDefined();
+      expect(expectOk(result).overallScore).toBeGreaterThanOrEqual(0);
+      expect(expectOk(result).overallScore).toBeLessThanOrEqual(100);
     });
 
     it('should handle non-existent skill in compatibility check', async () => {
@@ -409,326 +355,290 @@ describe('SkillRegistry', () => {
       ]);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.results).toHaveLength(0);
+      expect(expectOk(result).results).toHaveLength(0);
     });
   });
 
-  describe('Relationships', () => {
-    let skillId: string;
+  // ───────────────────────────────────────────────────────────────────────────
+  // The eleven features that are not built — and are no longer declared
+  //
+  // `trackUsage`, `getUsageMetrics`, `getRelationships`, `addRelationship`,
+  // `getVersions`, `getTrending`, `getRecommendations`,
+  // `getCuratedCollections`, `getSkillBundles`, `createBundle` and
+  // `getQualityMetrics` were placeholders: `ok([])` for the reads,
+  // `ok(undefined)` for two writes that stored nothing, all-zero usage metrics
+  // with `lastUsed: new Date()`, and quality scores made of literals that
+  // `getSkill` attached to every skill as an assessment nobody had made. The
+  // tests that stood here asserted exactly that — `result.ok === true` and
+  // `Array.isArray(value)` — so they passed on the fiction and would have
+  // passed on an implementation too.
+  //
+  // With no consumer and nowhere to keep the data, they were deleted rather
+  // than kept, so there is no behaviour left to assert. What remains is the one
+  // thing worth pinning: `getSkill` returns the artefact as stored and
+  // decorates it with nothing.
+  // ───────────────────────────────────────────────────────────────────────────
 
-    beforeEach(async () => {
+  describe('getSkill returns what is stored, and nothing invented', () => {
+    it('attaches no metrics, quality or relationships', async () => {
       const created = await backend.create({
         type: ArtifactType.SKILL,
         metadata: {
-          name: 'Related Skill',
+          name: 'Unassessed Skill',
           version: '1.0.0',
           tags: [],
           category: SkillCategory.TOOLS,
           tools: [],
           complexity: SkillComplexity.BEGINNER,
         } as SkillMetadata,
-        source: 'skill RelatedSkill {}',
+        source: 'skill UnassessedSkill {}',
         stats: { downloads: 0, stars: 0, views: 0 },
         published: true,
         deleted: false,
       });
+      const skillId = expectOk(created).id;
 
-      skillId = created.value!.id;
-    });
+      const skill = expectOk(await registry.getSkill(skillId));
 
-    it('should get skill relationships', async () => {
-      const result = await registry.getRelationships(skillId);
+      expect(skill.id).toBe(skillId);
 
-      expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
-    });
-
-    it('should add skill relationship', async () => {
-      const result = await registry.addRelationship({
-        fromSkillId: skillId,
-        toSkillId: 'other-skill',
-        type: SkillRelationType.DEPENDS_ON,
-        versionConstraint: '^1.0.0',
-      });
-
-      expect(result.ok).toBe(true);
-    });
-
-    it('should support different relationship types', async () => {
-      const relationshipTypes = [
-        SkillRelationType.DEPENDS_ON,
-        SkillRelationType.CONFLICTS_WITH,
-        SkillRelationType.EXTENDS,
-        SkillRelationType.SUPERSEDES,
-        SkillRelationType.SIMILAR_TO,
-        SkillRelationType.BUNDLED_WITH,
-      ];
-
-      for (const type of relationshipTypes) {
-        const result = await registry.addRelationship({
-          fromSkillId: skillId,
-          toSkillId: `other-${type}`,
-          type,
-        });
-
-        expect(result.ok).toBe(true);
+      // Asserted on the object, not through the type: `quality`, `metrics`,
+      // `relationships` and `versions` are no longer declared on
+      // `SkillArtifact`, so a property assertion would not compile — and a
+      // compile error is not the same guarantee as "the runtime does not add
+      // it". `quality` used to arrive here as documentation 80, examples 75,
+      // clarity 85, completeness 90, on every skill, including this one, which
+      // has no documentation at all.
+      const returned = skill as unknown as Record<string, unknown>;
+      for (const invented of [
+        'quality',
+        'metrics',
+        'relationships',
+        'versions',
+      ]) {
+        expect(returned[invented], `${invented} was attached`).toBeUndefined();
       }
-    });
-  });
 
-  describe('Versioning', () => {
-    let skillId: string;
-
-    beforeEach(async () => {
-      const created = await backend.create({
-        type: ArtifactType.SKILL,
-        metadata: {
-          name: 'Versioned Skill',
-          version: '1.0.0',
-          tags: [],
-          category: SkillCategory.TOOLS,
-          tools: [],
-          complexity: SkillComplexity.BEGINNER,
-        } as SkillMetadata,
-        source: 'skill VersionedSkill {}',
-        stats: { downloads: 0, stars: 0, views: 0 },
-        published: true,
-        deleted: false,
-      });
-
-      skillId = created.value!.id;
-    });
-
-    it('should get skill versions', async () => {
-      const result = await registry.getVersions(skillId);
-
-      expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
-    });
-  });
-
-  describe('Trending Skills', () => {
-    it('should get trending skills', async () => {
-      const result = await registry.getTrending();
-
-      expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
-    });
-
-    it('should get trending skills by category', async () => {
-      const result = await registry.getTrending(SkillCategory.LANGUAGE);
-
-      expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
-    });
-
-    it('should get trending skills for specific period', async () => {
-      const result = await registry.getTrending(undefined, 'month', 20);
-
-      expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
-    });
-
-    it('should limit trending skills', async () => {
-      const result = await registry.getTrending(undefined, 'week', 5);
-
-      expect(result.ok).toBe(true);
-      expect(result.value?.length).toBeLessThanOrEqual(5);
-    });
-  });
-
-  describe('Recommendations', () => {
-    let skillId: string;
-
-    beforeEach(async () => {
-      const created = await backend.create({
-        type: ArtifactType.SKILL,
-        metadata: {
-          name: 'Base Skill',
-          version: '1.0.0',
-          tags: [],
-          category: SkillCategory.TOOLS,
-          tools: [],
-          complexity: SkillComplexity.BEGINNER,
-        } as SkillMetadata,
-        source: 'skill BaseSkill {}',
-        stats: { downloads: 0, stars: 0, views: 0 },
-        published: true,
-        deleted: false,
-      });
-
-      skillId = created.value!.id;
-    });
-
-    it('should get skill recommendations', async () => {
-      const result = await registry.getRecommendations(skillId);
-
-      expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
-    });
-
-    it('should limit recommendations', async () => {
-      const result = await registry.getRecommendations(skillId, 3);
-
-      expect(result.ok).toBe(true);
-      expect(result.value?.length).toBeLessThanOrEqual(3);
-    });
-  });
-
-  describe('Curated Collections', () => {
-    it('should get curated collections', async () => {
-      const result = await registry.getCuratedCollections();
-
-      expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
-    });
-  });
-
-  describe('Skill Bundles', () => {
-    it('should get skill bundles', async () => {
-      const result = await registry.getSkillBundles();
-
-      expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
-    });
-
-    it('should get skill bundles by category', async () => {
-      const result = await registry.getSkillBundles(SkillCategory.FRAMEWORK);
-
-      expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
-    });
-
-    it('should create skill bundle', async () => {
-      const result = await registry.createBundle({
-        name: 'Web Development',
-        description: 'Essential web development skills',
-        skillIds: ['html', 'css', 'javascript'],
-        category: SkillCategory.FRAMEWORK,
-        tags: ['web', 'frontend'],
-        author: 'Test Author',
-        version: '1.0.0',
-      });
-
-      expect(result.ok).toBe(true);
-      expect(result.value?.id).toBeDefined();
-      expect(result.value?.name).toBe('Web Development');
-      expect(result.value?.createdAt).toBeDefined();
-      expect(result.value?.updatedAt).toBeDefined();
-    });
-
-    it('should create bundle with all supported categories', async () => {
-      const categories = Object.values(SkillCategory);
-
-      for (const category of categories) {
-        const result = await registry.createBundle({
-          name: `${category} Bundle`,
-          description: `Bundle for ${category}`,
-          skillIds: [],
-          category,
-          tags: [],
-          version: '1.0.0',
-        });
-
-        expect(result.ok).toBe(true);
-        expect(result.value?.category).toBe(category);
-      }
-    });
-  });
-
-  describe('Quality Metrics', () => {
-    let skillId: string;
-
-    beforeEach(async () => {
-      const created = await backend.create({
-        type: ArtifactType.SKILL,
-        metadata: {
-          name: 'Quality Skill',
-          version: '1.0.0',
-          tags: [],
-          category: SkillCategory.TOOLS,
-          tools: [],
-          complexity: SkillComplexity.BEGINNER,
-        } as SkillMetadata,
-        source: 'skill QualitySkill {}',
-        stats: { downloads: 0, stars: 0, views: 0 },
-        published: true,
-        deleted: false,
-      });
-
-      skillId = created.value!.id;
-    });
-
-    it('should get quality metrics', async () => {
-      const result = await registry.getQualityMetrics(skillId);
-
-      expect(result.ok).toBe(true);
-      expect(result.value?.skillId).toBe(skillId);
-      expect(result.value?.documentationScore).toBeDefined();
-      expect(result.value?.exampleScore).toBeDefined();
-      expect(result.value?.clarityScore).toBeDefined();
-      expect(result.value?.completenessScore).toBeDefined();
-      expect(result.value?.overallScore).toBeDefined();
-      expect(result.value?.tier).toBeDefined();
-    });
-
-    it('should have valid quality scores', async () => {
-      const result = await registry.getQualityMetrics(skillId);
-
-      expect(result.ok).toBe(true);
-      const metrics = result.value!;
-
-      expect(metrics.documentationScore).toBeGreaterThanOrEqual(0);
-      expect(metrics.documentationScore).toBeLessThanOrEqual(100);
-      expect(metrics.exampleScore).toBeGreaterThanOrEqual(0);
-      expect(metrics.exampleScore).toBeLessThanOrEqual(100);
-      expect(metrics.clarityScore).toBeGreaterThanOrEqual(0);
-      expect(metrics.clarityScore).toBeLessThanOrEqual(100);
-      expect(metrics.completenessScore).toBeGreaterThanOrEqual(0);
-      expect(metrics.completenessScore).toBeLessThanOrEqual(100);
-      expect(metrics.overallScore).toBeGreaterThanOrEqual(0);
-      expect(metrics.overallScore).toBeLessThanOrEqual(100);
-    });
-
-    it('should have valid quality tier', async () => {
-      const result = await registry.getQualityMetrics(skillId);
-
-      expect(result.ok).toBe(true);
-      expect(['bronze', 'silver', 'gold', 'platinum']).toContain(
-        result.value?.tier
-      );
+      // And nothing else was added either: the keys are the stored ones.
+      expect(Object.keys(returned).sort()).toEqual([
+        'createdAt',
+        'deleted',
+        'id',
+        'metadata',
+        'published',
+        'source',
+        'stats',
+        'type',
+        'updatedAt',
+      ]);
     });
   });
 
   describe('Error Handling', () => {
-    it('should handle search errors gracefully', async () => {
+    // Each of these asserted only `result.ok === false`, which passes on any
+    // error at all — including the `TypeError: this.backend.get is not a
+    // function` that `getSkill` raised against every real store. The message
+    // is now part of the assertion, so a different failure fails the test.
+    it('reports the message of the store when a search fails', async () => {
       backend.setShouldFail(true);
 
       const result = await registry.searchSkills('test');
 
       expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toBeInstanceOf(Error);
+        expect(result.error.message).toContain('Mock backend failure');
+      }
     });
 
-    it('should handle get skill errors', async () => {
+    it('reports the message of the store when reading a skill fails', async () => {
       backend.setShouldFail(true);
 
       const result = await registry.getSkill('some-id');
 
       expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toBeInstanceOf(Error);
+        expect(result.error.message).toContain('Mock backend failure');
+      }
     });
 
-    it('should handle bundle creation errors', async () => {
-      // Invalid data should trigger error
-      const result = await registry.createBundle({
-        name: '',
-        description: '',
-        skillIds: [],
-        category: SkillCategory.TOOLS,
-        tags: [],
-        version: '1.0.0',
+    it('distinguishes a skill that is absent from a store that failed', async () => {
+      const absent = await registry.getSkill('no-such-skill');
+
+      expect(absent.ok).toBe(false);
+      if (!absent.ok) {
+        expect(absent.error.message).toContain('no-such-skill');
+        expect(absent.error.message).toContain('not found');
+      }
+    });
+
+    it('refuses an artefact that is not a skill, saying what it is', async () => {
+      const created = await backend.create({
+        type: ArtifactType.PERSONA,
+        metadata: { name: 'Not A Skill', version: '1.0.0', tags: [] },
+        source: 'persona NotASkill {}',
+        stats: { downloads: 0, stars: 0, views: 0 },
+        published: true,
+        deleted: false,
+      });
+      const id = expectOk(created).id;
+
+      const result = await registry.getSkill(id);
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.message).toContain('persona');
+        expect(result.error.message).toContain('not a skill');
+      }
+    });
+  });
+
+  describe('against the store the CLI actually passes', () => {
+    // `pcl skill search` builds a `RegistryManager` and hands it to
+    // `createSkillRegistry`. `RegistryManager` has `read` and `search` and has
+    // never had `get` — so this is the combination that was broken, and the
+    // one no test exercised: the suite above used a mock that had been given a
+    // `get` alias to match the implementation's mistake.
+    it('reads a skill through a RegistryManager', async () => {
+      const store = new MemoryBackend();
+      await store.connect();
+      const manager = new RegistryManager({
+        principal: { id: 'test:operator', admin: true },
+        backend: store,
+      });
+      const viaManager = createSkillRegistry(manager);
+
+      const created = await manager.create({
+        type: ArtifactType.SKILL,
+        metadata: {
+          name: 'Managed Skill',
+          version: '1.0.0',
+          tags: ['managed'],
+          category: SkillCategory.TOOLS,
+          tools: [],
+          complexity: SkillComplexity.BEGINNER,
+        } as SkillMetadata,
+        source: 'skill ManagedSkill {}',
+        stats: { downloads: 0, stars: 0, views: 0 },
+        published: true,
+        deleted: false,
+      });
+      const skillId = expectOk(created).id;
+
+      const skill = await viaManager.getSkill(skillId);
+
+      expect(skill.ok).toBe(true);
+      if (skill.ok) {
+        expect(skill.value.id).toBe(skillId);
+        expect(skill.value.metadata.name).toBe('Managed Skill');
+      }
+    });
+
+    it('searches skills through a RegistryManager and gets real rows back', async () => {
+      const store = new MemoryBackend();
+      await store.connect();
+      const manager = new RegistryManager({
+        principal: { id: 'test:operator', admin: true },
+        backend: store,
+      });
+      const viaManager = createSkillRegistry(manager);
+
+      await manager.create({
+        type: ArtifactType.SKILL,
+        metadata: {
+          name: 'Zebra Handling',
+          version: '1.0.0',
+          tags: ['zebra'],
+          category: SkillCategory.TOOLS,
+          tools: [],
+          complexity: SkillComplexity.BEGINNER,
+        } as SkillMetadata,
+        source: 'skill ZebraHandling {}',
+        stats: { downloads: 0, stars: 0, views: 0 },
+        published: true,
+        deleted: false,
       });
 
-      expect(result).toBeDefined();
+      const found = await viaManager.searchSkills('zebra');
+
+      expect(found.ok).toBe(true);
+      if (found.ok) {
+        expect(found.value).toHaveLength(1);
+        expect(found.value[0].skill.metadata.name).toBe('Zebra Handling');
+        expect(found.value[0].relevance).toBeGreaterThan(0);
+      }
+    });
+
+    /** A RegistryManager holding `skills`, published unless said otherwise. */
+    async function managedSkills(
+      skills: {
+        name: string;
+        category: SkillCategory;
+        published?: boolean;
+      }[]
+    ) {
+      const store = new MemoryBackend();
+      await store.connect();
+      const manager = new RegistryManager({
+        principal: { id: 'test:operator', admin: true },
+        backend: store,
+      });
+      for (const skill of skills) {
+        expectOk(
+          await manager.create({
+            type: ArtifactType.SKILL,
+            metadata: {
+              name: skill.name,
+              version: '1.0.0',
+              tags: ['shared'],
+              description: 'handles shared work',
+              category: skill.category,
+              tools: [],
+              complexity: SkillComplexity.BEGINNER,
+            } as SkillMetadata,
+            source: `skill S {}`,
+            stats: { downloads: 0, stars: 0, views: 0 },
+            published: skill.published ?? true,
+            deleted: false,
+          })
+        );
+      }
+      return createSkillRegistry(manager);
+    }
+
+    it('lists the published skills by name, without a relevance, when given no words', async () => {
+      const viaManager = await managedSkills([
+        { name: 'Beta', category: SkillCategory.TOOLS },
+        { name: 'Alpha', category: SkillCategory.TOOLS },
+        { name: 'Draft', category: SkillCategory.TOOLS, published: false },
+      ]);
+
+      const listed = expectOk(await viaManager.searchSkills(''));
+
+      expect(listed.map((s) => s.metadata.name)).toEqual(['Alpha', 'Beta']);
+      // Nothing to rank against: no score is invented.
+      expect(listed.every((s) => s.relevance === undefined)).toBe(true);
+    });
+
+    it('applies a metadata filter before the page, so a match past the first page is found', async () => {
+      const viaManager = await managedSkills([
+        // Ranked first for "shared": the name carries the word.
+        { name: 'Shared One', category: SkillCategory.TOOLS },
+        { name: 'Shared Two', category: SkillCategory.TOOLS },
+        { name: 'Framework Helper', category: SkillCategory.FRAMEWORK },
+      ]);
+
+      for (const query of ['shared', '']) {
+        const page = expectOk(
+          await viaManager.searchSkills(
+            query,
+            { category: SkillCategory.FRAMEWORK },
+            { limit: 1, offset: 0 }
+          )
+        );
+        expect(page.map((s) => s.metadata.name)).toEqual(['Framework Helper']);
+      }
     });
   });
 });

@@ -96,10 +96,10 @@ describe('OpenAI Provider Family', () => {
         });
       });
 
-      it('should support JSON mode', async () => {
+      it('declares no JSON mode: no request field can ask for it', async () => {
         const models = await provider.getModels();
         models.forEach((model) => {
-          expect(model.capabilities.jsonMode).toBe(true);
+          expect(model.capabilities.jsonMode).toBe(false);
         });
       });
     });
@@ -214,15 +214,25 @@ describe('OpenAI Provider Family', () => {
               {
                 message: {
                   content: null,
-                  function_call: {
-                    name: 'get_weather',
-                    arguments: '{"location":"Paris"}',
-                  },
+                  tool_calls: [
+                    {
+                      id: 'call_x',
+                      type: 'function',
+                      function: {
+                        name: 'get_weather',
+                        arguments: '{"location":"Paris"}',
+                      },
+                    },
+                  ],
                 },
-                finish_reason: 'function_call',
+                finish_reason: 'tool_calls',
               },
             ],
-            usage: { total_tokens: 20 },
+            usage: {
+              prompt_tokens: 15,
+              completion_tokens: 5,
+              total_tokens: 20,
+            },
           }),
         });
 

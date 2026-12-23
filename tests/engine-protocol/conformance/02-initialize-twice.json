@@ -1,0 +1,158 @@
+{
+  "format": "pcl.engine.v1.conformance",
+  "name": "second initialize refused",
+  "description": "Host options are fixed by the first engine/initialize (P12). A second one — here trying to switch the events subscription to content — is refused and changes nothing.",
+  "conditions": ["P12"],
+  "exchange": [
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "engine/initialize",
+        "params": {
+          "protocol": "pcl.engine.v1",
+          "extensions": {
+            "providers": [
+              {
+                "kind": "host",
+                "key": "py",
+                "name": "python-host",
+                "capabilities": {
+                  "streaming": false,
+                  "toolCalling": true,
+                  "vision": false,
+                  "maxTokens": 1024,
+                  "maxContextWindow": 8192,
+                  "models": ["m1"],
+                  "modelNamespace": {
+                    "kind": "unconstrained",
+                    "why": "conformance test double"
+                  },
+                  "tokenEstimate": {
+                    "charsPerToken": 4
+                  }
+                }
+              }
+            ],
+            "capabilities": [],
+            "verifiers": [],
+            "resolvers": [],
+            "approvals": false,
+            "knowledgeStore": false,
+            "sharedBudget": false
+          },
+          "options": {},
+          "registries": {},
+          "bridge": {
+            "callbackTimeoutMs": {
+              "provider": 30000,
+              "capability": 30000,
+              "verifier": 120000,
+              "approval": 900000,
+              "knowledge": 5000,
+              "resolver": 5000,
+              "budget": 5000
+            },
+            "maxCallbacksInFlight": 8,
+            "maxRequestsInFlight": 8,
+            "maxReentrancyDepth": 2
+          },
+          "subscriptions": {
+            "events": "none",
+            "observations": false
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocol": "pcl.engine.v1",
+          "engine": {
+            "version": "26.2.2",
+            "node": "v26.8.1",
+            "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      },
+      "ignore": ["/result/engine"]
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "engine/initialize",
+        "params": {
+          "protocol": "pcl.engine.v1",
+          "extensions": {
+            "providers": [
+              {
+                "kind": "host",
+                "key": "py",
+                "name": "python-host",
+                "capabilities": {
+                  "streaming": false,
+                  "toolCalling": true,
+                  "vision": false,
+                  "maxTokens": 1024,
+                  "maxContextWindow": 8192,
+                  "models": ["m1"],
+                  "modelNamespace": {
+                    "kind": "unconstrained",
+                    "why": "conformance test double"
+                  },
+                  "tokenEstimate": {
+                    "charsPerToken": 4
+                  }
+                }
+              }
+            ],
+            "capabilities": [],
+            "verifiers": [],
+            "resolvers": [],
+            "approvals": false,
+            "knowledgeStore": false,
+            "sharedBudget": false
+          },
+          "options": {},
+          "registries": {},
+          "bridge": {
+            "callbackTimeoutMs": {
+              "provider": 30000,
+              "capability": 30000,
+              "verifier": 120000,
+              "approval": 900000,
+              "knowledge": 5000,
+              "resolver": 5000,
+              "budget": 5000
+            },
+            "maxCallbacksInFlight": 8,
+            "maxRequestsInFlight": 8,
+            "maxReentrancyDepth": 2
+          },
+          "subscriptions": {
+            "events": "content",
+            "observations": false
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "error": {
+          "code": "ALREADY_INITIALIZED",
+          "message": "engine/initialize was already received"
+        }
+      },
+      "ignore": ["/error/message"]
+    }
+  ]
+}

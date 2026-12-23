@@ -8,6 +8,7 @@ description: >-
   or when the task involves Remix Fundamentals, Routing System, Data Flow, or Forms and
   Mutations.
 category: frameworks
+license: Apache-2.0
 tags:
   [
     remix,

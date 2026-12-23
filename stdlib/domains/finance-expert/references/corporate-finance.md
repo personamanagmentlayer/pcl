@@ -150,7 +150,7 @@ recomputes it.
 | DevOps / SRE keeping production up  | COGS                           | Frequently and wrongly parked in R&D                                |
 | Product engineering on new features | R&D                            | Amortisation of capitalised software is COGS, if you capitalise     |
 | Fraud losses and chargebacks        | COGS for a payments business   | It is a cost of doing volume                                        |
-| Expected credit losses              | COGS if lending is the product | See `risk-fraud-aml.md`                                             |
+| Expected credit losses              | COGS if lending is the product | See `risk-fraud-credit.md`                                          |
 | Compliance / AML operations         | COGS if per-account, else G&A  | Judgement; declare it and keep it stable                            |
 
 Write the rule down once, apply it every period, and if you change it, restate the comparatives

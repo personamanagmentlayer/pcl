@@ -4,8 +4,9 @@
   "description": "Language support for Persona Configuration Language (PCL)",
   "version": "26.2.2",
   "publisher": "personalayer",
+  "icon": "icons/pcl-icon.png",
   "engines": {
-    "vscode": "^1.75.0"
+    "vscode": "^1.82.0"
   },
   "categories": [
     "Programming Languages"
@@ -60,6 +61,11 @@
           "default": "off",
           "description": "Traces the communication between VS Code and the PCL language server."
         },
+        "pcl.server.path": {
+          "type": "string",
+          "default": "",
+          "description": "How to start the language server. A path ending in .js is run with Node; anything else is a command that speaks stdio (for example pcl-lsp). Empty: use the repository build when developing, otherwise pcl-lsp from PATH."
+        },
         "pcl.maxCachedDocuments": {
           "type": "number",
           "default": 100,
@@ -80,11 +86,11 @@
     "package": "vsce package"
   },
   "dependencies": {
-    "vscode-languageclient": "^8.1.0"
+    "vscode-languageclient": "^9.0.1"
   },
   "devDependencies": {
-    "@types/node": "^18.0.0",
-    "@types/vscode": "^1.75.0",
+    "@types/node": "^22.20.2",
+    "@types/vscode": "^1.82.0",
     "typescript": "^5.0.0",
     "@vscode/vsce": "^2.19.0"
   }

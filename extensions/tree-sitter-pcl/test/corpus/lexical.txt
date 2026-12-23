@@ -1,0 +1,174 @@
+================================================================================
+Comments are extras
+================================================================================
+
+// line comment
+/// doc comment
+/* block comment */
+persona A {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (comment)
+  (doc_comment)
+  (comment)
+  (persona_declaration
+    name: (identifier)
+    body: (body)))
+
+================================================================================
+Strings
+================================================================================
+
+persona Strings {
+  a: "double"
+  b: 'single'
+  c: """
+triple quoted
+"""
+  d: `template`
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (string))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (template_string
+          (template_chars))))))
+
+================================================================================
+Numbers and durations
+================================================================================
+
+persona Numbers {
+  a: 42
+  b: 3.14
+  c: 0xFF
+  d: 1_000
+  e: 250ms
+  f: 7d
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (number))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (number))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (number))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (number))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (duration))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (duration)))))
+
+================================================================================
+Annotation types as values
+================================================================================
+
+persona Typed {
+  response: String
+  confidence: Float
+  tags: Array<String>
+  kind: String | Int
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (annotation_type
+          (primitive_type)))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (annotation_type
+          (primitive_type)))
+      (tags_block
+        (annotation_type
+          (primitive_type
+            (type_arguments
+              (primitive_type)))))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (annotation_type
+          (primitive_type)
+          (primitive_type))))))
+
+================================================================================
+Calls and member access
+================================================================================
+
+persona Calls {
+  hello: greet("x", 2)
+  chained: a.b.c
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (call_expression
+          function: (identifier)
+          (arguments
+            (string)
+            (number))))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (member_expression
+          object: (member_expression
+            object: (identifier)
+            property: (object_key
+              (property_name
+                (identifier))))
+          property: (object_key
+            (property_name
+              (identifier))))))))

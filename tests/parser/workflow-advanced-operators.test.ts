@@ -3,11 +3,17 @@
  * - Async pipe (~>)
  * - Bidirectional (<->)
  * - Accumulate (>>>)
- * - Composition (::)
- * - Break/Continue statements
+ * - Enhanced retry configuration
+ *
+ * Associativity and precedence of these operators are pinned in
+ * workflow-advanced-edge-cases.test.ts. `A :: B` is a module-qualified name,
+ * not a composition operator, and break/continue are refused (ADR-025):
+ * tests/semantic/loop-control.test.ts and imperative-surface-refused.test.ts.
  */
 
 import { parse } from '../../src/index';
+import { asKind, memberOf, present, stepsOf, workflowOf } from '../helpers/ast';
+import { diagnosticsOf } from '../helpers/diagnostics';
 
 describe('Advanced Workflow Operators', () => {
   describe('Async Pipe Operator (~>)', () => {
@@ -18,71 +24,14 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
-      const workflow = result.value.program.statements[0];
-      expect(workflow.kind).toBe('WorkflowDeclaration');
-
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
-      expect(stepsDecl).toBeTruthy(); // Should have steps declaration
+      const workflow = workflowOf(result);
 
       // Should parse as async pipe expression
-      const steps = stepsDecl.steps;
-      expect(steps.kind).toBe('WorkflowAsyncPipeExpr');
+      const steps = stepsOf(workflow, 'WorkflowAsyncPipeExpr');
       expect(steps.left).toBeTruthy(); // Should have left operand
       expect(steps.right).toBeTruthy(); // Should have right operand
-    });
-
-    it.skip('should chain multiple async pipes', () => {
-      // TODO: Implement ~> operator parsing
-      const source = `
-        workflow MultiStage {
-          steps: A ~> B ~> C ~> D
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = result.value.program.statements[0];
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
-
-      // Should create nested async pipe expressions
-      let steps = stepsDecl.steps;
-      expect(steps.kind).toBe('WorkflowAsyncPipeExpr');
-
-      // Verify chaining structure
-      expect(steps.right.kind).toBe('WorkflowAsyncPipeExpr');
-    });
-
-    it.skip('should have higher precedence than sequence operator', () => {
-      // TODO: Implement ~> operator precedence
-      const source = `
-        workflow Mixed {
-          steps: A ~> B -> C
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = result.value.program.statements[0];
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
-
-      // Should parse as: (A ~> B) -> C
-      const steps = stepsDecl.steps;
-      expect(steps.kind).toBe(
-        'WorkflowSequenceExpr',
-        'Outer should be sequence'
-      );
-      expect(steps.steps[0].kind).toBe(
-        'WorkflowAsyncPipeExpr',
-        'First step should be async pipe'
-      );
     });
   });
 
@@ -94,42 +43,33 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
-      const workflow = result.value.program.statements[0];
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
+      const workflow = workflowOf(result);
 
-      const steps = stepsDecl.steps;
-      expect(steps.kind).toBe('WorkflowBidirectionalExpr');
+      const steps = stepsOf(workflow, 'WorkflowBidirectionalExpr');
       expect(steps.left).toBeTruthy(); // Should have left operand
       expect(steps.right).toBeTruthy(); // Should have right operand
-      expect(steps.maxIterations).toBe(
-        null,
+      expect(
+        steps.maxIterations,
         'Should have no max iterations by default'
-      );
+      ).toBe(null);
     });
 
-    it.skip('should parse bidirectional with max iterations', () => {
-      // TODO: Implement <-> operator with max iterations
+    it('should parse the deprecated postfix max iterations', () => {
       const source = `
         workflow LimitedNegotiation {
           steps: Buyer <-> Seller (5)
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
-      const workflow = result.value.program.statements[0];
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
+      const workflow = workflowOf(result);
 
-      const steps = stepsDecl.steps;
-      expect(steps.kind).toBe('WorkflowBidirectionalExpr');
-      expect(steps.maxIterations).toBeTruthy(); // Should have max iterations
-      expect(steps.maxIterations.value).toBe(5);
+      const steps = stepsOf(workflow, 'WorkflowBidirectionalExpr');
+      const bound = present(steps.maxIterations, 'the <-> bound');
+      expect(bound.value).toBe(5);
     });
   });
 
@@ -141,194 +81,13 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
-      const workflow = result.value.program.statements[0];
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
+      const workflow = workflowOf(result);
 
-      const steps = stepsDecl.steps;
-      expect(steps.kind).toBe('WorkflowAccumulateExpr');
+      const steps = stepsOf(workflow, 'WorkflowAccumulateExpr');
       expect(Array.isArray(steps.steps)).toBeTruthy(); // Should have steps array
-      expect(steps.steps.length).toBe(3, 'Should have 3 accumulated steps');
-    });
-
-    it.skip('should have correct precedence with other operators', () => {
-      // TODO: Implement >>> operator precedence
-      const source = `
-        workflow ComplexFlow {
-          steps: A >>> B ~> C
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = result.value.program.statements[0];
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
-
-      // Should parse as: (A >>> B) ~> C
-      const steps = stepsDecl.steps;
-      expect(steps.kind).toBe(
-        'WorkflowAsyncPipeExpr',
-        'Outer should be async pipe'
-      );
-      expect(steps.left.kind).toBe(
-        'WorkflowAccumulateExpr',
-        'Left should be accumulate'
-      );
-    });
-  });
-
-  describe('Composition Operator (::)', () => {
-    it.skip('should parse composition operator', () => {
-      // TODO: Implement :: composition operator
-      const source = `
-        workflow ETL {
-          steps: Extract :: Transform :: Load
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = result.value.program.statements[0];
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
-
-      const steps = stepsDecl.steps;
-      expect(steps.kind).toBe('WorkflowComposeExpr');
-      expect(Array.isArray(steps.workflows)).toBeTruthy(); // Should have workflows array
-      expect(steps.workflows.length).toBe(
-        3,
-        'Should have 3 composed workflows'
-      );
-    });
-
-    it.skip('should have highest precedence', () => {
-      // TODO: Implement all advanced operators with correct precedence
-      const source = `
-        workflow AllOperators {
-          steps: A :: B >>> C <-> D ~> E -> F
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = result.value.program.statements[0];
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
-
-      // Should parse with :: having highest precedence
-      // (A :: B) is evaluated first
-      const steps = stepsDecl.steps;
-
-      // Outer should be sequence (->)
-      expect(steps.kind).toBe(
-        'WorkflowSequenceExpr',
-        'Outermost should be sequence'
-      );
-    });
-  });
-
-  describe('Break Statement', () => {
-    it.skip('should parse break statement', () => {
-      // TODO: Implement loop with break statement
-      const source = `
-        workflow Search {
-          steps: loop {
-            break
-          } times 10
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = result.value.program.statements[0];
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
-
-      const loop = stepsDecl.steps;
-      expect(loop.kind).toBe('WorkflowLoopExpr');
-      expect(loop.body.kind).toBe('WorkflowBreakStmt');
-      expect(loop.body.label).toBe(null, 'Should have no label');
-    });
-
-    it.skip('should parse break with label', () => {
-      // TODO: Implement loop with labeled break
-      const source = `
-        workflow NestedSearch {
-          steps: loop {
-            break outer
-          } times 5
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = result.value.program.statements[0];
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
-
-      const loop = stepsDecl.steps;
-      const breakStmt = loop.body;
-      expect(breakStmt.kind).toBe('WorkflowBreakStmt');
-      expect(breakStmt.label).toBeTruthy(); // Should have label
-      expect(breakStmt.label.name).toBe('outer');
-    });
-  });
-
-  describe('Continue Statement', () => {
-    it.skip('should parse continue statement', () => {
-      // TODO: Implement loop with continue statement
-      const source = `
-        workflow Filter {
-          steps: loop {
-            continue
-          } times 10
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = result.value.program.statements[0];
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
-
-      const loop = stepsDecl.steps;
-      expect(loop.kind).toBe('WorkflowLoopExpr');
-      expect(loop.body.kind).toBe('WorkflowContinueStmt');
-      expect(loop.body.label).toBe(null, 'Should have no label');
-    });
-
-    it.skip('should parse continue with label', () => {
-      // TODO: Implement loop with labeled continue
-      const source = `
-        workflow NestedFilter {
-          steps: loop {
-            continue outer
-          } times 5
-        }
-      `;
-      const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
-
-      const workflow = result.value.program.statements[0];
-      const stepsDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowStepsDeclaration'
-      );
-
-      const loop = stepsDecl.steps;
-      const continueStmt = loop.body;
-      expect(continueStmt.kind).toBe('WorkflowContinueStmt');
-      expect(continueStmt.label).toBeTruthy(); // Should have label
-      expect(continueStmt.label.name).toBe('outer');
+      expect(steps.steps.length, 'Should have 3 accumulated steps').toBe(3);
     });
   });
 
@@ -345,16 +104,15 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
-      const workflow = result.value.program.statements[0];
-      const retryDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowRetryDeclaration'
+      const workflow = workflowOf(result);
+      const retry = asKind(
+        memberOf(workflow, 'WorkflowRetryDeclaration').config,
+        'RetryConfigNode',
+        'the retry configuration'
       );
-
-      expect(retryDecl).toBeTruthy(); // Should have retry declaration
-      expect(retryDecl.config.kind).toBe('RetryConfigNode');
-      expect(retryDecl.config.backoff).toBe('exponential');
+      expect(retry.backoff).toBe('exponential');
     });
 
     it('should parse fibonacci backoff', () => {
@@ -369,14 +127,15 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
-      const workflow = result.value.program.statements[0];
-      const retryDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowRetryDeclaration'
+      const workflow = workflowOf(result);
+      const retry = asKind(
+        memberOf(workflow, 'WorkflowRetryDeclaration').config,
+        'RetryConfigNode',
+        'the retry configuration'
       );
-
-      expect(retryDecl.config.backoff).toBe('fibonacci');
+      expect(retry.backoff).toBe('fibonacci');
     });
 
     it('should parse random backoff', () => {
@@ -391,14 +150,15 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
-      const workflow = result.value.program.statements[0];
-      const retryDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowRetryDeclaration'
+      const workflow = workflowOf(result);
+      const retry = asKind(
+        memberOf(workflow, 'WorkflowRetryDeclaration').config,
+        'RetryConfigNode',
+        'the retry configuration'
       );
-
-      expect(retryDecl.config.backoff).toBe('random');
+      expect(retry.backoff).toBe('random');
     });
 
     it('should parse linear backoff', () => {
@@ -413,14 +173,15 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
-      const workflow = result.value.program.statements[0];
-      const retryDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowRetryDeclaration'
+      const workflow = workflowOf(result);
+      const retry = asKind(
+        memberOf(workflow, 'WorkflowRetryDeclaration').config,
+        'RetryConfigNode',
+        'the retry configuration'
       );
-
-      expect(retryDecl.config.backoff).toBe('linear');
+      expect(retry.backoff).toBe('linear');
     });
 
     it('should parse retry with maxDelay', () => {
@@ -436,16 +197,17 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
-      const workflow = result.value.program.statements[0];
-      const retryDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowRetryDeclaration'
+      const workflow = workflowOf(result);
+      const retry = asKind(
+        memberOf(workflow, 'WorkflowRetryDeclaration').config,
+        'RetryConfigNode',
+        'the retry configuration'
       );
-
-      expect(retryDecl.config.maxDelay).toBeTruthy(); // Should have maxDelay
-      expect(retryDecl.config.maxDelay.value).toBe(30);
-      expect(retryDecl.config.maxDelay.unit).toBe('s');
+      const maxDelay = present(retry.maxDelay, 'the retry maxDelay');
+      expect(maxDelay.value).toBe(30);
+      expect(maxDelay.unit).toBe('s');
     });
 
     it('should parse retry with jitter', () => {
@@ -461,14 +223,15 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
-      const workflow = result.value.program.statements[0];
-      const retryDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowRetryDeclaration'
+      const workflow = workflowOf(result);
+      const retry = asKind(
+        memberOf(workflow, 'WorkflowRetryDeclaration').config,
+        'RetryConfigNode',
+        'the retry configuration'
       );
-
-      expect(retryDecl.config.jitter).toBe(true);
+      expect(retry.jitter).toBe(true);
     });
 
     it('should parse complete retry configuration', () => {
@@ -485,27 +248,28 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
-      const workflow = result.value.program.statements[0];
-      const retryDecl = workflow.body.members.find(
-        (m) => m.kind === 'WorkflowRetryDeclaration'
+      const workflow = workflowOf(result);
+      const retry = asKind(
+        memberOf(workflow, 'WorkflowRetryDeclaration').config,
+        'RetryConfigNode',
+        'the retry configuration'
       );
-
-      const config = retryDecl.config;
-      expect(config.count.value).toBe(7);
-      expect(config.delay.value).toBe(500);
-      expect(config.delay.unit).toBe('ms');
-      expect(config.backoff).toBe('fibonacci');
-      expect(config.maxDelay.value).toBe(1);
-      expect(config.maxDelay.unit).toBe('m');
-      expect(config.jitter).toBe(true);
+      expect(present(retry.count, 'count').value).toBe(7);
+      const delay = present(retry.delay, 'delay');
+      expect(delay.value).toBe(500);
+      expect(delay.unit).toBe('ms');
+      expect(retry.backoff).toBe('fibonacci');
+      const maxDelay = present(retry.maxDelay, 'maxDelay');
+      expect(maxDelay.value).toBe(1);
+      expect(maxDelay.unit).toBe('m');
+      expect(retry.jitter).toBe(true);
     });
   });
 
   describe('Complex Workflow Combinations', () => {
-    it.skip('should parse workflow with all new features', () => {
-      // TODO: Implement all advanced workflow features
+    it('parses every workflow member alongside the advanced operators', () => {
       const source = `
         workflow CompleteExample {
           input: Request
@@ -521,41 +285,29 @@ describe('Advanced Workflow Operators', () => {
           fallback: BackupWorkflow
           when: is_enabled
 
-          steps: Validate :: (Fetch ~> Process) >>> Aggregate <-> Refine -> Store
+          steps: (Fetch ~> Process) >>> Aggregate <-> Refine -> Store
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]);
 
-      const workflow = result.value.program.statements[0];
-      expect(workflow.kind).toBe('WorkflowDeclaration');
-
-      // Verify all configuration blocks
-      const members = workflow.body.members;
-      expect(
-        members.find((m) => m.kind === 'WorkflowInputDeclaration')
-      ).toBeTruthy(); // Should have input
-      expect(
-        members.find((m) => m.kind === 'WorkflowOutputDeclaration')
-      ).toBeTruthy(); // Should have output
-      expect(
-        members.find((m) => m.kind === 'WorkflowTimeoutDeclaration')
-      ).toBeTruthy(); // Should have timeout
-      expect(
-        members.find((m) => m.kind === 'WorkflowRetryDeclaration')
-      ).toBeTruthy(); // Should have retry
-      expect(
-        members.find((m) => m.kind === 'WorkflowFallbackDeclaration')
-      ).toBeTruthy(); // Should have fallback
-      expect(
-        members.find((m) => m.kind === 'WorkflowConditionDeclaration')
-      ).toBeTruthy(); // Should have when
-      expect(
-        members.find((m) => m.kind === 'WorkflowStepsDeclaration')
-      ).toBeTruthy(); // Should have steps
+      const workflow = workflowOf(result);
+      expect(workflow.body.members.map((m) => m.kind)).toEqual([
+        'WorkflowInputDeclaration',
+        'WorkflowOutputDeclaration',
+        'WorkflowTimeoutDeclaration',
+        'WorkflowRetryDeclaration',
+        'WorkflowFallbackDeclaration',
+        'WorkflowConditionDeclaration',
+        'WorkflowStepsDeclaration',
+      ]);
+      expect(stepsOf(workflow).kind).toBe('WorkflowAccumulateExpr');
     });
 
-    it('should parse nested loops with break and continue', () => {
+    it('refuses block loops with break and continue inside', () => {
+      // `loop { … } times N` is not the loop grammar (`loop Body times N`),
+      // and break/continue are refused even where they parse
+      // (E_SEMANTIC_022). The case asserted `toBeTruthy()` on `ok`.
       const source = `
         workflow NestedLoops {
           steps: loop {
@@ -568,7 +320,13 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:23',
+          message: 'Expected identifier at 3:23',
+        },
+      ]);
     });
   });
 });

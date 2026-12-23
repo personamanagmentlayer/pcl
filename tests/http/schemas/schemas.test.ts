@@ -24,11 +24,10 @@ import {
 
 import {
   SemverSchema,
-  VersionMetadataSchema,
   CreateVersionSchema,
-  UpdateVersionSchema,
   VersionResponseSchema,
   ListVersionsResponseSchema,
+  YankVersionSchema,
   VersionComparisonSchema,
 } from '../../../src/http/schemas/version.schema';
 
@@ -307,11 +306,23 @@ describe('Artifact Schemas', () => {
   });
 
   describe('ListArtifactsQuerySchema', () => {
-    it.skip('should parse query with defaults', () => {
+    it('should parse query with defaults', () => {
       const result = ListArtifactsQuerySchema.parse({});
       expect(result.limit).toBe(20);
       expect(result.offset).toBe(0);
       expect(result.sort).toBe('createdAt:desc');
+    });
+
+    it('refuses a limit that is not a whole number instead of truncating it', () => {
+      expect(() => ListArtifactsQuerySchema.parse({ limit: '1.5' })).toThrow(
+        'Limit must be a whole number'
+      );
+      expect(() => ListArtifactsQuerySchema.parse({ limit: '20abc' })).toThrow(
+        'Limit must be a whole number'
+      );
+      expect(() => ListArtifactsQuerySchema.parse({ offset: '-0' })).toThrow(
+        'Offset must be a whole number'
+      );
     });
 
     it('should parse type filter', () => {
@@ -386,9 +397,10 @@ describe('Search Schemas', () => {
     });
 
     it('should reject query that is too long', () => {
-      const longQuery = 'a'.repeat(201);
+      // The registry's bound (MAX_QUERY_LENGTH), one past it.
+      const longQuery = 'a'.repeat(257);
       expect(() => SearchQuerySchema.parse({ q: longQuery })).toThrow(
-        'Query must be at most 200 characters'
+        'Query must be at most 256 characters'
       );
     });
 
@@ -450,8 +462,12 @@ describe('Search Schemas', () => {
       const result = SearchResultSchema.parse({
         artifact: validArtifact,
         score: 0.95,
+        scoreKind: 'bm25',
       });
       expect(result.score).toBe(0.95);
+      expect(() =>
+        SearchResultSchema.parse({ artifact: validArtifact, score: 0.95 })
+      ).toThrow();
     });
 
     it('should reject score below 0', () => {
@@ -474,6 +490,7 @@ describe('Search Schemas', () => {
       const result = SearchResultSchema.parse({
         artifact: validArtifact,
         score: 0.8,
+        scoreKind: 'ts_rank_cd',
         highlights,
       });
       expect(result.highlights).toEqual(highlights);
@@ -558,62 +575,36 @@ describe('Version Schemas', () => {
     });
   });
 
-  describe('VersionMetadataSchema', () => {
-    it('should accept valid metadata', () => {
-      const result = VersionMetadataSchema.parse({
-        changelog: 'Fixed bugs',
-        breaking: true,
-      });
-      expect(result.breaking).toBe(true);
-      expect(result.deprecated).toBe(false);
-    });
-
-    it('should default breaking to false', () => {
-      const result = VersionMetadataSchema.parse({});
-      expect(result.breaking).toBe(false);
-    });
-
-    it('should reject changelog that is too long', () => {
-      const longChangelog = 'a'.repeat(2001);
-      expect(() =>
-        VersionMetadataSchema.parse({ changelog: longChangelog })
-      ).toThrow('Changelog must be at most 2000 characters');
-    });
-
-    it('should accept deprecation message', () => {
-      const result = VersionMetadataSchema.parse({
-        deprecated: true,
-        deprecationMessage: 'Use v2.0.0 instead',
-      });
-      expect(result.deprecationMessage).toBe('Use v2.0.0 instead');
-    });
-
-    it('should reject deprecation message that is too long', () => {
-      const longMessage = 'a'.repeat(501);
-      expect(() =>
-        VersionMetadataSchema.parse({ deprecationMessage: longMessage })
-      ).toThrow('Deprecation message must be at most 500 characters');
-    });
-  });
-
   describe('CreateVersionSchema', () => {
     const validVersion = {
       version: '2.0.0',
       source: 'persona Updated { instructions: "Version 2.0" }',
+      published: true,
     };
 
     it('should accept valid version creation', () => {
       const result = CreateVersionSchema.parse(validVersion);
       expect(result.version).toBe('2.0.0');
-      expect(result.published).toBe(false);
+      expect(result.published).toBe(true);
     });
 
-    it('should accept metadata', () => {
-      const result = CreateVersionSchema.parse({
-        ...validVersion,
-        metadata: { breaking: true, changelog: 'Major update' },
-      });
-      expect(result.metadata?.breaking).toBe(true);
+    it('requires published: true — adding a version publishes it, never by omission', () => {
+      const { published: _published, ...withoutFlag } = validVersion;
+      expect(() => CreateVersionSchema.parse(withoutFlag)).toThrow(
+        'A version is published when it is added'
+      );
+      expect(() =>
+        CreateVersionSchema.parse({ ...validVersion, published: false })
+      ).toThrow('A version is published when it is added');
+    });
+
+    it('refuses a field the registry would not record, rather than dropping it', () => {
+      expect(() =>
+        CreateVersionSchema.parse({
+          ...validVersion,
+          metadata: { breaking: true, changelog: 'Major update' },
+        })
+      ).toThrow();
     });
 
     it('should reject invalid semver', () => {
@@ -626,6 +617,74 @@ describe('Version Schemas', () => {
       expect(() =>
         CreateVersionSchema.parse({ ...validVersion, source: 'short' })
       ).toThrow();
+    });
+  });
+
+  describe('VersionResponseSchema', () => {
+    const response = {
+      id: '1.2.0',
+      artifactId: '3f0c2a52-6c0e-4b8a-9d55-0a0b2c3d4e5f',
+      version: '1.2.0',
+      source: 'persona Snapshot { name: "Snapshot" }',
+      published: true,
+      yanked: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    it('accepts a recorded snapshot, with or without a changelog', () => {
+      expect(VersionResponseSchema.parse(response)).toEqual(response);
+      expect(
+        VersionResponseSchema.parse({ ...response, changelog: 'Imported' })
+          .changelog
+      ).toBe('Imported');
+      expect(
+        ListVersionsResponseSchema.parse({ versions: [response], total: 1 })
+          .total
+      ).toBe(1);
+    });
+
+    it('describes no field a snapshot cannot carry', () => {
+      expect(Object.keys(VersionResponseSchema.shape).sort()).toEqual([
+        'artifactId',
+        'changelog',
+        'createdAt',
+        // The pinned tables recorded with the version (ADR-067 D12).
+        'files',
+        'id',
+        'published',
+        'source',
+        'version',
+        'yankReason',
+        'yanked',
+        'yankedAt',
+      ]);
+    });
+
+    it('carries a yank, and requires the flag (ADR-065)', () => {
+      expect(
+        VersionResponseSchema.parse({
+          ...response,
+          yanked: true,
+          yankedAt: '2026-12-18T00:00:00.000Z',
+          yankReason: 'leaks a key',
+        }).yankReason
+      ).toBe('leaks a key');
+      const { yanked: _omitted, ...unflagged } = response;
+      expect(VersionResponseSchema.safeParse(unflagged).success).toBe(false);
+    });
+
+    it('takes an optional yank reason, strictly, within 500 characters', () => {
+      expect(YankVersionSchema.parse({})).toEqual({});
+      expect(YankVersionSchema.parse({ reason: '  broken ' }).reason).toBe(
+        'broken'
+      );
+      for (const body of [
+        { reason: '' },
+        { reason: 'x'.repeat(501) },
+        { reason: 'x', version: '2.0.0' },
+      ]) {
+        expect(YankVersionSchema.safeParse(body).success).toBe(false);
+      }
     });
   });
 
@@ -642,14 +701,30 @@ describe('Version Schemas', () => {
       expect(result.isMajor).toBe(true);
     });
 
-    it.skip('should reject negative diff values', () => {
+    it('accepts negative diff values: a comparison against a newer version is signed', () => {
+      // The skipped test this replaces expected a refusal. The schema declares
+      // `z.number().int()` with no lower bound, and that is the right contract:
+      // comparing 1.0.0 against 2.0.0 yields a major diff of -1.
+      const result = VersionComparisonSchema.parse({
+        isNewer: false,
+        isMajor: false,
+        isMinor: false,
+        isPatch: false,
+        diff: { major: -1, minor: 0, patch: 0 },
+      });
+
+      expect(result.diff.major).toBe(-1);
+      expect(result.isNewer).toBe(false);
+    });
+
+    it('refuses a non-integer diff', () => {
       expect(() =>
         VersionComparisonSchema.parse({
-          isNewer: false,
+          isNewer: true,
           isMajor: false,
           isMinor: false,
-          isPatch: false,
-          diff: { major: -1, minor: 0, patch: 0 },
+          isPatch: true,
+          diff: { major: 0, minor: 0, patch: 1.5 },
         })
       ).toThrow();
     });
@@ -726,22 +801,32 @@ describe('Auth Schemas', () => {
       ).toThrow('Password must be at least 8 characters');
     });
 
-    it.skip('should reject password without lowercase', () => {
+    // The schema enforces the three classes with one combined lookahead and
+    // therefore one combined message. The three skipped tests this replaces
+    // each expected a class-specific message that the schema never produced,
+    // so nothing was checking the complexity rule at all.
+    const COMPLEXITY_MESSAGE =
+      'Password must contain at least one lowercase letter, one uppercase letter, and one number';
+
+    it.each([
+      ['no lowercase letter', 'ALLUPPERCASE123'],
+      ['no uppercase letter', 'alllowercase123'],
+      ['no digit', 'NoNumbersHere'],
+      ['only letters', 'OnlyLettersHere'],
+      ['only digits and symbols', '12345678!'],
+    ])('should reject a password with %s', (_label, password) => {
       expect(() =>
-        RegisterSchema.parse({ ...validRegister, password: 'ALLUPPERCASE123' })
-      ).toThrow('Password must contain at least one lowercase letter');
+        RegisterSchema.parse({ ...validRegister, password })
+      ).toThrow(COMPLEXITY_MESSAGE);
     });
 
-    it.skip('should reject password without uppercase', () => {
-      expect(() =>
-        RegisterSchema.parse({ ...validRegister, password: 'alllowercase123' })
-      ).toThrow('Password must contain at least one uppercase letter');
-    });
+    it('should accept the minimum password that satisfies all three classes', () => {
+      const result = RegisterSchema.parse({
+        ...validRegister,
+        password: 'Abcdefg1',
+      });
 
-    it.skip('should reject password without number', () => {
-      expect(() =>
-        RegisterSchema.parse({ ...validRegister, password: 'NoNumbersHere' })
-      ).toThrow('Password must contain at least one number');
+      expect(result.password).toBe('Abcdefg1');
     });
 
     it('should accept password with special characters', () => {

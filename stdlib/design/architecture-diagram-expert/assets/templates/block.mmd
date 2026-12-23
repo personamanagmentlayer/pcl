@@ -1,0 +1,12 @@
+---
+title: Layered architecture (block view)
+config:
+  look: classic
+  theme: default
+---
+block-beta
+    columns 3
+    ui["Presentation\n[Web, Mobile]"]:3
+    api["Application services\n[Orders, Catalogue, Payments]"]:3
+    dom["Domain model"]:2 ports["Ports / adapters"]:1
+    db[("Orders DB")] bus[["Event bus"]] ext["External APIs"]

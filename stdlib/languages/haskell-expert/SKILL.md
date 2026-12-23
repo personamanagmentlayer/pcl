@@ -8,6 +8,7 @@ description: >-
   when the task involves Monads and Effects, Installation and Setup, Functional Programming
   Basics, or Algebraic Data Types and Type Classes.
 category: languages
+license: Apache-2.0
 tags:
   [
     haskell,

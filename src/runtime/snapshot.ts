@@ -136,7 +136,18 @@ export class SnapshotManager {
       if (includePersonas) {
         for (const [_id, state] of personas) {
           personaSnapshots.push({
-            state,
+            // Without memory, the copied state must not carry it either:
+            // `state.memory` holds every message and fact of the persona.
+            state: includeMemory
+              ? state
+              : {
+                  ...state,
+                  memory: {
+                    shortTerm: [],
+                    context: new Map(),
+                    facts: new Map(),
+                  },
+                },
             shortTermMemory: includeMemory ? state.memory.shortTerm : [],
             contextData: includeMemory
               ? Object.fromEntries(state.memory.context)

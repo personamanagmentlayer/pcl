@@ -1,0 +1,15 @@
+# Every path has an owner, so every change has one (L1).
+# The catch-all is the last line: a fallback, not ownership.
+
+/src/billing/          @acme/billing-platform
+/src/billing/tax/      @acme/tax-rules
+/migrations/           @acme/billing-platform @acme/data-platform
+/k8s/                  @acme/platform
+/policy/               @acme/security
+/.github/workflows/    @acme/platform @acme/security
+/docs/security/        @acme/security
+/docs/compliance/      @acme/compliance
+/metrics/              @acme/billing-platform
+/sdlc.charter.yaml     @acme/billing-platform @acme/compliance
+
+*                      @acme/billing-platform

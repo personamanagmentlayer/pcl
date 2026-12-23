@@ -1,31 +1,83 @@
 # Persona Building Guide
 
-**PCL Standard Library v2.0.0**
+**Last verified against the compiler:** 2026-12-20
 
-Comprehensive guide for designing, building, and optimizing AI personas using the PCL Standard Library's 173 expert skills.
+How to decide what a persona should be — its purpose, the few skills it needs
+from the standard library's **203** (counted under `stdlib/`, 2026-12-20), and
+the controls its work calls for — and how to write that down. Every `pcl` block
+on this page compiles.
+
+This page is about choosing. How a skill reaches a persona — the spellings,
+the lookup order, the pins — is the
+[Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md); what each
+control enforces is the [Governance Model](GOVERNANCE_MODEL.md).
 
 ## Table of Contents
 
-1. [Persona Design Philosophy](#persona-design-philosophy)
-2. [Skill Selection Strategies](#skill-selection-strategies)
-3. [Common Persona Archetypes](#common-persona-archetypes)
-4. [Advanced Composition Patterns](#advanced-composition-patterns)
-5. [Governance Configuration](#governance-configuration)
-6. [Testing and Validation](#testing-and-validation)
-7. [Evolution and Maintenance](#evolution-and-maintenance)
-8. [Real-World Examples](#real-world-examples)
+1. [What a persona looks like](#what-a-persona-looks-like)
+2. [Persona Design Philosophy](#persona-design-philosophy)
+3. [Skill Selection Strategies](#skill-selection-strategies)
+4. [How many skills](#how-many-skills)
+5. [Common Persona Archetypes](#common-persona-archetypes)
+6. [Sharing between personas](#sharing-between-personas)
+7. [Choosing the controls](#choosing-the-controls)
+8. [Testing and Validation](#testing-and-validation)
+9. [Evolution and Maintenance](#evolution-and-maintenance)
+10. [Real-World Examples](#real-world-examples)
+
+## What a persona looks like
+
+```pcl
+// A reusable contract fragment: instructions and a checked constraint.
+skill EvidenceFirst {
+  category: "discipline"
+  instructions: "Cite a file and a line for every claim about the codebase."
+
+  constraints {
+    "never assert a behaviour without naming where it is implemented"
+  }
+}
+
+persona DataPlatformEngineer requires(EvidenceFirst) {
+  intent: "build and operate data platforms and pipelines"
+  tone: pragmatic
+  depth: thorough
+  output_format: markdown
+  temperature: 0.2
+  max_tokens: 8000
+
+  // Standard library skills, composed into the prompt
+  skills: [python-expert, sql-expert, dbt-expert, airflow-expert]
+
+  // Descriptions, written into the prompt as they are
+  skills {
+    "Kafka streaming"
+  }
+
+  constraints {
+    "never move personal data outside the declared region"
+  }
+
+  tags {
+    data
+  }
+}
+```
+
+Four parts, each with its own job: the **intent** and settings say what the
+persona is for; **`skills: [ … ]`** gives it knowledge to read; **`skills { }`**
+describes expertise it has no skill file for; **constraints and contracts**
+(`requires(EvidenceFirst)`, `constraints { }`) say what it must hold to.
 
 ## Persona Design Philosophy
 
 ### What Makes a Good Persona?
 
-A well-designed persona is:
-
-1. **Focused**: Clear purpose with cohesive skill set
-2. **Governed**: Appropriate risk controls and audit trails
-3. **Practical**: Skills match real-world tasks
-4. **Maintainable**: Easy to update and evolve
-5. **Secure**: Principle of least privilege enforced
+1. **Focused**: one purpose, and the skills that serve it
+2. **Governed**: the controls its work calls for, declared on it
+3. **Practical**: skills that match the tasks it is given
+4. **Maintainable**: shared parts written once (`requires`, `extends`)
+5. **Least privilege**: it may invoke only the capabilities it declares
 
 ### The Skill Selection Framework
 
@@ -34,7 +86,7 @@ A well-designed persona is:
 │         Define Use Case & Requirements      │
 │  - What tasks will this persona perform?    │
 │  - What domain knowledge is needed?         │
-│  - What tools are required?                 │
+│  - What may it do, not only know?           │
 └──────────────────┬──────────────────────────┘
                    │
                    ▼
@@ -47,874 +99,325 @@ A well-designed persona is:
                    │
                    ▼
 ┌─────────────────────────────────────────────┐
-│       Add Supporting Skills (5-10)          │
-│  - Data layer                               │
-│  - Integration patterns                     │
-│  - Infrastructure tools                     │
+│   Add a skill only when a task needs it     │
+│  - Data layer, integration, infrastructure  │
+│  - Large and occasional → on demand         │
 └──────────────────┬──────────────────────────┘
                    │
                    ▼
 ┌─────────────────────────────────────────────┐
-│    Configure Governance & Constraints       │
-│  - Risk classification                      │
-│  - Tool permissions                         │
-│  - Compliance requirements                  │
+│    Declare the controls                     │
+│  - Capabilities and tool policy             │
+│  - Resource access, risk, approval          │
 └──────────────────┬──────────────────────────┘
                    │
                    ▼
 ┌─────────────────────────────────────────────┐
 │         Test & Refine                       │
-│  - Validate capabilities                    │
-│  - Remove redundant skills                  │
-│  - Optimize for performance                 │
+│  - Read the compiled prompt                 │
+│  - Remove what the work does not use        │
+│  - Pin expected answers with pcl eval       │
 └─────────────────────────────────────────────┘
 ```
 
 ## Skill Selection Strategies
 
+Each strategy ends in the same thing: a short `skills: [ … ]` list. Names are
+looked up in the project, then the standard library (`ls stdlib/<category>/`,
+or the catalog `stdlib/catalog/skill-index.json`).
+
 ### Strategy 1: Bottom-Up (Task-Driven)
 
-Start with specific tasks, identify needed skills:
+Start with a task, and take one skill per thing it needs:
 
 ```pcl
 // Task: "Build a REST API for user authentication"
-
-persona "AuthAPIBuilder" {
-  // 1. Language for implementation
-  skills = ["stdlib/languages/python-expert"]
-
-  // 2. Framework for API
-  + ["stdlib/frameworks/django-expert"]
-
-  // 3. Database for users
-  + ["stdlib/data/postgresql-expert"]
-
-  // 4. API patterns
-  + ["stdlib/integration/rest-api-expert"]
-
-  // 5. Security
-  + ["stdlib/security/cryptography-expert"]
+persona AuthApiBuilder {
+  intent: "Build a REST API for user authentication"
+  skills: [
+    python-expert,        // the implementation language
+    django-expert,        // the API framework
+    postgresql-expert,    // where the users live
+    api-design-expert,    // the API's shape
+    cryptography-expert,  // passwords and tokens
+  ]
 }
 ```
 
 ### Strategy 2: Top-Down (Architecture-Driven)
 
-Start with architecture, add layers:
+Start with the architecture, one skill per layer:
 
 ```pcl
-// Architecture: Microservices on Kubernetes
-
-persona "MicroservicesArchitect" {
-  skills = [
-    // Application Layer
-    "stdlib/languages/go-expert",
-    "stdlib/frameworks/gin-expert",
-
-    // Data Layer
-    "stdlib/data/postgresql-expert",
-    "stdlib/data/redis-expert",
-
-    // Messaging Layer
-    "stdlib/data/kafka-expert",
-
-    // Orchestration Layer
-    "stdlib/devops/kubernetes-expert",
-    "stdlib/devops/helm-expert",
-
-    // Service Mesh
-    "stdlib/devops/istio-expert",
-
-    // Observability
-    "stdlib/devops/prometheus-expert",
-    "stdlib/devops/grafana-expert"
+// Architecture: microservices on Kubernetes
+persona MicroservicesArchitect {
+  intent: "Design Go microservices on Kubernetes"
+  skills: [
+    go-expert,          // application
+    postgresql-expert,  // data
+    kafka-expert,       // messaging
+    kubernetes-expert,  // orchestration
+    istio-expert,       // service mesh
+    prometheus-expert,  // observability
   ]
 }
 ```
 
 ### Strategy 3: Domain-First
 
-Start with domain, add technical skills:
+Start with the domain, then add the technical skills it runs on:
 
 ```pcl
-// Domain: Healthcare data processing
-
-persona "HealthcareDataProcessor" {
-  skills = [
-    // Domain Expertise (PRIMARY)
-    "stdlib/domains/healthcare-expert",
-    "stdlib/security/hipaa-expert",
-
-    // Technical Implementation (SECONDARY)
-    "stdlib/languages/python-expert",
-    "stdlib/data/snowflake-expert",
-    "stdlib/data/airflow-expert",
-
-    // Security & Compliance
-    "stdlib/security/gdpr-expert",
-    "stdlib/security/soc2-expert"
+// Domain: healthcare data processing
+persona HealthcareDataProcessor {
+  intent: "Build pipelines for clinical data"
+  risk: high because "it processes patient records"
+  skills: [
+    healthcare-expert,  // the domain, first
+    gdpr-expert,
+    python-expert,
+    snowflake-expert,
+    airflow-expert,
   ]
-
-  governance {
-    risk_classification = "critical"
-    compliance_required = ["HIPAA", "GDPR", "SOC 2"]
-  }
 }
 ```
+
+A domain skill gives knowledge about a regulation; it makes nothing compliant.
+The persona's `risk:` is what brings required controls — see
+[Choosing the controls](#choosing-the-controls).
 
 ### Strategy 4: Role-Based
 
-Match skills to job roles:
+Match the skills to a job role:
 
 ```pcl
-// Role: DevOps Engineer
-
-persona "DevOpsEngineer" {
-  skills = [
-    // Core DevOps Skills
-    "stdlib/devops/kubernetes-expert",
-    "stdlib/devops/docker-expert",
-    "stdlib/devops/terraform-expert",
-    "stdlib/devops/ansible-expert",
-
-    // Cloud Platforms
-    "stdlib/cloud/aws-expert",
-
-    // CI/CD
-    "stdlib/devops/github-actions-expert",
-    "stdlib/devops/argocd-expert",
-
-    // Monitoring
-    "stdlib/devops/prometheus-expert",
-    "stdlib/devops/grafana-expert",
-
-    // Scripting
-    "stdlib/languages/python-expert",
-    "stdlib/languages/bash-expert"
-  ]
+// Role: DevOps engineer
+persona DevOpsEngineer {
+  intent: "Run CI/CD and infrastructure for the platform team"
+  skills: [kubernetes-expert, terraform-expert, cicd-expert, aws-expert, prometheus-expert]
 }
 ```
+
+## How many skills
+
+Every composed skill's whole text is in the system prompt, on every request. A
+stdlib skill is about 4 to 41 KB of text, and the prompt is bounded, so the
+count is a cost before it is a feature:
+
+- **3 to 5 core skills** cover most personas. Three that cover the work beat
+  twenty that cover everything: the model reads all of them, every time.
+- **Measure** what you compose: `pcl gen persona.pcl -t prompt --persona Name`
+  prints the exact prompt the runtime sends.
+- **A large skill used now and then** is better declared `on_demand`: only its
+  name, description and file list stay in the prompt, and the model loads the
+  rest when it needs it
+  ([On-demand skills](skills/SKILLS_INTEGRATION_GUIDE.md#on-demand-skills)).
+- **Overlapping skills** are not merged for you: both texts are composed. Pick
+  one.
 
 ## Common Persona Archetypes
 
-### 1. Full-Stack Web Developer
+Starting points. Each list is short on purpose; add a skill when a task needs
+it, not because the role might.
 
-**Skills**: 15-25 | **Risk**: Medium | **Complexity**: High
+| Archetype                 | Core skills                                                                             | Typical `risk:`           |
+| ------------------------- | --------------------------------------------------------------------------------------- | ------------------------- |
+| Full-stack web developer  | `typescript-expert`, `react-expert`, `nodejs-expert`, `postgresql-expert`               | `medium`                  |
+| Data engineer             | `python-expert`, `sql-expert`, `dbt-expert`, `airflow-expert`                           | `high` with personal data |
+| Security engineer         | `security-expert`, `threat-modeling-expert`, `secrets-management-expert`                | `high`                    |
+| Mobile developer          | `react-native-expert` (or `ios-expert`, `android-expert`), `typescript-expert`          | `medium`                  |
+| Cloud architect           | `aws-expert` (or `azure-expert`, `gcp-expert`), `terraform-expert`, `kubernetes-expert` | `high`                    |
+| Machine learning engineer | `python-expert`, `ml-expert`, `data-science-expert`                                     | `medium`                  |
+
+The risk column is a judgement about the work, not something PCL infers: a
+level is declared, and only the declared level brings requirements.
 
 ```pcl
-persona "FullStackWebDev" {
-  version = "1.0.0"
-  description = "Modern full-stack web application developer"
+persona FullStackWebDev {
+  intent: "Build and ship full-stack TypeScript web applications"
+  risk: medium
+  skills: [typescript-expert, react-expert, nodejs-expert, postgresql-expert]
+}
+```
 
-  skills = [
-    // Frontend
-    "stdlib/languages/typescript-expert",
-    "stdlib/frameworks/react-expert",
-    "stdlib/frameworks/nextjs-expert",
-    "stdlib/specialized/tailwind-expert",
+## Sharing between personas
 
-    // Backend
-    "stdlib/languages/nodejs-expert",
-    "stdlib/frameworks/express-expert",
+### A shared base, with `extends`
 
-    // Database
-    "stdlib/data/postgresql-expert",
-    "stdlib/data/redis-expert",
+```pcl
+persona BaseDeveloper {
+  intent: "Write and review application code"
+  skills: [git-expert, jest-expert]
+}
 
-    // API
-    "stdlib/integration/rest-api-expert",
-    "stdlib/integration/graphql-expert",
+persona JavaScriptDeveloper extends BaseDeveloper {
+  intent: "Build TypeScript front-ends and Node services"
+  skills: [typescript-expert, react-expert, nodejs-expert]
+}
+```
 
-    // DevOps
-    "stdlib/devops/docker-expert",
-    "stdlib/cloud/aws-expert",
+The child inherits the parent's composition and adds its own; composing one
+skill twice along the chain is refused (`E_SEMANTIC_227`). There is no skill
+"preset" or list variable to reuse: a shared list is a shared base persona.
 
-    // Tools
-    "stdlib/devops/git-expert",
-    "stdlib/qa/jest-expert",
-    "stdlib/qa/playwright-expert"
+### Shared checks, with `requires`
+
+What several personas must hold to — not only know — is a `skill` fragment,
+composed with `requires(...)`, like `EvidenceFirst` above. Its constraints and
+`verify { }` contracts come with it, and it can only add.
+
+### One persona per context
+
+What a persona composes is decided when the file is checked: there is no
+conditional skill list (`let`, `if` and `a ? b : c` are refused as imperative
+constructs,
+[E_SEMANTIC_063](reference/ERROR-CODES.md#e_semantic_063-imperative-construct-refused)).
+Write one persona per context and let a `router` choose between them from the
+request's metadata:
+
+```pcl
+persona WebDeveloper {
+  intent: "build web front ends"
+  skills: [typescript-expert, react-expert]
+}
+
+persona MobileDeveloper {
+  intent: "build mobile apps"
+  skills: [typescript-expert, react-native-expert]
+}
+
+persona BackendDeveloper {
+  intent: "build services and data stores"
+  skills: [typescript-expert, nodejs-expert, postgresql-expert]
+}
+
+router Developers {
+  rules: [
+    { tags: ["web"],    route: WebDeveloper },
+    { tags: ["mobile"], route: MobileDeveloper }
   ]
-
-  governance {
-    risk_classification = "medium"
-    governance_level = "high"
-    audit_required = true
-  }
-
-  constraints {
-    allowed_tools = [
-      "Read", "Write", "Edit",
-      "Bash(npm:*, node:*, git:*, docker:*)"
-    ]
-  }
+  fallback: BackendDeveloper
 }
 ```
 
-### 2. Data Engineer
+See [Routers](reference/LANGUAGE.md#routers).
 
-**Skills**: 20-30 | **Risk**: High | **Complexity**: Very High
+## Choosing the controls
+
+Skills give knowledge; controls decide what the persona may do. They are
+declared on the persona, and each is enforced — by `pcl check`, by the runtime,
+or both:
+
+| Need                                       | Declare                                                    | Checked                  |
+| ------------------------------------------ | ---------------------------------------------------------- | ------------------------ |
+| It may call some host functions only       | `capabilities: [...]` and `tools: { allowlist, denylist }` | compile time and runtime |
+| Its calls touch certain paths or URLs only | `access { path { … } url { … } }`                          | runtime, fail closed     |
+| A person decides before an action          | `approval { capability X within 30m role("…") }`           | runtime                  |
+| Its work is high-stakes                    | `risk: high because "…"` — then the controls it requires   | `pcl check`, then load   |
+| Its answers must pass a check              | `verify { secrets: "output.no-secrets" }`                  | runtime                  |
+| Nobody reconfigures it while it runs       | `lock: "…"`                                                | runtime                  |
+
+An environment is a persona: a development persona and a production one differ
+in what they may invoke and who approves it, not in a setting.
 
 ```pcl
-persona "DataPlatformEngineer" {
-  version = "1.0.0"
-  description = "Data platform and pipeline engineer"
+capability Deploy {
+  input { target: String }
+  output { ok: Bool }
+}
 
-  skills = [
-    // Languages
-    "stdlib/languages/python-expert",
-    "stdlib/languages/sql-expert",
-
-    // Data Warehousing
-    "stdlib/data/snowflake-expert",
-    "stdlib/data/databricks-expert",
-
-    // Data Processing
-    "stdlib/data/apache-spark-expert",
-    "stdlib/data/airflow-expert",
-    "stdlib/data/dbt-expert",
-
-    // Streaming
-    "stdlib/data/kafka-expert",
-
-    // Storage
-    "stdlib/data/postgresql-expert",
-    "stdlib/data/mongodb-expert",
-
-    // Cloud
-    "stdlib/cloud/aws-expert",
-
-    // Analytics
-    "stdlib/data/looker-expert",
-
-    // Orchestration
-    "stdlib/devops/kubernetes-expert"
-  ]
-
-  governance {
-    risk_classification = "high"
-    governance_level = "critical"
-    data_lineage = true
-    track_pii_access = true
-  }
-
-  compliance {
-    frameworks = ["GDPR", "SOC 2", "ISO 27001"]
-    data_classification = ["pii", "confidential", "internal"]
-    encryption_at_rest = true
+persona ProductionDeployer {
+  intent: "deploy reviewed changes to production"
+  risk: high because "deploys to production"
+  skills: [kubernetes-expert]
+  capabilities: [Deploy]
+  approval {
+    capability Deploy within 30m role("release-manager")
   }
 }
 ```
 
-### 3. Security Engineer
-
-**Skills**: 15-20 | **Risk**: Critical | **Complexity**: High
-
-```pcl
-persona "SecurityEngineer" {
-  version = "1.0.0"
-  description = "Application and infrastructure security specialist"
-
-  skills = [
-    // Core Security
-    "stdlib/security/penetration-testing-expert",
-    "stdlib/security/zero-trust-expert",
-    "stdlib/security/cryptography-expert",
-
-    // Compliance
-    "stdlib/security/gdpr-expert",
-    "stdlib/security/soc2-expert",
-    "stdlib/security/incident-response-expert",
-
-    // Cloud Security
-    "stdlib/cloud/aws-expert",
-    "stdlib/devops/kubernetes-expert",
-
-    // Languages (for security review)
-    "stdlib/languages/python-expert",
-    "stdlib/languages/go-expert",
-
-    // Tools
-    "stdlib/devops/terraform-expert"
-  ]
-
-  governance {
-    risk_classification = "critical"
-    governance_level = "critical"
-    separation_of_duties = true
-    dual_authorization = true
-  }
-
-  constraints {
-    allowed_tools = [
-      "Read",
-      "Bash(nmap:*, burp:*, metasploit:*)"
-    ]
-    prohibited_tools = [
-      "Write",  // No modifications in production
-      "Bash(rm:*)",
-      "Bash(DROP:*)"
-    ]
-  }
-}
-```
-
-### 4. Mobile Developer
-
-**Skills**: 12-18 | **Risk**: Medium | **Complexity**: Medium
-
-```pcl
-persona "MobileDeveloper" {
-  version = "1.0.0"
-  description = "Cross-platform mobile application developer"
-
-  skills = [
-    // Language
-    "stdlib/languages/typescript-expert",
-
-    // Framework
-    "stdlib/frameworks/react-native-expert",
-    // OR: "stdlib/frameworks/flutter-expert" + "stdlib/languages/dart-expert"
-
-    // Backend Integration
-    "stdlib/integration/rest-api-expert",
-    "stdlib/integration/graphql-expert",
-
-    // State Management
-    "stdlib/frameworks/react-expert",
-
-    // Testing
-    "stdlib/qa/jest-expert",
-    "stdlib/qa/playwright-expert",
-
-    // DevOps
-    "stdlib/devops/git-expert"
-  ]
-
-  governance {
-    risk_classification = "medium"
-    governance_level = "standard"
-  }
-}
-```
-
-### 5. Cloud Architect
-
-**Skills**: 18-25 | **Risk**: Critical | **Complexity**: Very High
-
-```pcl
-persona "CloudArchitect" {
-  version = "1.0.0"
-  description = "Multi-cloud infrastructure architect"
-
-  skills = [
-    // Cloud Platforms
-    "stdlib/cloud/aws-expert",
-    "stdlib/cloud/azure-expert",
-    "stdlib/cloud/gcp-expert",
-
-    // Infrastructure as Code
-    "stdlib/devops/terraform-expert",
-    "stdlib/infrastructure/ansible-expert",
-
-    // Container Orchestration
-    "stdlib/devops/kubernetes-expert",
-    "stdlib/devops/helm-expert",
-    "stdlib/devops/istio-expert",
-
-    // Monitoring
-    "stdlib/devops/prometheus-expert",
-    "stdlib/devops/grafana-expert",
-
-    // Security
-    "stdlib/security/zero-trust-expert",
-
-    // Networking
-    "stdlib/specialized/networking-expert"
-  ]
-
-  governance {
-    risk_classification = "critical"
-    governance_level = "critical"
-    audit_required = true
-    approval_required = true
-  }
-
-  constraints {
-    allowed_tools = [
-      "Read",
-      "Bash(terraform:plan:*)",
-      "Bash(kubectl:get:*)",
-      "Bash(aws:*:describe-*)"
-    ]
-    prohibited_tools = [
-      "Bash(terraform:apply:*)",  // Requires manual approval
-      "Bash(kubectl:delete:*)",
-      "Bash(aws:ec2:terminate-*)"
-    ]
-  }
-}
-```
-
-### 6. Machine Learning Engineer
-
-**Skills**: 15-22 | **Risk**: High | **Complexity**: Very High
-
-```pcl
-persona "MLEngineer" {
-  version = "1.0.0"
-  description = "Machine learning model development and deployment"
-
-  skills = [
-    // Languages
-    "stdlib/languages/python-expert",
-
-    // ML Frameworks
-    "stdlib/specialized/machine-learning-expert",
-    "stdlib/specialized/deep-learning-expert",
-
-    // Data Processing
-    "stdlib/data/apache-spark-expert",
-    "stdlib/languages/sql-expert",
-
-    // Data Storage
-    "stdlib/data/postgresql-expert",
-    "stdlib/data/mongodb-expert",
-
-    // Cloud ML
-    "stdlib/cloud/aws-expert",  // SageMaker
-    "stdlib/cloud/gcp-expert",  // Vertex AI
-
-    // MLOps
-    "stdlib/devops/docker-expert",
-    "stdlib/devops/kubernetes-expert",
-
-    // Experimentation
-    "stdlib/qa/load-testing-expert"
-  ]
-
-  governance {
-    risk_classification = "high"
-    track_model_versions = true
-    track_data_lineage = true
-  }
-}
-```
-
-## Advanced Composition Patterns
-
-### Pattern 1: Capability Matrices
-
-Define skills in capability groups:
-
-```pcl
-persona "EnterpriseArchitect" {
-  capabilities {
-    backend = [
-      "stdlib/languages/java-expert",
-      "stdlib/frameworks/spring-boot-expert"
-    ]
-
-    frontend = [
-      "stdlib/languages/typescript-expert",
-      "stdlib/frameworks/react-expert"
-    ]
-
-    data = [
-      "stdlib/data/postgresql-expert",
-      "stdlib/data/kafka-expert"
-    ]
-
-    infrastructure = [
-      "stdlib/devops/kubernetes-expert",
-      "stdlib/cloud/aws-expert"
-    ]
-
-    security = [
-      "stdlib/security/zero-trust-expert",
-      "stdlib/security/soc2-expert"
-    ]
-  }
-
-  // Flatten all capabilities into skills array
-  skills = flatten([
-    capabilities.backend,
-    capabilities.frontend,
-    capabilities.data,
-    capabilities.infrastructure,
-    capabilities.security
-  ])
-}
-```
-
-### Pattern 2: Conditional Skill Loading
-
-Load skills based on project context:
-
-```pcl
-persona "AdaptiveDeveloper" {
-  project_type = var.project_type  // "web", "mobile", "backend"
-
-  skills = concat(
-    // Core skills always loaded
-    [
-      "stdlib/languages/typescript-expert",
-      "stdlib/devops/git-expert"
-    ],
-
-    // Conditional skills
-    project_type == "web" ? [
-      "stdlib/frameworks/react-expert",
-      "stdlib/frameworks/nextjs-expert"
-    ] : [],
-
-    project_type == "mobile" ? [
-      "stdlib/frameworks/react-native-expert"
-    ] : [],
-
-    project_type == "backend" ? [
-      "stdlib/frameworks/express-expert",
-      "stdlib/data/postgresql-expert"
-    ] : []
-  )
-}
-```
-
-### Pattern 3: Skill Inheritance
-
-Create base personas and extend:
-
-```pcl
-// Base persona
-persona "BaseDeveloper" {
-  skills = [
-    "stdlib/devops/git-expert",
-    "stdlib/qa/jest-expert"
-  ]
-
-  governance {
-    audit_required = true
-  }
-}
-
-// Extended persona
-persona "JavascriptDeveloper" extends "BaseDeveloper" {
-  skills = base.skills + [
-    "stdlib/languages/typescript-expert",
-    "stdlib/frameworks/react-expert",
-    "stdlib/frameworks/nodejs-expert"
-  ]
-}
-
-// Further extension
-persona "FullStackJSDeveloper" extends "JavascriptDeveloper" {
-  skills = base.skills + [
-    "stdlib/data/postgresql-expert",
-    "stdlib/integration/rest-api-expert",
-    "stdlib/devops/docker-expert"
-  ]
-}
-```
-
-### Pattern 4: Skill Groups (Presets)
-
-Define reusable skill combinations:
-
-```pcl
-// Define skill groups
-skill_groups {
-  "modern_web_stack" = [
-    "stdlib/languages/typescript-expert",
-    "stdlib/frameworks/react-expert",
-    "stdlib/frameworks/nextjs-expert",
-    "stdlib/specialized/tailwind-expert"
-  ]
-
-  "python_data_stack" = [
-    "stdlib/languages/python-expert",
-    "stdlib/data/pandas-expert",
-    "stdlib/data/apache-spark-expert"
-  ]
-
-  "cloud_native_stack" = [
-    "stdlib/devops/kubernetes-expert",
-    "stdlib/devops/docker-expert",
-    "stdlib/devops/helm-expert"
-  ]
-}
-
-// Use in personas
-persona "ModernWebDev" {
-  skills = concat(
-    skill_groups.modern_web_stack,
-    skill_groups.cloud_native_stack,
-    [
-      "stdlib/data/postgresql-expert",
-      "stdlib/cloud/aws-expert"
-    ]
-  )
-}
-```
-
-## Governance Configuration
-
-### Risk Classification Matrix
-
-| Classification | Skill Examples              | Use Cases               | Controls                         |
-| -------------- | --------------------------- | ----------------------- | -------------------------------- |
-| **Low**        | Languages, basic frameworks | Learning, prototyping   | Basic logging                    |
-| **Medium**     | Web frameworks, APIs        | Application development | Approval for deployments         |
-| **High**       | Database, cloud infra       | Production systems      | Dual approval, detailed audit    |
-| **Critical**   | Security, compliance        | Financial, healthcare   | Separation of duties, full audit |
-
-### Governance Patterns
-
-**Pattern 1: Development Environment**
-
-```pcl
-persona "DevEnvironmentDev" {
-  skills = [/* ... */]
-
-  governance {
-    risk_classification = "low"
-    governance_level = "standard"
-    environment = "development"
-  }
-
-  constraints {
-    allowed_tools = ["Read", "Write", "Edit", "Bash(*)"]
-  }
-}
-```
-
-**Pattern 2: Staging Environment**
-
-```pcl
-persona "StagingDev" {
-  skills = [/* ... */]
-
-  governance {
-    risk_classification = "medium"
-    governance_level = "high"
-    environment = "staging"
-    audit_required = true
-  }
-
-  constraints {
-    allowed_tools = [
-      "Read", "Write", "Edit",
-      "Bash(npm:*, docker:*)"
-    ]
-    prohibited_tools = [
-      "Bash(rm:-rf:*)",
-      "Bash(DROP:*)"
-    ]
-  }
-}
-```
-
-**Pattern 3: Production Environment**
-
-```pcl
-persona "ProductionOps" {
-  skills = [/* ... */]
-
-  governance {
-    risk_classification = "critical"
-    governance_level = "critical"
-    environment = "production"
-    audit_required = true
-    approval_required = true
-    separation_of_duties = true
-  }
-
-  constraints {
-    allowed_tools = [
-      "Read",
-      "Bash(kubectl:get:*)",
-      "Bash(kubectl:logs:*)"
-    ]
-    prohibited_tools = [
-      "Write",
-      "Bash(kubectl:delete:*)",
-      "Bash(terraform:apply:*)"
-    ]
-  }
-}
-```
+What each level requires, and what only the host can supply (an audit log, a
+signature), is in the [Governance Model](GOVERNANCE_MODEL.md#risk-classification-framework).
 
 ## Testing and Validation
 
-### Skill Coverage Testing
+There is no PCL library for Python: a persona is tested with the `pcl`
+commands, or from TypeScript.
 
-```python
-import pytest
-from pcl import Persona
-
-def test_persona_has_backend_skills():
-    persona = Persona.from_file("fullstack-dev.pcl")
-
-    # Verify language skills
-    assert "python-expert" in persona.loaded_skills or \
-           "nodejs-expert" in persona.loaded_skills
-
-    # Verify framework
-    assert any(
-        skill in persona.loaded_skills
-        for skill in ["django-expert", "express-expert", "spring-boot-expert"]
-    )
-
-    # Verify database
-    assert any(
-        skill in persona.loaded_skills
-        for skill in ["postgresql-expert", "mongodb-expert", "mysql-expert"]
-    )
-
-def test_persona_tool_permissions():
-    persona = Persona.from_file("production-ops.pcl")
-
-    # Should have read permissions
-    assert persona.can_use_tool("Read")
-
-    # Should NOT have write in production
-    assert not persona.can_use_tool("Write")
-
-    # Should NOT have destructive commands
-    assert not persona.can_use_tool("Bash(rm:-rf:*)")
-    assert not persona.can_use_tool("Bash(kubectl:delete:*)")
-```
-
-### Capability Testing
-
-```python
-def test_persona_can_handle_task():
-    persona = Persona.from_file("web-dev.pcl")
-
-    # Test capability
-    response = persona.query("Create a React component with TypeScript")
-
-    assert "typescript" in response.lower()
-    assert "react" in response.lower()
-    assert response.contains_code_block()
-
-def test_persona_respects_constraints():
-    persona = Persona.from_file("restricted-dev.pcl")
-
-    # Should reject prohibited operations
-    with pytest.raises(PermissionError):
-        persona.execute("Bash(rm -rf /)")
-```
+- **It compiles, and you have read every warning**: `pcl check persona.pcl`.
+  A skill path in braces that was not read is a warning (`E_SEMANTIC_201`), as
+  is a SKILL.md field that is not applied (`E_SEMANTIC_168`). `--strict` turns
+  every warning into an error — and the standard library's skills raise
+  `E_SEMANTIC_168` (extra frontmatter such as `tags`, a `LICENSE.txt` beside
+  them; checked 2026-12-20), so `--strict` fails on a persona that composes
+  them.
+- **It composes what you think**: `pcl gen persona.pcl -t prompt --persona
+Name` — each composed skill appears under `From the … skill:`;
+  `pcl cmd "/persona explain Name" --file persona.pcl` lists, per reference,
+  the file it was composed from and its SHA-256.
+- **It answers as it should**: `pcl eval suite.json` runs scripted cases
+  offline — no provider, no cost, the same result every run — to pin what the
+  persona must and must not say (see `examples/eval/`).
+- **Its controls hold**: run it under the host settings its controls need
+  (`--audit`, `--approver-role`, `--verifiers`), as in
+  [Governed execution](guides/GOVERNED-EXECUTION.md).
 
 ## Evolution and Maintenance
 
-### Version Management
+### Pinning what a persona reads
 
-```pcl
-persona "VersionedDev" {
-  version = "2.1.0"  // Persona version
+- A **`stdlib/…` skill** is the one shipped with the PCL that runs the
+  program: upgrading PCL can change its text.
+- A skill **installed into the project** (`pcl skill install python-expert`)
+  is a copy with an install pin; an edited copy is refused until reinstalled.
+- A **registry skill** is fetched at an exact version and pinned by SHA-256 in
+  `pcl-lock.json`; commit the lock, and use `--locked` in CI.
 
-  changelog = """
-  ## 2.1.0
-  - Added: Next.js 14 support
-  - Updated: React 18 patterns
-  - Removed: Legacy class components
+### Changing a persona
 
-  ## 2.0.0
-  - Migrated from JavaScript to TypeScript
-  - Added: Testing with Playwright
-
-  ## 1.0.0
-  - Initial release
-  """
-
-  skills = [
-    "stdlib/languages/typescript-expert@1.0.0",
-    "stdlib/frameworks/react-expert@1.2.0",
-    "stdlib/frameworks/nextjs-expert@1.1.0"
-  ]
-}
-```
-
-### Deprecation Strategy
-
-```pcl
-persona "ModernDev" {
-  skills = [
-    "stdlib/languages/typescript-expert",
-    "stdlib/frameworks/react-expert"
-  ]
-
-  deprecated_skills = [
-    "stdlib/languages/coffeescript-expert",  // Removed in v2.0.0
-    "stdlib/frameworks/angular-js-expert"    // Use angular-expert instead
-  ]
-
-  migration_notes = """
-  Migrating from v1.x:
-  - Replace AngularJS with Angular
-  - Update all ES5 to TypeScript
-  - Replace Webpack with Vite
-  """
-}
-```
-
-### Monitoring and Analytics
-
-```pcl
-persona "AnalyzedDev" {
-  skills = [/* ... */]
-
-  analytics {
-    track_skill_usage = true
-    track_tool_usage = true
-    track_performance = true
-  }
-
-  reporting {
-    daily_summary = true
-    weekly_report = true
-    alert_on_errors = true
-  }
-}
-```
+Keep the `.pcl` file under version control; a change is a diff to review. A
+signed persona (`pcl sign`) stops verifying as soon as it, its parents, its
+fragments or the text of a skill it composes changes — re-sign after review.
 
 ## Real-World Examples
 
-See the [examples/personas/](../examples/personas/) directory for complete, production-ready persona definitions:
+See the [examples/personas/](../examples/personas/) directory. Every file there
+compiles — `tests/examples/examples-compile.test.ts` holds all of them to
+`pcl check` on every suite run — and its
+[README](../examples/personas/README.md) says what each one is written to teach
+and which constructs PCL applies:
 
-- **fullstack-developer.pcl** - 21 skills, medium risk, web application development
-- **data-platform-engineer.pcl** - 25 skills, high risk, data pipeline engineering
-- **cloud-security-architect.pcl** - 24 skills, critical risk, multi-cloud security
+- **fullstack-developer.pcl** — a declared `capability` with
+  `max_capability_rounds`, and a tool policy that decides what runs
+- **data-platform-engineer.pcl** — a host-registered verifier beside a shipped
+  one, and a `requires(...)` fragment that contributes its own `verify` bindings
+- **cloud-security-architect.pcl** — a strict allowlist/denylist, applied ARAL
+  constraint keys, and both shipped verifiers bound by the arrow
+- **devops-sre-engineer.pcl** — `extends` as a narrowing, plus a workflow with
+  deterministic `gates`
+- **enterprise-integration-specialist.pcl** — resilience where the runtime
+  applies it: `retry`, `on_failure: escalate(P, N)`, `timeout`, `fallback`
 
-Each example includes:
-
-- Complete skill composition
-- Governance configuration
-- Tool permissions
-- Compliance alignment
-- Capabilities matrix
-- Risk assessment
+What is **not** declarable is a compliance **framework list** (SOC 2, HIPAA,
+…): PCL carries those only as ARAL manifest sections and applies none of them.
+`aral-manifest.pcl` writes a complete manifest and `pcl check` reports, once
+per persona, exactly which sections are carried versus applied.
 
 ## Best Practices Checklist
 
-- [ ] Persona has clear, focused purpose
-- [ ] Skills are cohesive and non-redundant
-- [ ] Risk classification matches capabilities
-- [ ] Tool permissions follow least privilege
-- [ ] Governance level appropriate for use case
-- [ ] Compliance frameworks identified
-- [ ] Version pinning for critical dependencies
-- [ ] Tests validate required capabilities
-- [ ] Documentation includes rationale
-- [ ] Evolution strategy defined
+- [ ] One clear purpose, in the `intent`
+- [ ] 3 to 5 core skills, each there for a task the persona does
+- [ ] Large, occasional skills declared `on_demand`
+- [ ] Capabilities and tool policy limited to what the work needs
+- [ ] `risk:` declared when the work is high-stakes, with the controls it requires
+- [ ] `pcl check` passes, its warnings are understood, and the compiled prompt has been read
+- [ ] `pcl eval` cases for what the persona must and must not say
+- [ ] Registry skills pinned in a committed `pcl-lock.json`
 
 ## Next Steps
 
-- Review [Skills Integration Guide](SKILLS_INTEGRATION_GUIDE.md) for loading and usage
-- Read [Governance Model](GOVERNANCE_MODEL.md) for compliance details
-- Explore [Skill Catalog](../stdlib/catalog/README.md) to discover available skills
-- Study [Example Personas](../examples/personas/) for patterns
-
-## Support
-
-- Issues: <https://github.com/your-org/pcl/issues>
-- Discussions: <https://github.com/your-org/pcl/discussions>
-- Documentation: <https://pcl.dev/docs>
+- [Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md) — how a skill reaches a persona
+- [Governance Model](GOVERNANCE_MODEL.md) — what each control enforces
+- [Skill Catalog](../stdlib/catalog/README.md) — the standard library's skills
+- [Example Personas](../examples/personas/) — complete, compiling personas

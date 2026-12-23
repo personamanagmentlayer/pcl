@@ -8,6 +8,7 @@ description: >-
   involves Angular Fundamentals, RxJS Integration, Advanced Features, or Installation and
   Setup.
 category: frameworks
+license: Apache-2.0
 tags:
   [
     angular,

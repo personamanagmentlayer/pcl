@@ -11,6 +11,41 @@
 
 import type { PCLError, Position, Result, Span } from '../types';
 import { Err, ErrorCode, Ok, PCLError as createError } from '../types';
+import type { ErrorCodeType } from '../types';
+
+/**
+ * Every escape sequence a PCL string may contain.
+ *
+ * Listed so a refusal can name them. An unknown escape used to be kept as the
+ * bare character, so `\q` silently became `q` and a typo in an escape changed a
+ * persona's prompt with nothing reported (E_PARSE_004).
+ */
+const VALID_ESCAPES = [
+  String.raw`\n`,
+  String.raw`\t`,
+  String.raw`\r`,
+  String.raw`\0`,
+  String.raw`\b`,
+  String.raw`\f`,
+  String.raw`\v`,
+  String.raw`\\`,
+  String.raw`\'`,
+  String.raw`\"`,
+  '\\`',
+  String.raw`\$`,
+  String.raw`\xHH`,
+  String.raw`\uHHHH`,
+  String.raw`\u{H…}`,
+] as const;
+
+/**
+ * The two ways to keep a backslash (ADR-076 D4): escape it, or keep a
+ * backslash-heavy text in a file that `const X from` reads verbatim
+ * (ADR-066). The suggestion of every `E_PARSE_004` about a backslash.
+ */
+const KEEP_BACKSLASHES_FIX =
+  String.raw`Escape a backslash as \\, or keep a backslash-heavy text in a file: ` +
+  '`const X from "./x.md"` reads it verbatim';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TOKEN TYPES
@@ -360,6 +395,16 @@ export interface LexerOptions {
   source?: string;
   /** Starting position */
   startPosition?: Position;
+  /**
+   * Read PCL's reserved words (`delete`, `this`, `super`, …) as ordinary
+   * identifiers.
+   *
+   * For the **command language** only (ADR-007): a command line is not a PCL
+   * file, and `/persona team delete Review` must be spellable. Reserving a word
+   * for a future declarative construct is no reason to make an operator unable
+   * to type it at a prompt. Left off, the file grammar is unchanged.
+   */
+  reservedAsIdentifiers?: boolean;
 }
 
 /**
@@ -370,6 +415,8 @@ export class Lexer {
   private readonly source: string;
   private readonly includeWhitespace: boolean;
   private readonly includeComments: boolean;
+  /** Command-language mode: reserved words read as ordinary identifiers. */
+  private readonly reservedAsIdentifiers: boolean;
 
   private pos: number = 0;
   private line: number = 1;
@@ -393,6 +440,7 @@ export class Lexer {
     this.source = options.source ?? '<anonymous>';
     this.includeWhitespace = options.includeWhitespace ?? false;
     this.includeComments = options.includeComments ?? false;
+    this.reservedAsIdentifiers = options.reservedAsIdentifiers ?? false;
 
     if (options.startPosition) {
       this.line = options.startPosition.line;
@@ -701,7 +749,31 @@ export class Lexer {
 
       // Unknown character - fall through to error
     }
-    return this.errorToken(`Unexpected character: '${this.peek()}'`);
+    return this.unexpectedCharacter(c);
+  }
+
+  /**
+   * Refuses `c`, the character `scanToken` just consumed — not `peek()`,
+   * which is the one after it and is what this used to name (`T€st` reported
+   * 's'). A character outside the BMP is two UTF-16 units: both are consumed,
+   * so the diagnostic names the whole code point and its low half is not
+   * refused a second time as a character of its own.
+   */
+  private unexpectedCharacter(c: string): Token {
+    let character = c;
+    if (
+      isHighSurrogate(c.charCodeAt(0)) &&
+      isLowSurrogate(this.input.charCodeAt(this.pos))
+    ) {
+      character += this.advance();
+    }
+    if (character === '$') {
+      return this.errorToken(
+        "Unexpected character: '$'\n\nSuggestion: An identifier is letters, digits and _ (" +
+          '[a-zA-Z_][a-zA-Z0-9_]*); `$` only opens a substitution inside a template string: `…${name}…`'
+      );
+    }
+    return this.errorToken(`Unexpected character: '${character}'`);
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -793,7 +865,10 @@ export class Lexer {
       const c = this.peek();
 
       if (c === '\n') {
-        return this.errorToken('Unterminated string literal');
+        return this.errorToken(
+          'Unterminated string literal',
+          ErrorCode.PARSE_UNTERMINATED_STRING
+        );
       }
 
       if (c === '\\') {
@@ -803,10 +878,21 @@ export class Lexer {
         const escape = this.peek();
         raw.push(escape);
         this.advance();
+        // A backslash before a line break still breaks the line: positions
+        // after it must not drift once the scan carries on.
+        if (escape === '\n') {
+          this.line++;
+          this.column = 1;
+        }
 
+        // A bad escape is reported and the scan goes on to the closing quote:
+        // stopping here left the rest of a closed string to be read as code,
+        // and its closing quote as the opening of an unterminated string.
+        const escapeAt = this.escapeStart(escape);
         const result = this.processEscape(escape);
         if (result.error) {
-          return this.errorToken(result.error);
+          this.reportEscapeError(result.error, escapeAt);
+          continue;
         }
         escaped.push(result.value!);
       } else {
@@ -817,7 +903,10 @@ export class Lexer {
     }
 
     if (this.isAtEnd()) {
-      return this.errorToken('Unterminated string literal');
+      return this.errorToken(
+        'Unterminated string literal',
+        ErrorCode.PARSE_UNTERMINATED_STRING
+      );
     }
 
     // Consume closing quote
@@ -904,9 +993,16 @@ export class Lexer {
         const escape = this.peek();
         raw.push(escape);
         this.advance();
+        if (escape === '\n') {
+          this.line++;
+          this.column = 1;
+        }
+        // Reported, and the template scan goes on (see scanString).
+        const escapeAt = this.escapeStart(escape);
         const result = this.processEscape(escape);
         if (result.error) {
-          return this.errorToken(result.error);
+          this.reportEscapeError(result.error, escapeAt);
+          continue;
         }
         parts.push(result.value!);
         continue;
@@ -959,9 +1055,16 @@ export class Lexer {
         const escape = this.peek();
         raw.push(escape);
         this.advance();
+        if (escape === '\n') {
+          this.line++;
+          this.column = 1;
+        }
+        // Reported, and the template scan goes on (see scanString).
+        const escapeAt = this.escapeStart(escape);
         const result = this.processEscape(escape);
         if (result.error) {
-          return this.errorToken(result.error);
+          this.reportEscapeError(result.error, escapeAt);
+          continue;
         }
         parts.push(result.value!);
       } else {
@@ -1014,8 +1117,11 @@ export class Lexer {
       case 'x': {
         // Hex escape \xHH
         const hex = this.input.slice(this.pos, this.pos + 2);
+        // The message names the form, never the characters written (C6).
         if (!/^[0-9a-fA-F]{2}$/.test(hex)) {
-          return { error: String.raw`Invalid hex escape sequence: \x${hex}` };
+          return {
+            error: String.raw`Invalid hex escape sequence: \x takes exactly two hexadecimal digits`,
+          };
         }
         this.pos += 2;
         this.column += 2;
@@ -1035,14 +1141,16 @@ export class Lexer {
           this.advance();
           const codePoint = Number.parseInt(unicode, 16);
           if (Number.isNaN(codePoint) || codePoint > 0x10ffff) {
-            return { error: `Invalid unicode code point: ${unicode}` };
+            return {
+              error: String.raw`Invalid unicode code point: \u{…} takes a hexadecimal code point up to 10FFFF`,
+            };
           }
           return { value: String.fromCodePoint(codePoint) };
         } else {
           const unicode4 = this.input.slice(this.pos, this.pos + 4);
           if (!/^[0-9a-fA-F]{4}$/.test(unicode4)) {
             return {
-              error: String.raw`Invalid unicode escape sequence: \u${unicode4}`,
+              error: String.raw`Invalid unicode escape sequence: \u takes exactly four hexadecimal digits, or \u{…} a code point`,
             };
           }
           this.pos += 4;
@@ -1050,8 +1158,15 @@ export class Lexer {
           return { value: String.fromCodePoint(Number.parseInt(unicode4, 16)) };
         }
       default:
-        // Unknown escape - return as-is (permissive)
-        return { value: c };
+        // Refused, not kept: `\q` used to become `q` silently, so a typo in an
+        // escape changed a persona's prompt with nothing reported.
+        // The escape is named by its place, not by its character: the
+        // message never copies what the string holds (ADR-076 C6).
+        return {
+          error:
+            `Unknown escape sequence. Valid escapes are ${VALID_ESCAPES.join(' ')}` +
+            `\n\nSuggestion: ${KEEP_BACKSLASHES_FIX}`,
+        };
     }
   }
 
@@ -1163,12 +1278,39 @@ export class Lexer {
     };
   }
 
+  /**
+   * `r"…"` refused as one diagnostic: the quoted text is passed over to its
+   * closing quote — a backslash taking the character after it, so `\"` does
+   * not end it — and no escape inside it is reported, since the author meant
+   * none. Neither the message nor the suggestion copies the text (C6); the
+   * span covers `r` and the string.
+   */
+  private refuseRawString(): Token {
+    const quote = this.advance();
+    while (!this.isAtEnd() && this.peek() !== quote && this.peek() !== '\n') {
+      if (this.advance() === '\\' && !this.isAtEnd() && this.peek() !== '\n') {
+        this.advance();
+      }
+    }
+    if (this.peek() === quote) this.advance();
+    return this.errorToken(
+      'PCL has no raw strings\n\nSuggestion: ' + KEEP_BACKSLASHES_FIX,
+      ErrorCode.PARSE_INVALID_ESCAPE
+    );
+  }
+
   private scanIdentifier(): Token {
     while (this.isAlphaNumeric(this.peek())) {
       this.advance();
     }
 
     const value = this.input.slice(this.startPos, this.pos);
+
+    // `r"C:\path"` — a raw string, which PCL does not have (ADR-076 D4).
+    // Only when `r` touches the quote: `r "x"` is a name and a string.
+    if (value === 'r' && (this.peek() === '"' || this.peek() === "'")) {
+      return this.refuseRawString();
+    }
 
     // Check for boolean literals
     if (value === 'true' || value === 'false') {
@@ -1195,7 +1337,7 @@ export class Lexer {
     }
 
     // Check for reserved words
-    if (RESERVED.has(value)) {
+    if (RESERVED.has(value) && !this.reservedAsIdentifiers) {
       return this.errorToken(
         `Reserved word '${value}' cannot be used as identifier`
       );
@@ -1254,10 +1396,13 @@ export class Lexer {
     return c >= '0' && c <= '7';
   }
 
+  /**
+   * An identifier character, as LANGUAGE.md declares it:
+   * `[a-zA-Z_][a-zA-Z0-9_]*`. `$` used to be accepted here, undocumented and
+   * used by no shipped file; it is refused with its own diagnostic.
+   */
   private isAlpha(c: string): boolean {
-    return (
-      (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c === '_' || c === '$'
-    );
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c === '_';
   }
 
   private isAlphaNumeric(c: string): boolean {
@@ -1282,13 +1427,54 @@ export class Lexer {
     return createToken(type, value, span);
   }
 
-  private errorToken(message: string): Token {
+  /**
+   * Records a diagnostic spanning the token scanned so far, without ending the
+   * token: the scanner keeps its place, so one fault is one diagnostic.
+   */
+  private reportError(message: string, code: ErrorCodeType): void {
+    const span = this.makeToken(TokenType.ERROR, '').span;
+    this.errors.push(createError(code, message, { span }));
+  }
+
+  /**
+   * Where the escape just read began: the backslash, two characters back —
+   * or null after an escaped line break, whose column was reset.
+   */
+  private escapeStart(escape: string): Position | null {
+    if (escape === '\n') return null;
+    return { line: this.line, column: this.column - 2, offset: this.pos - 2 };
+  }
+
+  /**
+   * An escape refused (E_PARSE_004), spanning the escape itself — from its
+   * backslash to where it was read up to — so the place is named without the
+   * message copying any of the string (ADR-076 C6).
+   */
+  private reportEscapeError(message: string, at: Position | null): void {
+    if (at === null) {
+      this.reportError(message, ErrorCode.PARSE_INVALID_ESCAPE);
+      return;
+    }
+    const span: Span = {
+      start: at,
+      end: { line: this.line, column: this.column, offset: this.pos },
+      source: this.source,
+    };
+    this.errors.push(
+      createError(ErrorCode.PARSE_INVALID_ESCAPE, message, { span })
+    );
+  }
+
+  private errorToken(
+    message: string,
+    code: ErrorCodeType = ErrorCode.PARSE_INVALID_SYNTAX
+  ): Token {
     const token = this.makeToken(
       TokenType.ERROR,
       this.input.slice(this.startPos, this.pos)
     );
 
-    const error = createError(ErrorCode.PARSE_INVALID_SYNTAX, message, {
+    const error = createError(code, message, {
       span: token.span,
     });
     this.errors.push(error);
@@ -1298,6 +1484,16 @@ export class Lexer {
       error: message,
     };
   }
+}
+
+/** The first UTF-16 unit of a character outside the BMP. */
+function isHighSurrogate(unit: number): boolean {
+  return unit >= 0xd800 && unit <= 0xdbff;
+}
+
+/** The second UTF-16 unit of a character outside the BMP. */
+function isLowSurrogate(unit: number): boolean {
+  return unit >= 0xdc00 && unit <= 0xdfff;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

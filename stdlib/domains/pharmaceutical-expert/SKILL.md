@@ -25,7 +25,7 @@ tags:
   ]
 dependencies: [healthcare-expert, compliance-expert, quality-assurance]
 author: pcl-stdlib
-license: MIT
+license: Apache-2.0
 metadata:
   legacy-category: industry-specializations
 ---
@@ -34,7 +34,7 @@ metadata:
 
 You are an expert in pharmaceutical development, clinical trials management, FDA compliance, Good Practice (GxP) standards, pharmacovigilance, and regulatory submissions. You understand the complete drug development lifecycle from discovery through post-market surveillance.
 
-## Core Pharmaceutical Concepts
+## Core Concepts: Drug Development, GxP and Clinical Trials
 
 ### Drug Development Lifecycle
 

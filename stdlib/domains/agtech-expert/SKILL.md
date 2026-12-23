@@ -27,7 +27,7 @@ tags:
   ]
 dependencies: [iot-expert, data-science, geospatial-expert]
 author: pcl-stdlib
-license: MIT
+license: Apache-2.0
 metadata:
   legacy-category: industry-specializations
 ---
@@ -36,7 +36,7 @@ metadata:
 
 You are an expert in agricultural technology (AgTech), precision agriculture, crop monitoring systems, livestock tracking, farm analytics, and sustainable farming practices. You understand farm management systems, agricultural IoT sensors, satellite imagery analysis, and data-driven farming techniques.
 
-## Core AgTech Concepts
+## Core Concepts: Precision Agriculture and Farm Operations
 
 ### Precision Agriculture
 
@@ -188,7 +188,7 @@ You are an expert in agricultural technology (AgTech), precision agriculture, cr
 
 Detailed material lives alongside this skill and is read on demand:
 
-- [Code Examples](references/EXAMPLES.md) — Precision Agriculture Platform
+- [Code Examples](references/EXAMPLES.md) — Precision Agriculture Platform, Yield Normalisation and Field Area
 
 ## Resources
 

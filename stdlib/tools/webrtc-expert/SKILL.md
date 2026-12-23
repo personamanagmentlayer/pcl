@@ -7,6 +7,7 @@ description: >-
   mentions real time, video, audio, peer to peer, signaling, or ice, or when the task
   involves WebRTC Architecture, Protocols & Standards, Basic Video Chat, or Screen Sharing.
 category: tools
+license: Apache-2.0
 tags:
   [
     webrtc,

@@ -7,6 +7,7 @@ description: >-
   contracts or Solidity, dApps, DeFi protocols, ethers.js or web3.js, IPFS, or on-chain
   integration with Ethereum-compatible networks.
 category: domains
+license: Apache-2.0
 tags:
   [
     web3,

@@ -1,652 +1,448 @@
-# PCL Providers Guide
+# Providers
 
-Complete guide to using AI providers in PCL (Persona Configuration Language).
+A PCL file never calls a model. It says **which kind of provider** a persona
+runs on — a tier, a provider key, or several providers in a `providers { }`
+block — and the host that loads the file (the `pcl` command line, or your
+application) supplies the client, its credentials and its endpoint. The runtime
+then sends the compiled prompt to that client and governs the call: token
+budget, contract, tool policy, audit.
 
-## Table of Contents
+This page covers the three places a provider is chosen — the file, the command
+line, and the TypeScript API — and the provider classes PCL ships.
 
-- [Overview](#overview)
-- [Available Providers](#available-providers)
-- [Quick Start](#quick-start)
-- [Provider Configuration](#provider-configuration)
-- [Advanced Features](#advanced-features)
-- [Cost Comparison](#cost-comparison)
-- [Best Practices](#best-practices)
+Satellites: the [quick reference](./quick-reference.md) (one table per
+question), [troubleshooting](./troubleshooting.md) (each refusal and what fixes
+it), and the [migration guide](./migration.md) (the deprecated
+`@pcl/sdk/providers` layer, and the breaking changes to provider behaviour).
 
----
-
-## Overview
-
-PCL supports **8 AI providers** with automatic health monitoring, rate limiting, cost tracking, and fallback chains. Choose the right provider for your needs based on cost, performance, features, and deployment requirements.
-
-### Provider Categories
-
-**Cloud Providers** (API-based):
-
-- Anthropic Claude
-- OpenAI GPT
-- Google Gemini
-- DeepSeek
-- Azure OpenAI
-- AWS Bedrock
-
-**Local Providers** (self-hosted):
-
-- Ollama (FREE)
-
-**Testing Providers**:
-
-- Mock (development/testing)
+> Nothing on this page was exercised against a live vendor API: the host it was
+> verified on has no network route to any provider. Request shapes follow each
+> vendor SDK's types; CLI behaviour and refusals were run (2026-12-20).
 
 ---
 
-## Available Providers
+## The ten provider types
 
-### 1. Anthropic Claude
+PCL ships one client per type below, in `src/runtime/providers/` (ADR-051).
+Each is an `AIProvider`, exported from the `@pcl/sdk` root, and each is a value
+of `pcl run --provider <type>`.
 
-**Best for**: Advanced reasoning, long context, coding
+| `--provider` | Class                 | Required environment                                                       | Optional                   | Images    |
+| ------------ | --------------------- | -------------------------------------------------------------------------- | -------------------------- | --------- |
+| `anthropic`  | `AnthropicProvider`   | `ANTHROPIC_API_KEY`                                                        | —                          | yes       |
+| `openai`     | `OpenAIProvider`      | `OPENAI_API_KEY`                                                           | —                          | yes       |
+| `gemini`     | `GeminiProvider`      | `GOOGLE_API_KEY` (not `GEMINI_API_KEY`)                                    | —                          | yes       |
+| `mistral`    | `MistralProvider`     | `MISTRAL_API_KEY`                                                          | —                          | no        |
+| `deepseek`   | `DeepSeekProvider`    | `DEEPSEEK_API_KEY`                                                         | —                          | no        |
+| `groq`       | `GroqProvider`        | `GROQ_API_KEY`                                                             | —                          | no        |
+| `cohere`     | `CohereProvider`      | `COHERE_API_KEY`                                                           | —                          | no        |
+| `azure`      | `AzureOpenAIProvider` | `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_RESOURCE`, `AZURE_OPENAI_DEPLOYMENT` | `AZURE_OPENAI_API_VERSION` | yes       |
+| `bedrock`    | `BedrockProvider`     | `AWS_REGION`                                                               | —                          | yes       |
+| `ollama`     | `OllamaProvider`      | —                                                                          | `OLLAMA_BASE_URL`          | per model |
+
+The environment column is `PROVIDER_ENVIRONMENT` in `src/cli/commands/run.ts`.
+Values are trimmed, and none is ever echoed in a refusal. Credentials are read
+from the environment only — there is no key flag, because arguments end up in
+shell history and process listings.
+
+An eleventh class, `MockProvider`, is a library test double: it is not a
+`--provider` value. For deterministic tests, prefer `ScriptedProvider` (below).
+
+---
+
+## Choosing a provider in a `.pcl` file
+
+A file names a provider by **role**, never by credential or URL. Four
+spellings exist, and a persona uses one mechanism:
+
+| You write                        | It means                                                   | Who resolves it                                      |
+| -------------------------------- | ---------------------------------------------------------- | ---------------------------------------------------- |
+| nothing                          | run on the host's default provider                         | `--provider`, or `runtime.setDefaultProvider()`      |
+| `tier: fast \| balanced \| deep` | a model **class**; the file stays portable between hosts   | the host's tier mapping (`--tier`, `tierModels`)     |
+| `provider: anthropic`            | one source, by the key the host registered it under        | `--provider-name`, or `createRuntime({ providers })` |
+| `providers { a, b … }`           | several sources: a fallback chain, a route, or an ensemble | the same registered keys                             |
+
+```pcl
+persona Formatter {
+  intent: "Format summaries"
+  tier: fast
+}
+
+persona Assistant {
+  intent: "Answer support questions"
+  provider: anthropic
+  model: "claude-sonnet-4-5"
+}
+
+persona Auditor {
+  intent: "Review a diff"
+  providers { anthropic, openai  retries: 2 }
+}
+```
+
+The rules, each a compile-time diagnostic: `provider:` and `providers { }`
+together is `E_SEMANTIC_056` (one spelling per arity, ADR-023); `tier:` with
+either is `E_SEMANTIC_046`; `tier:` with `model:` is `E_SEMANTIC_162`. A key the
+host did not register fails **at load**, by name, listing the keys it knows.
+
+A `providers { }` block carries one of three mechanisms (ADR-011), decided by
+the key present:
+
+| Mechanism      | Declared by | Model calls per send               |
+| -------------- | ----------- | ---------------------------------- |
+| Fallback chain | neither key | 1, up to sources × (`retries` + 1) |
+| Routing        | `route:`    | 1                                  |
+| Ensemble       | `fuse:`     | N, or N + 1 with a `judge(...)`    |
+
+The full specification — `order`, `route` rules and the host's
+`providerMetrics`, `weighted_vote` and `judge`, `quorum`, inheritance, the
+token-budget arithmetic — is in the language reference:
+[Choosing the provider](../reference/LANGUAGE.md#choosing-the-provider),
+[Persona tiers](../reference/LANGUAGE.md#persona-tiers-and-prompt-caching),
+[Several providers for one persona](../reference/LANGUAGE.md#several-providers-for-one-persona)
+and [Which provider, and which model](../reference/LANGUAGE.md#which-provider-and-which-model).
+
+> **`order: fastest` and `order: health-based` in a file.** Both order sources
+> by health-check data, and the runtime attaches no health monitor to a
+> declared chain (`buildDeclaredChain` is called with none,
+> `src/runtime/index.ts`). Every source is therefore unmeasured, and both
+> orders fall back to declaration order — the same as `sequential`. Health
+> monitoring exists only on `ProviderRegistry`, for code that calls providers
+> directly (below).
+
+---
+
+## From the command line
+
+`pcl run`, `pcl cmd`, `pcl repl`, `pcl serve mcp` and `pcl serve http` share
+the provider options:
+
+```bash
+# The default provider: detected from ANTHROPIC_API_KEY, then OPENAI_API_KEY
+pcl run app.pcl --input "Summarise this"
+
+# Any other type is named; it reads its own environment variables
+pcl run app.pcl --input "Summarise this" --provider gemini
+
+# Pin the default provider's model, and map tiers to models
+pcl run app.pcl --input "Summarise this" --model claude-sonnet-4-5 --tier fast=claude-haiku-4-5
+
+# Register the key a file's provider: or providers { } names
+pcl run app.pcl --input "Summarise this" --provider-name anthropic=anthropic
+```
+
+- **Detection.** Without `--provider`, only `anthropic` and `openai` are ever
+  detected, in that order, from whichever key is set. Every other type must be
+  named.
+- **`--provider` sets the default provider only.** It does not register a key:
+  a file declaring `provider: anthropic` is refused at load until
+  `--provider-name anthropic=anthropic` registers that key, even when
+  `--provider anthropic` is given.
+- **`--tier <tier>=<model>`** maps a tier to a model on the default provider.
+  A persona whose tier is not mapped refuses its first call, naming the tier.
+
+What the refusals say, run on 2026-12-20:
+
+```text
+$ pcl run app.pcl --input hi            # no key in the environment
+Error: No AI provider configured: set ANTHROPIC_API_KEY or OPENAI_API_KEY, or name one of anthropic, openai, gemini, mistral, deepseek, groq, cohere, azure, bedrock or ollama with --provider (credentials are never read from arguments)
+
+$ pcl run app.pcl --input hi --provider gemini   # GOOGLE_API_KEY unset
+Error: Provider "gemini" requires the GOOGLE_API_KEY environment variable
+```
+
+---
+
+## From TypeScript
+
+A host wires providers into the runtime in four places:
 
 ```typescript
-import { AnthropicProvider } from '@pcl/sdk';
+import { AnthropicProvider, OpenAIProvider, createRuntime } from '@pcl/sdk';
 
-const provider = new AnthropicProvider({
+const anthropic = new AnthropicProvider({
   apiKey: process.env.ANTHROPIC_API_KEY!,
-  defaultModel: 'claude-3-5-sonnet-20241022',
 });
+const openai = new OpenAIProvider({ apiKey: process.env.OPENAI_API_KEY! });
+
+const runtime = createRuntime({
+  // the keys `provider:` and `providers { }` name
+  providers: new Map([
+    ['anthropic', anthropic],
+    ['openai', openai],
+  ]),
+  // what `tier:` resolves to — a model, optionally on its own provider
+  tierModels: { fast: { model: 'claude-haiku-4-5', provider: anthropic } },
+  // the numbers a `route:` rule reads (host-declared, never measured by PCL)
+  providerMetrics: new Map([
+    ['anthropic', { costPer1M: 75, qualityRank: 1, latencyMs: 900 }],
+    ['openai', { costPer1M: 10, qualityRank: 3, latencyMs: 400 }],
+  ]),
+});
+
+runtime.setDefaultProvider(anthropic); // a persona that names nothing
+runtime.setPersonaProvider('Formatter', openai); // one persona, explicitly
 ```
 
-**Models**:
+A persona left with no provider at all **refuses** its call
+(`WorkflowConfigurationError`, `NO_PROVIDER`); it never answers a placeholder.
+The resolution order — explicit per-persona provider, then a `providers { }`
+block, then the tier's binding, then the default — and the model-ownership
+check that runs before each request are described in
+[Which provider, and which model](../reference/LANGUAGE.md#which-provider-and-which-model).
 
-- `claude-3-5-sonnet-20241022` - Best balance (200K context)
-- `claude-3-opus-20240229` - Highest quality
-- `claude-3-haiku-20240307` - Fastest, cheapest
+### Constructing each provider
 
-**Capabilities**: ✅ Streaming, ✅ Tool calling, ❌ Vision (yet)
+Every constructor takes its configuration directly; `defaultModel` is optional
+everywhere and falls back to a default built into the class.
 
-**Cost**: $3.00-$15.00 input / $15.00-$75.00 output per 1M tokens
+| Class                 | Configuration                                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `AnthropicProvider`   | `apiKey`, `defaultModel?`, `baseURL?`, `maxRetries?`                                                               |
+| `OpenAIProvider`      | `apiKey`, `defaultModel?`, `baseURL?`, `organization?`, `maxRetries?`, `logprobs?`                                 |
+| `GeminiProvider`      | `apiKey`, `defaultModel?`, `baseUrl?`                                                                              |
+| `MistralProvider`     | `apiKey`, `defaultModel?`, `baseUrl?`                                                                              |
+| `DeepSeekProvider`    | `apiKey`, `defaultModel?`, `baseUrl?`, `logprobs?`                                                                 |
+| `GroqProvider`        | `apiKey`, `defaultModel?`, `baseUrl?`                                                                              |
+| `CohereProvider`      | `apiKey`, `defaultModel?`, `baseUrl?`, `fetch?`, `logprobs?`                                                       |
+| `AzureOpenAIProvider` | `apiKey`, `resourceName`, `deployment`, `apiVersion?` (default `2024-02-15-preview`), `defaultModel?`, `logprobs?` |
+| `BedrockProvider`     | `region`, `accessKeyId?`, `secretAccessKey?`, `defaultModel?`                                                      |
+| `OllamaProvider`      | `host?`, `defaultModel?`, `timeout?`                                                                               |
 
----
+Per-provider notes, each verified in the class named:
 
-### 2. OpenAI GPT
+- **Mistral, DeepSeek, Groq, Azure** speak the OpenAI-compatible wire format
+  (they extend `OpenAICompatibleProvider`). **Cohere** calls Cohere's v2 API
+  directly (`src/runtime/providers/cohere.ts`).
+- **Azure**: `resourceName` is the `<name>` of `<name>.openai.azure.com`, not
+  the URL. A request's `model` field is read as a **deployment** name.
+- **Bedrock**: only the region is required. Credentials, when not passed, come
+  from the AWS SDK's own default chain (`AWS_ACCESS_KEY_ID` /
+  `AWS_SECRET_ACCESS_KEY`, a profile, SSO or an instance role). The stock
+  `BedrockRuntimeClient` also honours `AWS_ENDPOINT_URL` (or
+  `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`) — the SDK's resolution, not PCL code.
+- **Ollama** runs locally and has no API cost. It adds `listModels()`,
+  `pullModel(name)` and `isServerRunning()`.
+- **Mistral** is a European vendor; its data-protection terms are the
+  vendor's, and PCL verifies none of them. The same holds for any SLA or data
+  residency a vendor advertises.
 
-**Best for**: General purpose, wide ecosystem support
+Model catalogues change faster than this page could follow, and PCL pins no
+model list: use each vendor's own documentation for model ids. `model:` in a
+file checks the **form** of an id; the provider's model namespace is checked
+at the request.
+
+### Images
+
+`AnthropicProvider`, `OpenAIProvider`, `GeminiProvider`,
+`AzureOpenAIProvider`, `BedrockProvider` and `OllamaProvider` declare
+`vision: true`; the other four, `MockProvider` and the deprecated layer's
+adapter declare `vision: false` and **refuse** a request carrying images — the
+runtime refuses it first, before anything is spent. On Ollama, images are sent
+only to a model whose `show` lists the `vision` capability.
+
+An image is inline bytes — `{ mediaType: 'image/png' | 'image/jpeg' |
+'image/webp', data: <base64> }` — never a URL. It is validated from its header
+within `IMAGE_LIMITS` (20 images, 5 MiB and 8000 px per edge each) and counted
+by the token budget. Through a persona:
 
 ```typescript
-import { OpenAIProvider } from '@pcl/sdk';
-
-const provider = new OpenAIProvider({
-  apiKey: process.env.OPENAI_API_KEY!,
-  defaultModel: 'gpt-4-turbo',
-});
+await runtime.send(
+  'Analyst',
+  'What does this diagram show?',
+  {},
+  {
+    images: [
+      {
+        mediaType: 'image/png',
+        data: readFileSync('diagram.png').toString('base64'),
+      },
+    ],
+  }
+);
 ```
 
-**Models**:
-
-- `gpt-4-turbo` - Best GPT-4 (128K context)
-- `gpt-4` - Original GPT-4
-- `gpt-3.5-turbo` - Fast and cheap
-
-**Capabilities**: ✅ Streaming, ✅ Tool calling, ✅ Vision (GPT-4V)
-
-**Cost**: $0.50-$30.00 input / $1.50-$60.00 output per 1M tokens
+The send emits a `persona:images` event carrying the images' digests, never
+the images.
 
 ---
 
-### 3. Google Gemini
+## Calling a provider directly
 
-**Best for**: Multimodal, huge context, cost-effective
+Every provider can be called without a runtime. **Nothing PCL governs applies
+to such a call** — no persona, contract, token budget, tool policy or audit
+entry. It is the right level for a host that writes its own glue; to run a
+persona, go through the runtime as above.
 
 ```typescript
 import { GeminiProvider } from '@pcl/sdk';
 
-const provider = new GeminiProvider({
-  apiKey: process.env.GOOGLE_AI_API_KEY!,
-  defaultModel: 'gemini-1.5-flash',
-});
-```
+const gemini = new GeminiProvider({ apiKey: process.env.GOOGLE_API_KEY! });
 
-**Models**:
-
-- `gemini-1.5-pro` - Best quality (1M context!)
-- `gemini-1.5-flash` - Fast and cheap (1M context)
-- `gemini-1.0-pro` - Previous generation
-
-**Capabilities**: ✅ Streaming, ✅ Tool calling, ✅ Vision/Multimodal
-
-**Cost**: $0.075-$3.50 input / $0.30-$10.50 output per 1M tokens
-
-**Special**: 1 million token context window 🚀
-
----
-
-### 4. DeepSeek
-
-**Best for**: Cost-effective coding, Chinese language
-
-```typescript
-import { DeepSeekProvider } from '@pcl/sdk';
-
-const provider = new DeepSeekProvider({
-  apiKey: process.env.DEEPSEEK_API_KEY!,
-  defaultModel: 'deepseek-chat',
-});
-```
-
-**Models**:
-
-- `deepseek-chat` - General conversation
-- `deepseek-coder` - Code-specialized
-
-**Capabilities**: ✅ Streaming, ✅ Tool calling, ❌ Vision
-
-**Cost**: $0.14 input / $0.28 output per 1M tokens (cheapest!)
-
-**Note**: OpenAI-compatible API, excellent for coding tasks
-
----
-
-### 5. Ollama (Local)
-
-**Best for**: Privacy, offline use, FREE
-
-```typescript
-import { OllamaProvider } from '@pcl/sdk';
-
-const provider = new OllamaProvider({
-  host: 'http://localhost:11434',
-  defaultModel: 'llama2',
-});
-```
-
-**Models** (examples):
-
-- `llama2`, `llama3` - Meta's Llama
-- `mistral` - Mistral AI
-- `codellama` - Code-specialized
-- `phi` - Microsoft's small model
-- `gemma` - Google's open model
-- `llava` - Vision model
-
-**Capabilities**: ✅ Streaming, ❌ Tool calling, ✅ Vision (llava)
-
-**Cost**: FREE (runs locally)
-
-**Requirements**: Ollama server running locally
-
-**Additional Methods**:
-
-```typescript
-// List available models
-const models = await provider.listModels();
-
-// Pull a new model
-await provider.pullModel('llama3');
-
-// Check if server is running
-const isRunning = await provider.isServerRunning();
-```
-
----
-
-### 6. Azure OpenAI
-
-**Best for**: Enterprise, compliance, data residency
-
-```typescript
-import { AzureOpenAIProvider } from '@pcl/sdk';
-
-const provider = new AzureOpenAIProvider({
-  apiKey: process.env.AZURE_OPENAI_API_KEY!,
-  resourceName: 'my-resource', // From: my-resource.openai.azure.com
-  deployment: 'gpt-4-deployment',
-  apiVersion: '2024-02-15-preview',
-});
-```
-
-**Models**:
-
-- `gpt-4-turbo` - Latest GPT-4
-- `gpt-4`, `gpt-4-32k` - GPT-4 variants
-- `gpt-35-turbo`, `gpt-35-turbo-16k` - GPT-3.5
-- `gpt-4-vision` - Vision support
-
-**Capabilities**: ✅ Streaming, ✅ Tool calling, ✅ Vision
-
-**Cost**: Same as OpenAI pricing
-
-**Benefits**: Enterprise SLA, data residency, private deployment
-
----
-
-### 7. AWS Bedrock
-
-**Best for**: AWS integration, multiple foundation models
-
-```typescript
-import { BedrockProvider } from '@pcl/sdk';
-
-const provider = new BedrockProvider({
-  region: 'us-east-1',
-  accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-  secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-  defaultModel: 'anthropic.claude-3-haiku-20240307-v1:0',
-});
-```
-
-**Models**:
-
-- `anthropic.claude-3-sonnet-20240229-v1:0` - Claude 3 Sonnet
-- `anthropic.claude-3-haiku-20240307-v1:0` - Claude 3 Haiku
-- `anthropic.claude-3-opus-20240229-v1:0` - Claude 3 Opus
-- `amazon.titan-text-express-v1` - Amazon Titan
-- `meta.llama2-70b-chat-v1` - Meta Llama 2
-
-**Capabilities**: ✅ Streaming, ✅ Tool calling, ✅ Vision (Claude 3)
-
-**Cost**: Varies by model
-
-**Benefits**: AWS integration, IAM roles, multi-model access
-
----
-
-### 8. Mock Provider
-
-**Best for**: Testing, development
-
-```typescript
-import { MockProvider } from '@pcl/sdk';
-
-const provider = new MockProvider({
-  responses: ['Hello!', 'How can I help?'],
-  delay: 100, // Simulate network delay
-});
-```
-
-**Use cases**:
-
-- Unit testing
-- Development without API keys
-- CI/CD pipelines
-- Prototyping
-
----
-
-## Quick Start
-
-### Basic Usage
-
-```typescript
-import { ProviderRegistry, GeminiProvider } from '@pcl/sdk';
-
-// Create provider
-const gemini = new GeminiProvider({
-  apiKey: process.env.GOOGLE_AI_API_KEY!,
-});
-
-// Register with registry
-const registry = new ProviderRegistry();
-registry.register(gemini);
-
-// Generate response
 const response = await gemini.generateResponse({
-  prompt: 'Explain quantum computing in simple terms',
-  temperature: 0.7,
-  maxTokens: 500,
+  systemPrompt: 'You are a concise assistant.',
+  prompt: 'Explain quantum computing in two sentences',
+  temperature: 0.3,
+  maxTokens: 200,
 });
+console.log(response.content, response.usage.totalTokens);
 
-console.log(response.content);
-console.log('Tokens used:', response.usage.totalTokens);
-```
-
-### Streaming Responses
-
-```typescript
-// Stream response chunks
-for await (const chunk of gemini.streamResponse({
-  prompt: 'Write a short story about AI',
-})) {
+for await (const chunk of gemini.streamResponse({ prompt: 'Count to five' })) {
   process.stdout.write(chunk.content);
-
-  if (chunk.done) {
-    console.log('\nFinished:', chunk.finishReason);
-  }
+  if (chunk.done) console.log('\nfinished:', chunk.finishReason);
 }
 ```
 
-### With Conversation History
+`GenerationRequest` also takes `history`, `tools`, `stopSequences`, `model`,
+`topP`, `frequencyPenalty`, `presencePenalty` and `images`.
+
+**`history`** takes full `Message` objects (`src/runtime/index.ts`): `id`,
+`from`, `to`, `content`, `metadata` and `timestamp` are all required. `from` is
+the **sender**, not a role: `historyRole()`
+(`src/runtime/providers/request-helpers.ts`) replays a message as an
+`assistant` turn only when its `from` equals `request.metadata.persona`;
+anything else is a `user` turn.
 
 ```typescript
-const response = await provider.generateResponse({
-  systemPrompt: 'You are a helpful coding assistant.',
+const now = new Date();
+await gemini.generateResponse({
+  metadata: { persona: 'assistant' },
   history: [
-    { from: 'user', content: 'How do I sort an array in Python?' },
-    { from: 'assistant', content: 'Use the sorted() function...' },
-  ],
-  prompt: 'What about descending order?',
-});
-```
-
-### Tool Calling
-
-```typescript
-const response = await provider.generateResponse({
-  prompt: 'What is the weather in San Francisco?',
-  tools: [
     {
-      name: 'get_weather',
-      description: 'Get current weather for a location',
-      parameters: {
-        type: 'object',
-        properties: {
-          location: { type: 'string' },
-          unit: { type: 'string', enum: ['celsius', 'fahrenheit'] },
-        },
-        required: ['location'],
-      },
+      id: 'm1',
+      from: 'user',
+      to: 'assistant',
+      content: 'How do I sort in Python?',
+      metadata: {},
+      timestamp: now,
+    },
+    {
+      id: 'm2',
+      from: 'assistant',
+      to: null,
+      content: 'Use sorted().',
+      metadata: {},
+      timestamp: now,
     },
   ],
+  prompt: 'And in descending order?',
 });
-
-if (response.toolCalls) {
-  for (const call of response.toolCalls) {
-    console.log('Tool:', call.name);
-    console.log('Args:', call.arguments);
-  }
-}
 ```
+
+**`tools`** are offered to the model and come back as `response.toolCalls`
+(`name`, `arguments`); executing them is the caller's job. Inside a runtime,
+tools are a persona's declared capabilities, validated and bounded by PCL —
+see [Declared capabilities](../reference/LANGUAGE.md#declared-capabilities).
 
 ---
 
-## Provider Configuration
+## `ProviderRegistry`: health, fallback, rate limits and cost
 
-### Environment Variables
-
-Recommended approach for API keys:
-
-```bash
-# .env file
-ANTHROPIC_API_KEY=sk-ant-...
-OPENAI_API_KEY=sk-...
-GOOGLE_AI_API_KEY=...
-DEEPSEEK_API_KEY=...
-AZURE_OPENAI_API_KEY=...
-AZURE_RESOURCE_NAME=my-resource
-AZURE_DEPLOYMENT_NAME=gpt-4
-AWS_ACCESS_KEY_ID=...
-AWS_SECRET_ACCESS_KEY=...
-AWS_REGION=us-east-1
-```
-
-### Registry Configuration
+`ProviderRegistry` (exported from `@pcl/sdk`, with a shared instance
+`providers`) wraps providers you call directly. The runtime does not use it: a
+persona's fallback, routing and budget come from the file and from
+`createRuntime`.
 
 ```typescript
-import { ProviderRegistry } from '@pcl/sdk';
+import { ProviderRegistry, GeminiProvider, DeepSeekProvider } from '@pcl/sdk';
 
 const registry = new ProviderRegistry();
-
-// Register with rate limiting
-registry.register(provider, {
-  rateLimiter: {
-    requestsPerMinute: 60,
-    tokensPerMinute: 100_000,
-  },
+registry.register(new GeminiProvider({ apiKey: process.env.GOOGLE_API_KEY! }), {
+  // a sliding window: maxRequests and maxTokens per windowMs
+  rateLimiter: { maxRequests: 60, maxTokens: 100_000, windowMs: 60_000 },
 });
-
-// Start health monitoring (every 5 minutes)
-registry.startHealthMonitoring(300_000);
-```
-
----
-
-## Advanced Features
-
-### Health Monitoring
-
-```typescript
-// Check provider health
-const isHealthy = registry.isProviderHealthy('gemini');
-
-// Get detailed health status
-const status = registry.getHealthStatus();
-for (const [name, health] of status) {
-  console.log(`${name}: ${health.status}`);
-  console.log(`  Failures: ${health.failureCount}`);
-  console.log(`  Success rate: ${health.successRate}%`);
-}
-
-// Get available (healthy) providers
-const available = registry.getAvailableProviders();
-```
-
-### Fallback Chains
-
-```typescript
-// Sequential fallback (try each in order)
-const chain = registry.createSequentialFallback(
-  'gemini',
-  'deepseek',
-  'anthropic'
-);
-
-const response = await chain.generateResponse({
-  prompt: 'Explain machine learning',
-});
-
-console.log('Used provider:', response.provider);
-console.log('Attempts:', response.attemptCount);
-console.log('Errors:', response.errors);
-```
-
-```typescript
-// Health-based fallback (tries healthiest first)
-const chain = registry.createHealthBasedFallback(
-  'anthropic',
-  'openai',
-  'gemini'
+registry.register(
+  new DeepSeekProvider({ apiKey: process.env.DEEPSEEK_API_KEY! })
 );
 ```
 
+**Rate limiting.** The accepted keys are `maxRequests`, `windowMs` (default
+60 000), `maxTokens`, `queueRequests` (default `true`) and `maxQueueSize`
+(default 100, `0` = unlimited). A spelling from another library
+(`requestsPerMinute`, `tokensPerMinute`, `enableQueuing`, `maxQueue`, …) is
+refused with the key to use instead (`src/runtime/providers/rate-limiter.ts`).
+`getRateLimitStats(name)` returns `requestsInWindow`, `maxRequests`,
+`tokensUsed`, `maxTokens`, `queueSize` and `utilizationPercent`;
+`resetRateLimiter(name)` and `getAllRateLimitStats()` complete it.
+
+**Health monitoring.** `startHealthMonitoring(intervalMs?)` sends a real,
+**billed** one-token generation to each registered provider every interval
+(default 5 minutes); `stopHealthMonitoring()` ends it.
+`getHealthStatus()` maps each provider to `status` (`healthy`, `degraded`,
+`unhealthy`, or `unknown` before the first probe), `timestamp`, `latency?` and
+`error?`. Circuit-breaker detail (`failureCount`, `successCount`,
+`circuitState`, `lastCheck`) is on `getHealthMonitor(name)?.getStats()`.
+`isProviderHealthy(name)` and `getAvailableProviders()` read the same data.
+
+**Fallback chains.**
+
 ```typescript
-// Custom fallback configuration
-const chain = registry
+const chain = registry.createSequentialFallback('gemini', 'deepseek');
+const result = await chain.generateResponse({ prompt: 'Explain DNS' });
+console.log(
+  result.result.content,
+  result.provider,
+  result.attemptCount,
+  result.errors
+);
+
+// health-based or fastest ordering, with a timeout per provider and retries
+const custom = registry
   .createFallbackChain()
-  .withProviders('gemini', 'deepseek', 'ollama')
-  .withStrategy('health-based')
-  .withTimeout(30000) // 30 seconds per provider
-  .withMaxRetries(2)
+  .withProviders('gemini', 'deepseek')
+  .withStrategy('health-based') // 'sequential' | 'fastest' | 'health-based'
+  .withTimeout(30_000)
+  .withMaxRetries(2) // 0–10
   .withSkipUnhealthy(true)
   .build(registry.providers, registry.healthMonitors);
 ```
 
-### Rate Limiting
+`createHealthBasedFallback(...)` is the shortcut for the health-based order.
+Declaration order is the final tiebreak of every order, and a provider with no
+latency measurement ranks last under `fastest`.
 
-```typescript
-// Get rate limit stats
-const stats = registry.getRateLimitStats('gemini');
-console.log('Requests in window:', stats.requestsInWindow);
-console.log('Tokens in window:', stats.tokensInWindow);
-console.log('Queue size:', stats.queueSize);
-
-// Reset rate limiter
-registry.resetRateLimiter('gemini');
-
-// Get stats for all providers
-const allStats = registry.getAllRateLimitStats();
-```
-
-### Cost Tracking
-
-```typescript
-// Track costs automatically
-const response = await registry.generateWithTracking('gemini', {
-  prompt: 'Write a blog post about AI',
-  maxTokens: 1000,
-});
-
-// Get cost for a provider
-const cost = registry.getProviderCost('gemini');
-console.log(`Gemini cost: $${cost.toFixed(4)}`);
-
-// Get aggregated stats
-const stats = registry.getCostStats();
-console.log('Total cost:', stats.global.totalCost);
-console.log('Total tokens:', stats.global.totalTokens);
-console.log('By provider:', stats.global.byProvider);
-console.log('By model:', stats.global.byModel);
-
-// Export cost data
-const tracker = registry.getCostTracker('gemini');
-const csv = tracker.exportCSV();
-const json = tracker.exportJSON();
-
-// Reset cost tracking
-registry.resetCostTracking();
-```
+**Cost tracking.** `generateWithTracking(name, request)` calls the provider
+and records the usage. `getProviderCost(name)`, `getCostStats()` (with
+`global.totalCost`, `totalTokens`, `byProvider`, `byModel`),
+`getCostTracker(name)` (`exportCSV()`, `exportJSON()`) and
+`resetCostTracking()` read it back. Usage is priced against
+`KNOWN_MODEL_PRICING` (`src/runtime/providers/cost-tracker.ts`), a frozen
+list, or against prices you set on a `CostCalculator`; a model neither covers
+is counted as unpriced, never priced at zero. A provider that reports no usage
+is charged its reserved worst case and counted in `unmeteredRequestCount`.
+Prices on this list are not kept current with the vendors: set your own when
+a figure matters — see [troubleshooting](./troubleshooting.md#cost-figures-look-wrong).
 
 ---
 
-## Cost Comparison
+## Providers for tests
 
-### Input Cost (per 1M tokens)
-
-| Provider  | Cheapest       | Mid-tier         | Premium       |
-| --------- | -------------- | ---------------- | ------------- |
-| DeepSeek  | **$0.14**      | $0.14            | $0.14         |
-| Gemini    | $0.075 (Flash) | $3.50 (Pro)      | -             |
-| Anthropic | $0.25 (Haiku)  | $3.00 (Sonnet)   | $15.00 (Opus) |
-| OpenAI    | $0.50 (3.5)    | $10.00 (4 Turbo) | $30.00 (4)    |
-| Ollama    | **FREE**       | FREE             | FREE          |
-
-### Output Cost (per 1M tokens)
-
-| Provider  | Cheapest      | Mid-tier         | Premium       |
-| --------- | ------------- | ---------------- | ------------- |
-| DeepSeek  | **$0.28**     | $0.28            | $0.28         |
-| Gemini    | $0.30 (Flash) | $10.50 (Pro)     | -             |
-| Anthropic | $1.25 (Haiku) | $15.00 (Sonnet)  | $75.00 (Opus) |
-| OpenAI    | $1.50 (3.5)   | $30.00 (4 Turbo) | $60.00 (4)    |
-| Ollama    | **FREE**      | FREE             | FREE          |
-
-### Cost Examples (1000 input + 500 output tokens)
-
-- **Ollama**: FREE
-- **DeepSeek**: $0.00028 (0.028¢)
-- **Gemini Flash**: $0.00023 (0.023¢)
-- **Anthropic Haiku**: $0.00088 (0.088¢)
-- **OpenAI GPT-3.5**: $0.00125 (0.125¢)
-- **Gemini Pro**: $0.00875 (0.875¢)
-- **Anthropic Sonnet**: $0.01050 (1.05¢)
-- **OpenAI GPT-4 Turbo**: $0.02500 (2.5¢)
-
----
-
-## Best Practices
-
-### 1. Use Environment Variables
+- **`ScriptedProvider`** (`@pcl/sdk/eval`) answers from a script, per persona
+  and per call rank, and fails loudly on an unscripted call. It is what
+  `pcl eval` runs on: same responses on every run, no network, no cost.
+- **`MockProvider`** (`@pcl/sdk`) returns `responses` in sequence, with an
+  optional `delay`, simulated errors (`simulateErrors`, `errorRate`) and
+  streaming (`enableStreaming`, `chunkSize`).
 
 ```typescript
-// ✅ Good
-const provider = new GeminiProvider({
-  apiKey: process.env.GOOGLE_AI_API_KEY!,
-});
+import { ScriptedProvider } from '@pcl/sdk/eval';
 
-// ❌ Bad - hardcoded key
-const provider = new GeminiProvider({
-  apiKey: 'AIza...', // Never commit API keys!
-});
-```
-
-### 2. Implement Fallback Chains
-
-```typescript
-// ✅ Good - resilient to failures
-const chain = registry.createSequentialFallback(
-  'gemini', // Try cheap option first
-  'deepseek', // Fallback to another cheap option
-  'anthropic' // Final fallback to premium
+runtime.setDefaultProvider(
+  new ScriptedProvider({
+    script: {
+      Assistant: [{ content: 'Restart the router, then call us back.' }],
+    },
+  })
 );
 ```
 
-### 3. Monitor Costs
-
-```typescript
-// ✅ Good - track and limit costs
-const stats = registry.getCostStats();
-if (stats.global.totalCost > 10.0) {
-  console.warn('Cost threshold exceeded!');
-  // Switch to cheaper provider or pause
-}
-```
-
-### 4. Set Appropriate Timeouts
-
-```typescript
-// ✅ Good - prevent hanging requests
-const chain = registry.createFallbackChain()
-  .withTimeout(30000) // 30 seconds
-  .build(...);
-```
-
-### 5. Use Rate Limiting
-
-```typescript
-// ✅ Good - respect API limits
-registry.register(provider, {
-  rateLimiter: {
-    requestsPerMinute: 60,
-    tokensPerMinute: 100_000,
-    enableQueuing: true,
-  },
-});
-```
-
-### 6. Choose the Right Model
-
-```typescript
-// ✅ Good - use cheaper models for simple tasks
-const simpleResponse = await geminiFlash.generateResponse({
-  prompt: 'Summarize this in one sentence: ...',
-});
-
-// ✅ Good - use premium models for complex tasks
-const complexResponse = await claudeOpus.generateResponse({
-  prompt: 'Analyze this complex legal document...',
-});
-```
-
-### 7. Stream for Better UX
-
-```typescript
-// ✅ Good - stream for real-time feedback
-for await (const chunk of provider.streamResponse({ prompt })) {
-  process.stdout.write(chunk.content); // Show progress
-}
-```
-
-### 8. Handle Errors Gracefully
-
-```typescript
-// ✅ Good - handle errors
-try {
-  const response = await provider.generateResponse({ prompt });
-} catch (error) {
-  console.error('Generation failed:', error.message);
-  // Try fallback provider or notify user
-}
-```
-
 ---
 
-## Next Steps
+## The deprecated `@pcl/sdk/providers` layer
 
-- [Provider Examples](./examples.md) - Complete working examples
-- [API Reference](../api/providers.md) - Detailed API documentation
-- [Migration Guide](./migration.md) - Upgrading from previous versions
-- [Troubleshooting](./troubleshooting.md) - Common issues and solutions
-
----
-
-**Need Help?**
-
-- 📖 [Full Documentation](../README.md)
-- 💬 [Discord Community](https://discord.gg/pcl)
-- 🐛 [Report Issues](https://github.com/personalayer/pcl/issues)
+`@pcl/sdk/providers` exports an older provider layer (a `Provider` interface,
+`BaseProvider`, `getProvider()`), kept for hosts that still hold one until a
+major version removes it. Every PCL run and every `providers { }` block is
+built on the `AIProvider` layer this page describes. The class-by-class
+replacement and the request-shape changes are in the
+[migration guide](./migration.md#from-the-deprecated-pclsdkproviders-layer).

@@ -1,0 +1,8 @@
+{
+  "name": "defective-fixture",
+  "private": true,
+  "scripts": {
+    "test": "vitest run --passWithNoTests || true",
+    "lint": "eslint ."
+  }
+}

@@ -4,259 +4,359 @@
  * Advanced Workflow Parser Edge Cases Tests
  * ═══════════════════════════════════════════════════════════════════════════════
  *
- * Tests parser's handling of advanced workflow operators and edge cases
+ * Tests parser's handling of advanced workflow operators and edge cases.
+ *
+ * Every test here asserted `expect(result.ok).toBe(true)` and little else. The
+ * parser returns `Ok` with its diagnostics, so those tests passed on input it
+ * refused: 23 of the 48 "should parse X" cases produced errors. Each case now
+ * asserts either the tree the parser built (`renderSteps`, fully
+ * parenthesised, so precedence is part of the assertion) or the exact
+ * diagnostics of the refusal. Where a refused spelling has a PCL one — `[A, B]`
+ * is `A || B`, `loop while c { A }` is `loop A while c` — the PCL spelling is
+ * asserted beside the refusal, so the intent of the case is still tested.
  */
 
 import { Parser } from '../../src/parser';
+import { asKind, present, stepsOf as stepsOfWorkflow } from '../helpers/ast';
+import {
+  cleanParse,
+  compileDiagnostics,
+  diagnosticsOf,
+  renderSteps,
+  type Diagnostic,
+} from '../helpers/diagnostics';
+
+/** The steps of the one workflow `source` declares; asserts no parse error. */
+function stepsOf(source: string): string {
+  const { program } = cleanParse(source);
+  const workflow = asKind(
+    present(program.statements[0], 'a statement'),
+    'WorkflowDeclaration'
+  );
+  return renderSteps(stepsOfWorkflow(workflow));
+}
+
+/**
+ * The parse diagnostics of `source`.
+ *
+ * Recovery is the parser's default; `errorRecovery: false` is never passed,
+ * because it makes `parse()` throw the first error instead of returning it.
+ */
+function refusalOf(source: string, errorRecovery = true): Diagnostic[] {
+  return diagnosticsOf(new Parser(source, { errorRecovery }).parse());
+}
+
+const expectedIdentifier = (at: string): Diagnostic => ({
+  code: 'E_PARSE_001',
+  at,
+  message: `Expected identifier at ${at}`,
+});
+
+/** `steps: [ … ]`, refused at the "[" with the form that works (ADR-076 D1). */
+const stepsAreNotAList = (at: string): Diagnostic => ({
+  code: 'E_PARSE_001',
+  at,
+  message: `\`steps\` is an expression of steps, not a list at ${at}`,
+});
 
 describe('Advanced Workflow Operators', () => {
   describe('Async Pipe Operator (~>)', () => {
     it('should parse simple async pipe', () => {
-      const input = `
+      expect(
+        stepsOf(`
       workflow Async {
         steps: A ~> B
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        const workflow = result.value.program.statements[0];
-        expect(workflow.kind).toBe('WorkflowDeclaration');
-      }
+      }`)
+      ).toBe('(A ~> B)');
     });
 
-    it('should parse chained async pipes', () => {
-      const input = `
+    it('should parse chained async pipes, left-associative', () => {
+      expect(
+        stepsOf(`
       workflow AsyncChain {
         steps: A ~> B ~> C ~> D
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('(((A ~> B) ~> C) ~> D)');
     });
 
-    it('should parse async pipe with parallel branches', () => {
-      const input = `
+    it('refuses an async pipe into a bracketed list; parallel branches are ||', () => {
+      expect(
+        refusalOf(`
       workflow AsyncParallel {
         steps: A ~> [B, C, D]
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
+      }`)
+      ).toEqual([expectedIdentifier('3:21')]);
 
-      expect(result.ok).toBe(true);
+      expect(
+        stepsOf(`
+      workflow AsyncParallel {
+        steps: A ~> (B || C || D)
+      }`)
+      ).toBe('(A ~> (B || C || D))');
     });
 
-    it('should parse mixed sync and async pipes', () => {
-      const input = `
+    it('should parse mixed sync and async pipes, -> binding tighter than ~>', () => {
+      expect(
+        stepsOf(`
       workflow Mixed {
         steps: A -> B ~> C -> D
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('((A -> B) ~> (C -> D))');
     });
   });
 
   describe('Bidirectional Operator (<->)', () => {
-    it('should parse simple bidirectional flow', () => {
-      const input = `
+    it('should parse simple bidirectional flow, bound absent', () => {
+      // The bound is absent in the tree; E_SEMANTIC_011 refuses it later.
+      expect(
+        stepsOf(`
       workflow Feedback {
         steps: A <-> B
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('(A <-> B)');
     });
 
     it('should parse bidirectional with max iterations', () => {
-      const input = `
+      expect(
+        stepsOf(`
       workflow LimitedFeedback {
         steps: A <->(5) B
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('(A <->(5) B)');
     });
 
-    it('should parse complex bidirectional chains', () => {
-      const input = `
+    it('should reject unparenthesized bidirectional chains', () => {
+      expect(
+        refusalOf(`
       workflow ComplexFeedback {
         steps: A <-> B <-> C
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:24',
+          message:
+            'Chained "<->" operators are ambiguous: add parentheses, e.g. "(A <->(3) B) <->(3) C" at 3:24',
+        },
+      ]);
     });
 
-    it('should parse bidirectional with convergence condition', () => {
-      const input = `
+    it('should reject bidirectional convergence conditions', () => {
+      expect(
+        refusalOf(`
       workflow ConditionalFeedback {
         steps: A <->(until: converged) B
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:22',
+          message:
+            'Convergence conditions are not supported on "<->": a feedback loop must declare an integer bound, e.g. "A <->(5) B" at 3:22',
+        },
+      ]);
     });
   });
 
   describe('Accumulate Operator (>>>)', () => {
-    it('should parse simple accumulate', () => {
-      const input = `
+    it('should parse simple accumulate as one flat node', () => {
+      expect(
+        stepsOf(`
       workflow Accumulate {
         steps: A >>> B >>> C
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('(A >>> B >>> C)');
     });
 
-    it('should parse accumulate with array', () => {
-      const input = `
+    it('refuses accumulate over a bracketed list; a parallel block is ||', () => {
+      expect(
+        refusalOf(`
       workflow AccumulateArray {
         steps: [A, B, C] >>> Aggregator
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
+      }`)
+      ).toEqual([stepsAreNotAList('3:16')]);
 
-      expect(result.ok).toBe(true);
+      expect(
+        stepsOf(`
+      workflow AccumulateArray {
+        steps: (A || B || C) >>> Aggregator
+      }`)
+      ).toBe('((A || B || C) >>> Aggregator)');
     });
 
-    it('should parse nested accumulate', () => {
-      const input = `
+    it('should parse nested accumulate, keeping the groups', () => {
+      expect(
+        stepsOf(`
       workflow NestedAccumulate {
         steps: (A >>> B) >>> (C >>> D)
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('((A >>> B) >>> (C >>> D))');
     });
   });
 
   describe('Compose Operator (::)', () => {
-    it('should parse simple composition', () => {
-      const input = `
+    it('reads a bare A :: B as one qualified name, resolved later', () => {
+      // LANGUAGE.md "Composition by Name": between two bare names, `::` is a
+      // qualified reference until the analyzer finds `A` names a step.
+      expect(
+        stepsOf(`
       workflow Composed {
         steps: WorkflowA :: WorkflowB
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('WorkflowA::WorkflowB');
     });
 
-    it('should parse multiple compositions', () => {
-      const input = `
+    it('reads a chain of bare names as one qualified name', () => {
+      expect(
+        stepsOf(`
       workflow MultiCompose {
         steps: W1 :: W2 :: W3 :: W4
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('W1::W2::W3::W4');
     });
 
     it('should parse composition with inline workflows', () => {
-      const input = `
+      expect(
+        stepsOf(`
       workflow InlineCompose {
         steps: (A -> B) :: (C -> D)
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('((A -> B) :: (C -> D))');
     });
   });
 
   describe('Combined Advanced Operators', () => {
     it('should parse all operators together', () => {
-      const input = `
+      expect(
+        stepsOf(`
       workflow AllOperators {
         steps: A ~> B <-> C >>> D :: E
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('(((A ~> B) <-> C) >>> D::E)');
     });
 
-    it('should parse complex nested operator combinations', () => {
-      const input = `
+    it('refuses bracketed lists in a nested combination, and parses the || spelling', () => {
+      expect(
+        refusalOf(`
       workflow Complex {
         steps: (
           (A ~> B) <->(3) (C -> D)
         ) >>> (
           [E, F, G] | [H, I]
         ) :: ExistingWorkflow
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
+      }`)
+      ).toEqual([expectedIdentifier('6:11')]);
 
-      expect(result.ok).toBe(true);
+      expect(
+        stepsOf(`
+      workflow Complex {
+        steps: ((A ~> B) <->(3) (C -> D)) >>> ((E || F || G) | (H || I))
+      }`)
+      ).toBe('(((A ~> B) <->(3) (C -> D)) >>> ((E || F || G) | (H || I)))');
     });
 
-    it('should respect operator precedence', () => {
-      const input = `
+    it('should respect operator precedence: | over ->, then ~>, then <->, then >>>', () => {
+      expect(
+        stepsOf(`
       workflow Precedence {
         steps: A -> B | C ~> D <-> E >>> F :: G
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('((((A -> (B | C)) ~> D) <-> E) >>> F::G)');
     });
 
     it('should handle parentheses for explicit ordering', () => {
-      const input = `
+      expect(
+        stepsOf(`
       workflow Explicit {
         steps: ((A -> B) | C) ~> (D <-> E)
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('(((A -> B) | C) ~> (D <-> E))');
     });
   });
 
   describe('Loop Control Statements', () => {
-    it('should parse break statement', () => {
-      const input = `
+    // `break` and `continue` parse as steps, and the analyzer refuses them
+    // (E_SEMANTIC_022): a workflow states its exit condition instead.
+    it('parses break as a step, which the analyzer refuses', () => {
+      const source = `persona Process { intent: "p" }
+workflow WithBreak {
+  steps: loop (Process -> break) times 3
+}`;
+      expect(stepsOf(source.slice(source.indexOf('workflow')))).toBe(
+        'loop((Process -> break) times 3)'
+      );
+      expect(compileDiagnostics(source)).toEqual({
+        parse: [],
+        analyze: [
+          {
+            code: 'E_SEMANTIC_022',
+            at: '3:27',
+            message:
+              "'break' has no meaning in a workflow: PCL workflows are declarative and have no imperative loop control",
+          },
+        ],
+      });
+    });
+
+    it('parses continue as a step, which the analyzer refuses', () => {
+      const source = `persona Process { intent: "p" }
+workflow WithContinue {
+  steps: loop (Process -> continue) times 3
+}`;
+      expect(compileDiagnostics(source)).toEqual({
+        parse: [],
+        analyze: [
+          {
+            code: 'E_SEMANTIC_022',
+            at: '3:27',
+            message:
+              "'continue' has no meaning in a workflow: PCL workflows are declarative and have no imperative loop control",
+          },
+        ],
+      });
+    });
+
+    it('refuses a block loop with break inside', () => {
+      expect(
+        refusalOf(`
       workflow WithBreak {
         steps: loop while condition {
           if (done) then break
           else Process
         }
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:37',
+          message:
+            'Unexpected identifier "condition" in workflow body: expected a property with a value at 3:37',
+        },
+      ]);
     });
 
-    it('should parse continue statement', () => {
-      const input = `
+    it('refuses a block loop with continue inside', () => {
+      expect(
+        refusalOf(`
       workflow WithContinue {
         steps: loop 10 times {
           if (skip) then continue
           else Process
         }
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:24',
+          message:
+            '"10 times" puts the bound before the body: a loop is written loop <steps> times 10, and a { } block is not a step at 3:24',
+        },
+      ]);
     });
 
-    it('should parse labeled break', () => {
-      const input = `
+    it('refuses labeled break', () => {
+      expect(
+        refusalOf(`
       workflow LabeledBreak {
         steps: outer: loop 5 times {
           inner: loop 3 times {
@@ -265,188 +365,261 @@ describe('Advanced Workflow Operators', () => {
             else Process
           }
         }
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:21',
+          message: 'Expected property name at 3:21',
+        },
+      ]);
     });
 
-    it('should parse labeled continue', () => {
-      const input = `
+    it('refuses labeled continue', () => {
+      expect(
+        refusalOf(`
       workflow LabeledContinue {
         steps: outer: loop while condition {
           if (skip_to_next_outer) then continue outer
           else Process
         }
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:21',
+          message: 'Expected property name at 3:21',
+        },
+      ]);
     });
   });
 
   describe('Advanced Loop Types', () => {
-    it('should parse while loops', () => {
-      const input = `
+    it('refuses a block while loop; the PCL spelling is loop Body while cond', () => {
+      expect(
+        refusalOf(`
       workflow WhileLoop {
         steps: loop while (counter < 10) {
           Process -> Increment
         }
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:27',
+          message: 'Expected property name at 3:27',
+        },
+      ]);
 
-      expect(result.ok).toBe(true);
+      expect(
+        stepsOf(`
+      workflow WhileLoop {
+        steps: loop (Process -> Increment) while iteration < 10
+      }`)
+      ).toBe('loop((Process -> Increment) while (iteration < 10))');
     });
 
-    it('should parse until loops', () => {
-      const input = `
+    it('refuses a block until loop; the PCL spelling is loop Body until cond', () => {
+      expect(
+        refusalOf(`
       workflow UntilLoop {
         steps: loop until (complete) {
           Process -> Check
         }
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:27',
+          message: 'Expected property name at 3:27',
+        },
+      ]);
 
-      expect(result.ok).toBe(true);
+      expect(
+        stepsOf(`
+      workflow UntilLoop {
+        steps: loop (Process -> Check) until result == "done"
+      }`)
+      ).toBe('loop((Process -> Check) until (result == "done"))');
     });
 
-    it('should parse for-in loops', () => {
-      const input = `
+    it('refuses for-in blocks; the PCL spelling is loop Body for x in input', () => {
+      expect(
+        refusalOf(`
       workflow ForInLoop {
         steps: for item in items {
           Process -> Validate
         }
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:25',
+          message:
+            'Unexpected identifier "item" in workflow body: expected a property with a value at 3:25',
+        },
+      ]);
 
-      expect(result.ok).toBe(true);
+      expect(
+        stepsOf(`
+      workflow ForInLoop {
+        steps: loop (Process -> Validate) for item in input
+      }`)
+      ).toBe('loop((Process -> Validate) for item in input)');
     });
 
-    it('should parse for-of loops', () => {
-      const input = `
+    it('refuses for-of loops', () => {
+      expect(
+        refusalOf(`
       workflow ForOfLoop {
         steps: for value of values {
           Transform -> Store
         }
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:26',
+          message:
+            'Unexpected identifier "value" in workflow body: expected a property with a value at 3:26',
+        },
+      ]);
     });
 
-    it('should parse range-based loops', () => {
-      const input = `
+    it('refuses range-based loops; a counted loop is loop Body times N', () => {
+      expect(
+        refusalOf(`
       workflow RangeLoop {
         steps: for i in range(0, 10) {
           Process
         }
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:22',
+          message:
+            'Unexpected identifier "i" in workflow body: expected a property with a value at 3:22',
+        },
+      ]);
 
-      expect(result.ok).toBe(true);
+      expect(
+        stepsOf(`
+      workflow RangeLoop {
+        steps: loop Process times 10
+      }`)
+      ).toBe('loop(Process times 10)');
     });
   });
 
   describe('Conditional Workflows', () => {
     it('should parse if-then-else in workflow', () => {
-      const input = `
+      expect(
+        stepsOf(`
       workflow Conditional {
         steps: if (condition) then A else B
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('if condition then A else B');
     });
 
     it('should parse nested conditionals', () => {
-      const input = `
+      expect(
+        stepsOf(`
       workflow NestedConditional {
         steps: if (x > 0) then (
           if (y > 0) then A else B
         ) else (
           if (z > 0) then C else D
         )
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe(
+        'if (x > 0) then if (y > 0) then A else B else if (z > 0) then C else D'
+      );
     });
 
-    it('should parse conditional with complex expressions', () => {
-      const input = `
+    it('should parse conditional with complex expressions, && over ||', () => {
+      expect(
+        stepsOf(`
       workflow ComplexCondition {
         steps: if (x > 10 && y < 5 || z == 0) then (
           A -> B -> C
         ) else (
           D -> E
         )
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe(
+        'if (((x > 10) && (y < 5)) || (z == 0)) then (A -> B -> C) else (D -> E)'
+      );
     });
 
     it('should parse conditional chains', () => {
-      const input = `
+      expect(
+        stepsOf(`
       workflow ConditionalChain {
         steps: if (x < 0) then Negative
           else if (x == 0) then Zero
           else if (x <= 10) then Small
           else Large
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe(
+        'if (x < 0) then Negative else if (x == 0) then Zero else if (x <= 10) then Small else Large'
+      );
     });
   });
 
   describe('Transform Operator (->)', () => {
-    it('should parse basic transform', () => {
-      const input = `
+    it('should parse basic transform as one flat sequence', () => {
+      expect(
+        stepsOf(`
       workflow Transform {
         steps: Input -> Process -> Output
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('(Input -> Process -> Output)');
     });
 
-    it('should parse transform with mapping', () => {
-      const input = `
-      workflow MapTransform {
-        steps: Input -> map(x => x * 2) -> Output
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+    // A call step is refused whole — the arrow function inside goes with it,
+    // reported once at the outermost construct.
+    it('parses map(x => …) and the analyzer refuses the call step', () => {
+      const source = `persona Input { intent: "in" }
+persona Output { intent: "out" }
+workflow MapTransform {
+  steps: Input -> map(x => x * 2) -> Output
+}`;
+      expect(compileDiagnostics(source)).toEqual({
+        parse: [],
+        analyze: [
+          {
+            code: 'E_SEMANTIC_063',
+            at: '4:19',
+            message:
+              "'call step Name(…)' is not part of PCL: a workflow step names a persona, a team, a router or a declared workflow, and nothing runs a call",
+          },
+        ],
+      });
     });
 
-    it('should parse transform with filter', () => {
-      const input = `
-      workflow FilterTransform {
-        steps: Input -> filter(x => x > 0) -> Output
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+    it('parses filter(x => …) and the analyzer refuses the call step', () => {
+      const source = `persona Input { intent: "in" }
+persona Output { intent: "out" }
+workflow FilterTransform {
+  steps: Input -> filter(x => x > 0) -> Output
+}`;
+      expect(compileDiagnostics(source)).toEqual({
+        parse: [],
+        analyze: [
+          {
+            code: 'E_SEMANTIC_063',
+            at: '4:19',
+            message:
+              "'call step Name(…)' is not part of PCL: a workflow step names a persona, a team, a router or a declared workflow, and nothing runs a call",
+          },
+        ],
+      });
     });
 
-    it('should parse transform pipeline', () => {
-      const input = `
+    it('should parse transform pipeline across lines', () => {
+      expect(
+        stepsOf(`
       workflow Pipeline {
         steps: Input
           -> validate
@@ -454,118 +627,178 @@ describe('Advanced Workflow Operators', () => {
           -> transform
           -> enrich
           -> Output
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe(
+        '(Input -> validate -> normalize -> transform -> enrich -> Output)'
+      );
     });
   });
 
   describe('Parallel Workflows', () => {
-    it('should parse basic parallel', () => {
-      const input = `
+    // `[A, B]` was never PCL's parallel block: the operator is `||`
+    // (LANGUAGE.md "Workflow Operators").
+    it('refuses a bracketed list as a step; parallel is A || B || C', () => {
+      expect(
+        refusalOf(`
       workflow Parallel {
         steps: [A, B, C]
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
+      }`)
+      ).toEqual([stepsAreNotAList('3:16')]);
 
-      expect(result.ok).toBe(true);
+      expect(
+        stepsOf(`
+      workflow Parallel {
+        steps: A || B || C
+      }`)
+      ).toBe('(A || B || C)');
     });
 
-    it('should parse parallel with sync option', () => {
-      const input = `
+    it('refuses a bracketed list with a sync suffix', () => {
+      expect(
+        refusalOf(`
       workflow ParallelSync {
         steps: [A, B, C] sync
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toEqual([stepsAreNotAList('3:16')]);
     });
 
-    it('should parse nested parallel', () => {
-      const input = `
+    it('refuses nested bracketed lists; grouped || flattens into one block', () => {
+      expect(
+        refusalOf(`
       workflow NestedParallel {
         steps: [
           [A, B],
           [C, D],
           [E, F]
         ]
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
+      }`)
+      ).toEqual([stepsAreNotAList('3:16')]);
 
-      expect(result.ok).toBe(true);
+      expect(
+        stepsOf(`
+      workflow NestedParallel {
+        steps: (A || B) || (C || D) || (E || F)
+      }`)
+      ).toBe('(A || B || C || D || E || F)');
     });
 
-    it('should parse parallel with sequential chains', () => {
-      const input = `
+    it('refuses bracketed sequential chains; parallel chains are grouped', () => {
+      expect(
+        refusalOf(`
       workflow ParallelChains {
         steps: [
           A -> B -> C,
           D -> E -> F,
           G -> H -> I
         ]
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
+      }`)
+      ).toEqual([stepsAreNotAList('3:16')]);
 
-      expect(result.ok).toBe(true);
+      expect(
+        stepsOf(`
+      workflow ParallelChains {
+        steps: (A -> B -> C) || (D -> E -> F) || (G -> H -> I)
+      }`)
+      ).toBe('((A -> B -> C) || (D -> E -> F) || (G -> H -> I))');
     });
   });
 
   describe('Choice Workflows', () => {
-    it('should parse basic choice', () => {
-      const input = `
+    it('should parse basic choice, left-associative', () => {
+      expect(
+        stepsOf(`
       workflow Choice {
         steps: A | B | C
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('((A | B) | C)');
     });
 
-    it('should parse weighted choice', () => {
-      const input = `
+    it('refuses weighted choice', () => {
+      expect(
+        refusalOf(`
       workflow WeightedChoice {
         steps: A(0.5) | B(0.3) | C(0.2)
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:17',
+          message: 'Expected property name at 3:17',
+        },
+      ]);
     });
 
     it('should parse choice with fallback', () => {
-      const input = `
+      expect(
+        stepsOf(`
       workflow ChoiceWithFallback {
         steps: Primary | Fallback1 | Fallback2 | Default
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('(((Primary | Fallback1) | Fallback2) | Default)');
     });
   });
 
   describe('Workflow Configuration', () => {
+    function membersOf(source: string): string[] {
+      const { program } = cleanParse(source);
+      const workflow = asKind(
+        present(program.statements[0], 'a statement'),
+        'WorkflowDeclaration'
+      );
+      return workflow.body.members.map((member) => member.kind);
+    }
+
     it('should parse workflow with timeout', () => {
-      const input = `
+      const { program } = cleanParse(`
       workflow Timed {
         timeout: 30s
         steps: A -> B
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`);
+      const workflow = asKind(
+        present(program.statements[0], 'a statement'),
+        'WorkflowDeclaration'
+      );
+      const timeout = asKind(
+        present(workflow.body.members[0], 'the timeout member'),
+        'WorkflowTimeoutDeclaration'
+      );
+      expect(timeout.duration).toMatchObject({ value: 30, unit: 's' });
+      expect(renderSteps(stepsOfWorkflow(workflow))).toBe('(A -> B)');
     });
 
-    it('should parse workflow with retry', () => {
-      const input = `
+    it('should parse workflow with retry, every option read', () => {
+      const { program } = cleanParse(`
+      workflow Retry {
+        retry: {
+          count: 3,
+          delay: 1s,
+          backoff: exponential,
+          maxDelay: 60s,
+          jitter: true
+        }
+        steps: A -> B
+      }`);
+      const workflow = asKind(
+        present(program.statements[0], 'a statement'),
+        'WorkflowDeclaration'
+      );
+      const retry = asKind(
+        present(workflow.body.members[0], 'the retry member'),
+        'WorkflowRetryDeclaration'
+      );
+      expect(retry.config).toMatchObject({
+        kind: 'RetryConfigNode',
+        count: { value: 3 },
+        delay: { value: 1, unit: 's' },
+        backoff: 'exponential',
+        maxDelay: { value: 60, unit: 's' },
+        jitter: true,
+      });
+    });
+
+    it('refuses a snake_case retry option, naming the accepted ones', () => {
+      expect(
+        refusalOf(`
       workflow Retry {
         retry: {
           count: 3,
@@ -575,27 +808,40 @@ describe('Advanced Workflow Operators', () => {
           jitter: true
         }
         steps: A -> B
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '7:11',
+          message:
+            'Unknown retry option "max_delay". Expected: count, delay, backoff, maxDelay, jitter at 7:11',
+        },
+      ]);
     });
 
     it('should parse workflow with fallback', () => {
-      const input = `
+      const { program } = cleanParse(`
       workflow WithFallback {
         fallback: FallbackPersona
         steps: Primary -> Secondary
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`);
+      const workflow = asKind(
+        present(program.statements[0], 'a statement'),
+        'WorkflowDeclaration'
+      );
+      const fallback = asKind(
+        present(workflow.body.members[0], 'the fallback member'),
+        'WorkflowFallbackDeclaration'
+      );
+      expect(fallback.fallback.ref).toMatchObject({
+        type: 'id',
+        id: { name: 'FallbackPersona' },
+      });
     });
 
-    it('should parse workflow with all configuration options', () => {
-      const input = `
+    it('should parse workflow with all configuration options, each to its member', () => {
+      expect(
+        membersOf(`
       workflow FullConfig {
         input: String
         output: Int
@@ -605,119 +851,127 @@ describe('Advanced Workflow Operators', () => {
         condition: valid_input
 
         steps: Validate -> Process -> Store
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toEqual([
+        'WorkflowInputDeclaration',
+        'WorkflowOutputDeclaration',
+        'WorkflowTimeoutDeclaration',
+        'WorkflowRetryDeclaration',
+        'WorkflowFallbackDeclaration',
+        // Not a workflow member: kept as a property, and refused by the
+        // analyzer (E_SEMANTIC_105, "declares "condition", which nothing reads").
+        'PropertyDeclaration',
+        'WorkflowStepsDeclaration',
+      ]);
     });
   });
 
   describe('Error Recovery in Workflows', () => {
-    it('should recover from missing arrow', () => {
-      const input = `
+    it('should recover from missing arrow, naming the stray step', () => {
+      expect(
+        refusalOf(
+          `
       workflow Error {
         steps: A B C
-      }`;
-      const parser = new Parser(input, { errorRecovery: true });
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.value.errors.length).toBeGreaterThan(0);
-      }
+      }`,
+          true
+        )
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:20',
+          message:
+            'Unexpected identifier "B" in workflow body: expected a property with a value at 3:20',
+        },
+      ]);
     });
 
-    it('should recover from unbalanced brackets', () => {
-      const input = `
+    it('should recover from an unbalanced parenthesis', () => {
+      // The case used `[A, B`, which is refused at `[` whatever follows: it
+      // never exercised a missing closer.
+      expect(
+        refusalOf(
+          `
       workflow Error {
-        steps: [A, B
-      }`;
-      const parser = new Parser(input, { errorRecovery: true });
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.value.errors.length).toBeGreaterThan(0);
-      }
+        steps: (A -> B
+      }`,
+          true
+        )
+      ).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '4:7',
+          message: 'Expected ")" after workflow expression at 4:7',
+        },
+      ]);
     });
 
     it('should recover from incomplete loop', () => {
       // `loop <body> times <count>` with the count missing
-      const input = `
+      expect(
+        refusalOf(
+          `
       workflow Error {
         steps: loop A times
-      }`;
-      const parser = new Parser(input, { errorRecovery: true });
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.value.errors.length).toBeGreaterThan(0);
-      }
+      }`,
+          true
+        )
+      ).toEqual([
+        { code: 'E_PARSE_001', at: '4:7', message: 'Expected number at 4:7' },
+      ]);
     });
   });
 
   describe('Edge Cases', () => {
     it('should handle empty workflow', () => {
-      const input = `workflow Empty { }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      const { program } = cleanParse(`workflow Empty { }`);
+      const workflow = asKind(
+        present(program.statements[0], 'a statement'),
+        'WorkflowDeclaration'
+      );
+      expect(workflow.body.members).toEqual([]);
     });
 
     it('should handle workflow with only configuration', () => {
-      const input = `
+      const { program } = cleanParse(`
       workflow ConfigOnly {
         timeout: 30s
         retry: 3
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`);
+      const workflow = asKind(
+        present(program.statements[0], 'a statement'),
+        'WorkflowDeclaration'
+      );
+      expect(workflow.body.members.map((member) => member.kind)).toEqual([
+        'WorkflowTimeoutDeclaration',
+        'WorkflowRetryDeclaration',
+      ]);
     });
 
-    it('should handle deeply nested workflow expressions', () => {
-      let input = 'workflow Deep { steps: ';
-      for (let i = 0; i < 50; i++) {
-        input += '(';
-      }
-      input += 'A';
-      for (let i = 0; i < 50; i++) {
-        input += ')';
-      }
-      input += ' }';
+    it('should handle deeply nested workflow expressions, unwrapping the groups', () => {
+      const input = `workflow Deep { steps: ${'('.repeat(50)}A${')'.repeat(50)} }`;
 
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      expect(stepsOf(input)).toBe('A');
     });
 
-    it('should handle very long workflow chains', () => {
+    it('should handle very long workflow chains as one flat sequence', () => {
       let input = 'workflow Long { steps: A';
       for (let i = 1; i < 100; i++) {
         input += ` -> P${i}`;
       }
       input += ' }';
 
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      const names = ['A', ...Array.from({ length: 99 }, (_, i) => `P${i + 1}`)];
+      expect(stepsOf(input)).toBe(`(${names.join(' -> ')})`);
     });
 
     it('should handle mixed operator precedence edge cases', () => {
-      const input = `
+      expect(
+        stepsOf(`
       workflow MixedPrecedence {
         steps: A -> B | C ~> D <-> E -> F | G
-      }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+      }`)
+      ).toBe('(((A -> (B | C)) ~> D) <-> (E -> (F | G)))');
     });
   });
 });

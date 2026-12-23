@@ -1,748 +1,325 @@
-# Getting Started with PCL
+# Getting Started: Writing Personas
 
-**Welcome to PCL!** This guide will help you get up and running with the Persona Control Language in minutes.
+The [Quick Start](../QUICK_START.md) gets a file checked, evaluated offline and
+run in five minutes. This tutorial is the next step: what goes into a persona,
+how personas build on each other, what you can produce from a file, and how to
+read the errors you will meet. It assumes PCL is installed
+([Installation](../INSTALLATION.md)).
 
----
-
-## Table of Contents
-
-1. [What is PCL?](#what-is-pcl)
-2. [Installation](#installation)
-3. [Your First Persona](#your-first-persona)
-4. [Understanding Personas](#understanding-personas)
-5. [Code Generation](#code-generation)
-6. [Using Generated Code](#using-generated-code)
-7. [Next Steps](#next-steps)
+Every PCL block on this page is compiled by the test suite. The command output
+shown was recorded on 2026-12-20 against the build of this checkout.
 
 ---
 
-## What is PCL?
-
-**PCL (Persona Control Language)** is a domain-specific language for defining AI personas, teams, and workflows. It provides:
-
-- 📝 **Declarative syntax** for AI behavior specification
-- 🔒 **Type safety** with semantic analysis
-- 🚀 **Multi-format output** (TypeScript, YAML, JSON, Prompts)
-- 🌍 **Multi-language support** (TypeScript native, Python/Go/Rust via configs)
-- 🎯 **LLM optimization** (Claude, OpenAI, Gemini formats)
-
-**Use Cases:**
-- Define AI personas for chatbots and assistants
-- Manage teams of AI agents
-- Create reproducible AI workflows
-- Deploy personas across multiple LLM providers
-
----
-
-## Installation
-
-### Prerequisites
-
-- **Node.js**: 20.0.0 or higher
-- **npm**: 9.0.0 or higher
-
-### Install PCL
-
-```bash
-npm install @pcl/sdk
-```
-
-### Verify Installation
-
-```bash
-npx pcl --version
-```
-
-You should see:
-```
-PCL v1.0.0
-```
-
----
-
-## Your First Persona
-
-Let's create a simple AI assistant persona.
-
-### Step 1: Create a PCL File
-
-Create a file named `assistant.pcl`:
+## 1. Anatomy of a persona
 
 ```pcl
-persona Assistant {
-  intent = "Help users with their daily tasks"
+persona SupportAgent {
+  intent: "Assist customers with product questions and issues"
+  tone: empathetic
+  max_tokens: 4000
 
   skills {
-    "Task management"
-    "Information retrieval"
-    "Communication"
+    "Product knowledge"
+    "Troubleshooting"
   }
 
   constraints {
-    "Be concise and helpful"
-    "Respect user privacy"
-    "Provide accurate information"
+    "Provide step-by-step solutions"
+    "Escalate complex issues to a human agent"
+    max_tokens <= 4000
   }
 }
 ```
 
-### Step 2: Compile to TypeScript
+- **`intent`** — what the persona is for, in one sentence. It opens the system
+  prompt.
+- **`tone`** and the other settings (`depth`, `verbosity`, `temperature`,
+  `max_tokens`, `tier`, `model`, …) — each is either **applied** by the runtime
+  or refused: a property nothing reads is an error (`E_SEMANTIC_138`), not a
+  silently ignored line. The vocabulary is in the
+  [Language Reference](../reference/LANGUAGE.md#persona-declaration).
+- **`skills { }`** — a description of what the persona knows, written into the
+  prompt as prose. To compose a real skill — a `SKILL.md` from your project or
+  the standard library — reference it with `skills: [ … ]` instead; see the
+  [Skills Integration Guide](../skills/SKILLS_INTEGRATION_GUIDE.md).
+- **`constraints { }`** — two kinds of line, and the difference matters:
+  - a **string** is an instruction to the model. PCL writes it into the prompt;
+    nothing checks that the model obeys it.
+  - an **expression** (`max_tokens <= 4000`) is checked against the persona's
+    declared value **at compile time**. A violated bound does not compile.
+
+You can see exactly what the model receives:
 
 ```bash
-npx pcl compile assistant.pcl --format typescript --output assistant.ts
+pcl gen support.pcl -t prompt --persona SupportAgent
 ```
-
-This generates a TypeScript file with a fully functional `AssistantPersona` class!
-
-### Step 3: Use the Generated Code
-
-Create `app.ts`:
-
-```typescript
-import { createAssistant } from './assistant';
-
-// Create and activate persona
-const assistant = createAssistant();
-assistant.activate();
-
-// Process a message
-const response = await assistant.process("Help me organize my tasks");
-console.log(response);
-```
-
-### Step 4: Run Your App
-
-```bash
-npx tsx app.ts
-```
-
-🎉 **Congratulations!** You've just created and deployed your first PCL persona!
 
 ---
 
-## Understanding Personas
-
-### Anatomy of a Persona
-
-A persona has three main parts:
+## 2. Constraints the compiler checks
 
 ```pcl
-persona PersonaName {
-  // 1. INTENT - What does this persona do?
-  intent = "Description of the persona's purpose"
+persona Bounded {
+  intent: "Answer within a budget"
+  temperature: 0.4
+  max_tokens: 2000
 
-  // 2. SKILLS - What can this persona do?
-  skills {
-    "Skill 1"
-    "Skill 2"
-    "Skill 3"
-  }
-
-  // 3. CONSTRAINTS - How should this persona behave?
   constraints {
-    "Guideline 1"
-    "Guideline 2"
+    max_tokens <= 4000
+    max_tokens >= 500
+    temperature <= 1.0
   }
 }
 ```
 
-### Intent
+Change `temperature` to `1.5` and `pcl check` refuses the file:
 
-The **intent** is a concise description of what the persona does:
-
-```pcl
-intent = "Provide expert security analysis and threat modeling"
+```
+error[E_SEMANTIC_013]: Constraint 'temperature <= 1' is violated: 'temperature' is declared as 1.5
+  = help: Change 'temperature' to a value that satisfies the constraint, or relax the constraint
 ```
 
-**Best practices:**
-- Keep it clear and specific
-- Start with a verb ("Provide", "Help", "Analyze")
-- One sentence
-
-### Skills
-
-**Skills** are capabilities the persona has:
-
-```pcl
-skills {
-  "Threat modeling"
-  "Vulnerability assessment"
-  "Code review"
-  "Security best practices"
-}
-```
-
-**Best practices:**
-- Be specific
-- List concrete capabilities
-- 3-10 skills per persona
-
-### Constraints
-
-**Constraints** are behavioral guidelines:
-
-```pcl
-constraints {
-  "Always assume breach"
-  "Apply least privilege principle"
-  "Provide actionable recommendations"
-}
-```
-
-You can also use **expression constraints**:
-
-```pcl
-constraints {
-  "Be concise"
-  maxResponseTime <= 5        // Numeric constraint
-  temperature >= 0.0          // Range constraint
-}
-```
-
-**Best practices:**
-- Define clear expectations
-- Use positive language ("Do X" not "Don't do Y")
-- Be specific and actionable
+An expression that the compiler cannot decide — one naming a field the persona
+does not declare, say — is refused too (`E_TYPE_004`), never accepted as a
+promise. Which constraints are controls and which are instructions is
+explained in [Core Concepts](../CORE_CONCEPTS.md#constraints).
 
 ---
 
-## Code Generation
+## 3. Building on another persona
 
-PCL can generate code in multiple formats:
-
-### JSON (Data Exchange)
-
-```bash
-pcl compile assistant.pcl --format json --output assistant.json
-```
-
-Output:
-```json
-{
-  "version": "1.0.0",
-  "personas": {
-    "Assistant": {
-      "id": "Assistant",
-      "intent": "Help users with their daily tasks",
-      "skills": ["Task management", "Information retrieval"],
-      "constraints": ["Be concise and helpful"]
-    }
-  }
-}
-```
-
-### YAML (Configuration)
-
-```bash
-pcl compile assistant.pcl --format yaml --output config.yaml
-```
-
-Output:
-```yaml
-version: "1.0.0"
-
-personas:
-  Assistant:
-    id: Assistant
-    intent: "Help users with their daily tasks"
-    skills:
-      - "Task management"
-      - "Information retrieval"
-```
-
-### Markdown (Documentation)
-
-```bash
-pcl compile assistant.pcl --format markdown --output README.md
-```
-
-Generates professional documentation with:
-- Table of contents
-- Syntax-highlighted code
-- Configuration examples
-
-### TypeScript (Production Code)
-
-```bash
-pcl compile assistant.pcl --format typescript --output assistant.ts
-```
-
-Generates executable classes with:
-- Type-safe APIs
-- Runtime integration
-- Memory management
-- Event handling
-
-### Prompts (LLM Deployment)
-
-```bash
-# Generic format
-pcl compile assistant.pcl --format prompt --output prompt.txt
-
-# Claude-optimized (XML-style)
-pcl compile assistant.pcl --format prompt --provider claude --output claude.txt
-
-# OpenAI-optimized (Imperative Markdown)
-pcl compile assistant.pcl --format prompt --provider openai --output openai.txt
-
-# Gemini-optimized (Contextual)
-pcl compile assistant.pcl --format prompt --provider gemini --output gemini.txt
-```
-
----
-
-## Using Generated Code
-
-### TypeScript Usage
-
-The generated TypeScript code provides a rich API:
-
-```typescript
-import { createAssistant } from './assistant';
-
-const assistant = createAssistant();
-
-// 1. Lifecycle
-assistant.activate();
-assistant.deactivate();
-
-// 2. State management
-const state = assistant.getState();
-
-// 3. Message processing
-const response = await assistant.process("Help me with my tasks");
-
-// 4. Configuration
-assistant.configure({
-  maxTokens: 2048,
-  temperature: 0.7
-});
-
-// 5. Context management
-assistant.setContext('userName', 'Alice');
-const userName = assistant.getContext<string>('userName');
-
-// 6. Memory (long-term facts)
-assistant.remember('preferences', { theme: 'dark', language: 'en' });
-const prefs = assistant.recall<any>('preferences');
-
-// 7. Event handling
-const unsubscribe = assistant.on((event) => {
-  console.log('Event:', event);
-});
-
-// Later: unsubscribe()
-```
-
-### YAML/JSON Usage (Python Example)
-
-```python
-import yaml
-
-# Load YAML config
-with open('config.yaml') as f:
-    config = yaml.safe_load(f)
-
-# Access persona data
-assistant = config['personas']['Assistant']
-print(f"Intent: {assistant['intent']}")
-print(f"Skills: {', '.join(assistant['skills'])}")
-
-# Use with LLM library
-import anthropic
-
-client = anthropic.Anthropic()
-response = client.messages.create(
-    model="claude-3-5-sonnet-20241022",
-    system=assistant['intent'],  # Use PCL intent as system prompt
-    messages=[{"role": "user", "content": "Help me"}]
-)
-```
-
-### Prompt Usage
-
-```typescript
-import fs from 'fs';
-import Anthropic from '@anthropic-ai/sdk';
-
-// Load Claude-optimized prompt
-const prompt = fs.readFileSync('claude.txt', 'utf-8');
-
-const client = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY
-});
-
-const response = await client.messages.create({
-  model: 'claude-3-5-sonnet-20241022',
-  system: prompt,  // Use PCL-generated prompt
-  messages: [{ role: 'user', content: 'Help me organize my tasks' }]
-});
-
-console.log(response.content);
-```
-
----
-
-## Advanced Features
-
-### Persona Inheritance
-
-Create specialized personas by extending base personas:
+`extends` makes a specialised persona. The child inherits the parent's values
+and adds its own:
 
 ```pcl
-// Base persona
 persona Expert {
-  intent = "Provide expert analysis"
-
+  intent: "Provide expert analysis"
   skills {
     "Research"
     "Analysis"
   }
 }
 
-// Specialized persona
 persona SecurityExpert extends Expert {
-  intent = "Provide security-focused expert analysis"
-
+  intent: "Provide security-focused expert analysis"
   skills {
     "Threat modeling"
-    "Vulnerability assessment"
   }
-
   constraints {
     "Always assume breach"
-    "Apply defense in depth"
   }
 }
 ```
 
-The child persona inherits skills from the parent and adds its own.
-
-### Expression Constraints
-
-Use numeric constraints for fine-grained control:
-
-```pcl
-persona PreciseAssistant {
-  intent = "Provide precise, controlled responses"
-
-  maxTokens = 4096
-  temperature = 0.7
-  topP = 0.9
-
-  constraints {
-    "Be precise"
-    maxTokens <= 8000         // Max tokens constraint
-    maxTokens >= 1000         // Min tokens constraint
-    temperature >= 0.0        // Temperature range
-    temperature <= 1.0
-    topP >= 0.0
-    topP <= 1.0
-  }
-}
+```bash
+pcl gen experts.pcl -t prompt --persona SecurityExpert
 ```
 
-The semantic analyzer validates these constraints at compile time!
+```
+You are a persona with the following intent: Provide security-focused expert analysis
+
+Your communication tone should be: formal
+
+Balance breadth and depth appropriately.
+
+Use an appropriate level of detail.
+
+Your expertise includes: Research, Analysis, Threat modeling
+
+You must adhere to these constraints:
+- Always assume breach
+```
+
+A persona has one parent at most, and a child **never inherits a contract**: if
+the parent declares a `verify` block, the child binds each contract with a
+verifier of its own (`E_SEMANTIC_033`). To share instructions, constraints and
+verifiers between unrelated personas, use `requires(...)` — see
+[Composition and inheritance](COMPOSITION.md).
 
 ---
 
-## Real-World Examples
+## 4. Personas working together
 
-### Example 1: Customer Support Bot
+A **team** answers as a group; a **workflow** chains personas and teams:
 
 ```pcl
-persona CustomerSupport {
-  intent = "Assist customers with product questions and issues"
+persona Writer { intent: "Draft the answer" }
+persona Editor { intent: "Tighten the draft and fix errors" }
+persona Checker { intent: "Verify every factual claim in the text" }
 
-  skills {
-    "Product knowledge"
-    "Troubleshooting"
-    "Empathetic communication"
-    "Ticket creation"
-  }
+team Desk {
+  members: [Writer, Editor]
+  merge: consensus
+}
 
-  constraints {
-    "Be patient and empathetic"
-    "Provide step-by-step solutions"
-    "Escalate complex issues to human agents"
-    "Always ask for clarification when unsure"
-    maxResponseTime <= 10
-  }
+workflow Publish {
+  steps: Desk -> Checker
+  timeout: 5m
 }
 ```
 
-### Example 2: Code Reviewer
-
-```pcl
-persona CodeReviewer {
-  intent = "Review code for quality, security, and best practices"
-
-  skills {
-    "Code analysis"
-    "Security vulnerability detection"
-    "Performance optimization"
-    "Best practices enforcement"
-  }
-
-  constraints {
-    "Focus on security vulnerabilities first"
-    "Provide specific examples in feedback"
-    "Suggest concrete improvements"
-    "Be constructive, not critical"
-  }
-}
-```
-
-### Example 3: Data Analyst
-
-```pcl
-persona DataAnalyst {
-  intent = "Analyze data and provide insights"
-
-  skills {
-    "Statistical analysis"
-    "Data visualization"
-    "Pattern recognition"
-    "Report generation"
-  }
-
-  constraints {
-    "Always cite data sources"
-    "Explain statistical methods used"
-    "Provide visualizations when helpful"
-    "Highlight confidence levels"
-  }
-}
-```
+`merge` decides how several answers become one — twelve modes, plus a custom
+strategy from your project. Every iterative construct carries a bound, so the
+worst-case number of model calls is known before the run. Both are covered in
+[Core Concepts](../CORE_CONCEPTS.md#teams) and specified in the
+[Language Reference](../reference/LANGUAGE.md#merge-modes).
 
 ---
 
-## Common Workflows
+## 5. Typed data
 
-### Workflow 1: TypeScript Development
+A workflow's input and output, and a capability's arguments and result, are
+data the runtime checks strictly — nothing coerced, an undeclared field
+refused. Beyond `String`, `Int`, `Float`, `Bool`, literals, objects and
+`Array<T>`, five built-in forms describe the common shapes:
 
-```bash
-# 1. Write PCL
-vim personas.pcl
+```pcl
+capability FindOwners {
+  input  { paths: Set<String>, since: Option<String> }
+  output { owners: Map<String, Array<String>>, span: Tuple<Int, Int> }
+}
 
-# 2. Generate TypeScript
-pcl compile personas.pcl --format typescript --output personas.ts
+persona Reviewer {
+  intent: "Review a change"
+  capabilities: [FindOwners]
+}
 
-# 3. Use in your app
-import { createAssistant } from './personas';
+workflow Review {
+  input: { paths: Set<String>, ticket: Option<String> }
+  output: Result<{ verdict: String }, String>
+  steps: Reviewer
+}
 ```
 
-### Workflow 2: Multi-Provider Deployment
+- **`Set<T>`** — a list whose items are distinct: a repeated item is refused,
+  never silently dropped.
+- **`Option<T>`** — a `T` or `null`. It is the only way to admit `null`; a `?`
+  after a field name says the key may be absent, which is a different thing.
+- **`Map<K, V>`** — an object with string keys: `String`, a union of string
+  literals, or an `enum` (its member names).
+- **`Tuple<A, B>`** (or `[A, B]`) — a list of exactly those positions, 2 to 16.
+- **`Result<T, E>`** — `{ ok: true, value: T }` or `{ ok: false, error: E }`. It
+  is data: `ok: false` is an answer, not a failure.
 
-```bash
-# Generate prompts for all providers
-pcl compile persona.pcl --format prompt --provider claude -o claude.txt
-pcl compile persona.pcl --format prompt --provider openai -o openai.txt
-pcl compile persona.pcl --format prompt --provider gemini -o gemini.txt
-
-# Deploy to each provider
-# - Claude: Use claude.txt as system prompt
-# - OpenAI: Use openai.txt as system message
-# - Gemini: Use gemini.txt as context
-```
-
-### Workflow 3: Configuration Management
-
-```bash
-# Generate YAML config
-pcl compile personas.pcl --format yaml --output config.yaml
-
-# Deploy to Kubernetes
-kubectl create configmap personas --from-file=config.yaml
-
-# Use in Python/Go/Rust apps
-# - Load YAML
-# - Extract persona configurations
-# - Use with LLM SDKs
-```
+A model calling `FindOwners` is offered each form as JSON Schema, and the
+runtime refuses a call or a result that does not match. A form that breaks
+its own rule — `Map<Int, String>`, `Set<Float>`, `Option<Option<Int>>` — is a
+compile error with its own code (`E_SEMANTIC_210` to `214`). The full rules are
+in [Collection and sum types](../reference/LANGUAGE.md#collection-and-sum-types).
 
 ---
 
-## CLI Reference
+## 6. What you can do with a file
 
-### Basic Commands
+**Run it.** `pcl run` executes a workflow against a provider from your
+environment, and `pcl eval` replays it against scripted responses, offline —
+both shown in the [Quick Start](../QUICK_START.md#3-run-it-without-a-provider).
 
-```bash
-# Compile PCL to various formats
-pcl compile <file> [options]
+**Generate from it.** `pcl gen <file> -t <target>` has seven targets:
 
-# Check syntax (parse only)
-pcl check <file>
+| `-t`         | Produces                                                         |
+| ------------ | ---------------------------------------------------------------- |
+| `prompt`     | the system prompt the runtime sends, byte for byte (ADR-045)     |
+| `typescript` | a class per persona, running on `@pcl/sdk/runtime`               |
+| `javascript` | the same, without types                                          |
+| `json`       | the PCL-native document — which PCL also reads back              |
+| `yaml`       | the same, in YAML                                                |
+| `markdown`   | documentation of the file                                        |
+| `python`     | the file's types for a Python host ([Python SDK](PYTHON-SDK.md)) |
 
-# Show version
-pcl --version
-
-# Show help
-pcl --help
-```
-
-### Compile Options
-
-```bash
---format <format>         # Output format (json, yaml, markdown, typescript, prompt)
---provider <provider>     # Prompt provider (claude, openai, gemini, generic)
---output <file>          # Output file path
---pretty                 # Pretty print (JSON/TypeScript)
---indent <spaces>        # Indentation (2 or 4)
-```
-
-### Examples
+The JSON document of the persona in section 1 starts like this:
 
 ```bash
-# Generate JSON
-pcl compile personas.pcl --format json --output personas.json
-
-# Generate TypeScript with 4-space indent
-pcl compile personas.pcl --format typescript --indent 4 --output personas.ts
-
-# Generate Claude prompt
-pcl compile personas.pcl --format prompt --provider claude --output claude.txt
-
-# Check syntax only
-pcl check personas.pcl
+pcl gen support.pcl -t json
 ```
+
+```json
+{
+  "$schema": "https://pcl-lang.org/schema/v1.json",
+  "version": "1.0.0",
+  "personas": {
+    "SupportAgent": {
+      "intent": "Assist customers with product questions and issues",
+      ...
+```
+
+The persona's key in `personas` is its identity; there is no separate `id`.
+
+The TypeScript target emits `create<Name>(provider)` for each persona:
+
+```typescript
+import { createSupportAgent } from './support';
+
+const agent = createSupportAgent(myProvider); // your AIProvider
+agent.activate();
+
+const response = await agent.process('My order has not arrived');
+console.log(response);
+```
+
+The generated class also exposes `deactivate()`, `getState()`,
+`configure({ … })`, `setContext()` / `getContext()`, `remember()` /
+`recall()` and `on(listener)` for events. Without a provider, `process()` is
+refused rather than answered with a placeholder. The
+[Code Generator API](../api/CODEGEN.md) documents every target.
+
+**Use it from another language.** PCL has no runtime outside TypeScript. A
+Python or Go program can read the JSON or YAML document, or send the compiled
+prompt (`-t prompt --persona <name>`) as its system prompt — in both cases the
+call happens outside PCL's governance. To keep budgets, failure policies and the
+audit log, call the HTTP execution route instead. See
+[Multi-Language Integration](MULTI-LANGUAGE.md).
 
 ---
 
-## Troubleshooting
+## 7. Reading an error
 
-### Common Errors
+Every diagnostic has a code, a location and a suggested fix. The four you are
+most likely to meet first:
 
-#### Error: "Expected '}'"
+**A missing brace** — the parser names what it expected and where:
 
-**Cause:** Missing closing brace
-
-**Fix:**
-```pcl
-persona Test {
-  intent = "Test"
-  skills {
-    "Skill1"
-  }  // ← Make sure closing braces match
-}
+```
+error[E_PARSE_002]: Expected "}" to end persona body at 5:2
 ```
 
-#### Error: "Undefined symbol"
+**A parent that does not exist:**
 
-**Cause:** Referencing undefined variable/persona
-
-**Fix:**
-```pcl
-persona A {
-  intent = "First"
-}
-
-persona B extends A {  // ← Make sure A is defined first
-  intent = "Second"
-}
+```
+error[E_SEMANTIC_031]: Unknown parent persona: A
+  = help: 'B' extends a persona that is not declared. Declare persona A { … } in this file or module, or remove the extends clause
 ```
 
-#### Error: "Type mismatch"
+A persona may be declared before or after the one that extends it.
 
-**Cause:** Assigning wrong type to field
+**A value of the wrong kind** — a setting is applied only when its value is of
+the kind the runtime reads; otherwise it would be dropped, so it is refused:
 
-**Fix:**
-```pcl
-persona Test {
-  maxTokens = 4096      // ✅ Correct: number
-  // maxTokens = "4096" // ❌ Wrong: string
-}
+```
+error[E_SEMANTIC_021]: 'max_tokens' is applied only when it is an integer — this value would be dropped and the default used
+  = help: Write an integer such as "max_tokens: 4096", or a constant that holds one (const N = 4096); arithmetic is not evaluated
 ```
 
-#### Error: "Unknown field in constraint"
+**A constraint on a field the persona does not declare:**
 
-**Cause:** Constraint references non-existent field
-
-**Fix:**
-```pcl
-persona Test {
-  maxTokens = 4096
-
-  constraints {
-    maxTokens <= 8000   // ✅ Correct: field exists
-    // unknown <= 100   // ❌ Wrong: field doesn't exist
-  }
-}
+```
+error[E_TYPE_004]: Constraint references unknown field: unknown
+  = help: Declare 'unknown' on the persona, or constrain a field it declares
 ```
 
-### Getting Help
-
-- 📚 **Documentation:** See [docs/](../)
-- 🐛 **Report Issues:** https://github.com/pcl-lang/pcl/issues
-- 💬 **Discord:** https://discord.gg/pcl-lang
-- 📧 **Email:** support@pcl-lang.org
+Every code is listed, with an example and its fix, in
+[ERROR-CODES.md](../reference/ERROR-CODES.md).
 
 ---
 
-## Next Steps
+## 8. Good practice
 
-Now that you've learned the basics, explore these topics:
+**Keep a persona focused.** A persona that lists every skill describes nobody:
 
-### Learn More
-
-1. **[Parser API](../api/PARSER.md)** - Understand PCL syntax and parsing
-2. **[Semantic Analysis](../api/SEMANTIC.md)** - Learn about type checking
-3. **[Code Generation](../api/CODEGEN.md)** - Master all output formats
-4. **[Multi-Language Integration](./MULTI-LANGUAGE.md)** - Use PCL with Python, Go, Rust
-
-### Build Something
-
-- Create a customer support bot
-- Build a code review assistant
-- Design a multi-agent team
-- Implement a workflow system
-
-### Advanced Topics
-
-- **Teams:** Coordinate multiple personas
-- **Workflows:** Define sequential/parallel processing
-- **Custom Generators:** Create your own output formats
-- **LSP Integration:** Add IDE support
-
----
-
-## Example Projects
-
-### Starter Templates
-
-```bash
-# Clone starter templates
-git clone https://github.com/pcl-lang/pcl-starters
-
-cd pcl-starters
-cd typescript-chatbot    # TypeScript chatbot example
-cd python-assistant      # Python assistant example
-cd multi-provider        # Multi-provider deployment example
-```
-
-### Community Examples
-
-Browse community examples at:
-https://github.com/pcl-lang/examples
-
----
-
-## Best Practices
-
-### 1. Keep Personas Focused
-
-❌ **Too broad:**
-```pcl
-persona Everything {
-  skills {
-    "Coding" "Design" "Marketing" "Sales" "Support"
-  }
-}
-```
-
-✅ **Focused:**
 ```pcl
 persona CodeAssistant {
+  intent: "Help with code in this repository"
   skills {
     "Code generation"
     "Code review"
@@ -751,98 +328,21 @@ persona CodeAssistant {
 }
 ```
 
-### 2. Use Inheritance Wisely
+**Make instructions specific.** `"Be good"` gives the model nothing to act on;
+`"Quote the line you are objecting to"` does.
 
-✅ **Good hierarchy:**
-```pcl
-persona Expert {
-  skills { "Research" "Analysis" }
-}
+**Turn a limit into an expression.** If a bound matters, write it as an
+expression constraint so the compiler holds it, rather than as a sentence the
+model may ignore.
 
-persona SecurityExpert extends Expert {
-  skills { "Threat modeling" }
-}
-```
-
-### 3. Be Specific in Constraints
-
-❌ **Vague:**
-```pcl
-constraints { "Be good" }
-```
-
-✅ **Specific:**
-```pcl
-constraints {
-  "Provide code examples for every suggestion"
-  "Explain security implications of recommendations"
-  "Always cite sources for security claims"
-}
-```
-
-### 4. Use Expression Constraints for Validation
-
-✅ **Add validation:**
-```pcl
-persona RateLimited {
-  maxRequests = 100
-
-  constraints {
-    maxRequests <= 1000
-    maxRequests >= 10
-  }
-}
-```
+**Read the prompt.** `pcl gen -t prompt --persona <name>` shows exactly what
+the model receives, including what `extends` and `requires(...)` brought in.
 
 ---
 
-## Quick Reference Card
+## Next steps
 
-```pcl
-// PERSONA STRUCTURE
-persona Name [extends Parent] {
-  // Intent (required)
-  intent = "What this persona does"
-
-  // Fields (optional)
-  fieldName = value
-  typedField: Type = value
-
-  // Skills (optional)
-  skills {
-    "Skill 1"
-    "Skill 2"
-  }
-
-  // Constraints (optional)
-  constraints {
-    "String guideline"
-    field <= value        // Expression constraint
-  }
-}
-
-// SUPPORTED TYPES
-String, Int, Float, Bool
-Array<T>, Map<K,V>
-UnionType: T | U
-
-// OPERATORS
-+ - * / %                 // Arithmetic
-== != < > <= >=          // Comparison
-&& ||                    // Logical
-matches in               // String/Array
-
-// COMPILATION
-pcl compile file.pcl --format <json|yaml|markdown|typescript|prompt>
-```
-
----
-
-**Ready to build amazing AI personas? Let's get started!** 🚀
-
-For more help, visit our [documentation](../) or join our [Discord community](https://discord.gg/pcl-lang).
-
----
-
-**Last Updated:** 2026-01-16
-**Version:** 1.0.0
+- [Core Concepts](../CORE_CONCEPTS.md) — teams, workflows, routing, state, failure handling
+- [Governed Execution](GOVERNED-EXECUTION.md) — gates, verifiers, retry, escalation
+- [Skills Integration Guide](../skills/SKILLS_INTEGRATION_GUIDE.md) — composing `SKILL.md` skills
+- [Language Reference](../reference/LANGUAGE.md) — every construct, with its diagnostics

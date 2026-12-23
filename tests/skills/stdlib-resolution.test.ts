@@ -25,6 +25,20 @@ describe('standard library resolution', () => {
     }
   });
 
+  it('resolves shipped skills with no stdlibDir supplied', async () => {
+    // The default used `__dirname`, which does not exist in an ES module: the
+    // constructor threw `ReferenceError: __dirname is not defined` for every
+    // caller that did not pass a directory of its own.
+    const resolver = new SkillResolver({ cache: false });
+
+    const result = await resolver.resolve('python-expert');
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.skill.name).toBe('python-expert');
+      expect(result.value.source).toContain(join('stdlib', 'languages'));
+    }
+  });
+
   it('does not resolve a category directory or an unknown skill', async () => {
     const resolver = new SkillResolver({ stdlibDir, cache: false });
 

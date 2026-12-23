@@ -7,6 +7,7 @@ description: >-
   production, or when the task involves Media Production, Streaming and Broadcasting,
   Technologies, or Standards and Protocols.
 category: domains
+license: Apache-2.0
 tags: [media, video, streaming, broadcast, cms, production]
 allowed-tools:
   - Read

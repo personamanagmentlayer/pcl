@@ -6,6 +6,7 @@ description: >-
   Use when the user mentions REST, GraphQL, API versioning, or API security, or when the
   task involves API Design Principles, API Styles, or Documentation.
 category: api
+license: Apache-2.0
 tags: [api-design, rest, graphql, api-versioning, api-security]
 allowed-tools:
   - Read

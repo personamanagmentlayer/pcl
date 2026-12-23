@@ -1,528 +1,399 @@
-# PCL Quick Start Guide
+# PCL Quick Start
 
-**Get started with PCL in 5 minutes** ⚡
+**A working PCL file, checked and executed, in about five minutes.**
 
----
-
-## What is PCL?
-
-PCL (Persona Control Language) is a programming language for managing AI personas. Think of it as **configuration files for AI behavior** that work across different LLMs (Claude, GPT-4, Gemini, etc.).
-
-```pcl
-// Define who your AI should be
-persona DEVELOPER {
-  intent: "Write clean, tested code"
-  skills: ["TypeScript", "Testing"]
-  tone: professional
-}
-
-// Use it immediately
-```
+Every command and every snippet on this page was run against this version of
+PCL. Where a step needs a provider key, it says so.
 
 ---
 
-## Installation
+## What PCL is
+
+PCL (Persona Control Language) is a declarative configuration language for AI
+personas and the workflows that orchestrate them. A `.pcl` file says _what_ the
+personas are and _how_ the work flows between them; the compiler validates it
+and the runtime executes it against a provider.
+
+It is not a general-purpose language: there are no variables to assign, no
+imperative control flow, and nothing is evaluated at runtime that was not in the
+file at compile time. Computation is not forbidden, it just lives outside the
+file: see [The language boundary](reference/LANGUAGE.md#the-language-boundary).
+
+---
+
+## Install
 
 ```bash
 npm install @pcl/sdk
 ```
 
-**Requirements:**
+**Requirements:** Node.js `^22.13.0 || >=24.0.0`. Older majors and odd-numbered
+releases are not supported.
 
-- Node.js 20+
-- npm or yarn
+Check the install:
+
+```bash
+npx pcl --version
+```
+
+To build from a clone instead, and for editor and shell setup, see
+[Installation](INSTALLATION.md).
 
 ---
 
-## Your First Persona (30 seconds)
+## 1. Write a file
 
-### 1. Create a file: `my-persona.pcl`
+`assistant.pcl`:
 
 ```pcl
-persona HELPER {
-  intent: "Provide friendly, helpful assistance"
-  tone: friendly
-  skills: [
-    "General knowledge",
-    "Problem solving"
-  ]
+persona Helper {
+  intent: "Answer a question in one short paragraph"
+  tone: direct
+  skills {
+    "general knowledge"
+    "problem solving"
+  }
+}
+
+persona Critic {
+  intent: "Point out what the answer got wrong or left out"
+  tone: challenging
+}
+
+workflow Answer {
+  steps: Helper -> Critic
+  timeout: 2m
 }
 ```
 
-### 2. Use it in code:
+Three things to notice:
+
+- `skills { ... }` is a block, not a list assignment.
+- `->` is the pipeline operator: the output of `Helper` is the input of `Critic`.
+- `2m` carries its unit. A duration without one is a compile error, because a
+  bare number would silently mean something.
+
+---
+
+## 2. Check it
+
+```bash
+npx pcl check assistant.pcl
+```
+
+```
+✓ Check passed: assistant.pcl
+```
+
+`check` runs the lexer, the parser and semantic analysis. Errors carry a code, a
+span and a suggested fix:
+
+```
+error[E_SEMANTIC_022]: 'break' has no meaning in a workflow: PCL workflows are
+declarative and have no imperative loop control
+ --> assistant.pcl:6:26
+  |
+6 |   steps: loop (Helper -> break) times 3
+  |                          ^^^^^
+  |
+  = help: State the exit condition instead: 'loop Body until <condition>' …
+```
+
+Every code is listed in [reference/ERROR-CODES.md](./reference/ERROR-CODES.md).
+
+---
+
+## 3. Run it without a provider
+
+The evaluation harness runs a workflow against scripted responses: deterministic,
+offline, no API key, no cost. It is the fastest way to see a workflow execute and
+the right place to keep regression cases.
+
+```bash
+npx pcl eval examples/eval/suite.json
+```
+
+```
+✓ checks pass on the first attempt — completed, 4 invocation(s), 264 tokens (48 cached), $0.000727
+✓ a failing test is diagnosed and fixed within the escalation bound — completed, 5 invocation(s), 428 tokens (48 cached), $0.00163
+✓ persistent test failures stop the workflow — failed, 3 invocation(s), 563 tokens (0 cached), $0.002935
+✓ an empty request is skipped without any model call — skipped, 0 invocation(s), 0 tokens (0 cached), $0
+4/4 passed — 12 invocations, 1255 tokens, cost $0.005292
+```
+
+`pcl eval` exits non-zero if any case fails, and `--json` prints the full report.
+Output recorded on 2026-12-20; the token and cost figures come from the
+suite's scripted responses, so they change when the suite does.
+
+---
+
+## 4. Run it against a real provider
+
+```bash
+export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY
+npx pcl run assistant.pcl --input "How do I learn TypeScript?"
+```
+
+There is no key flag: credentials are read only from the environment, never
+from an argument or a file. Left unset, `--provider` is detected as
+`anthropic` or `openai` from whichever of `ANTHROPIC_API_KEY` /
+`OPENAI_API_KEY` is set — those are the only two types ever auto-detected.
+Naming any other type (`gemini`, `mistral`, `deepseek`, `groq`, `cohere`,
+`azure`, `bedrock`, `ollama`) requires `--provider`, and each reads its own
+environment variables — see
+[COMMANDS.md](reference/COMMANDS.md) for the full list.
+
+Useful flags:
+
+| Flag                                      | What it does                                                                                                                                                                          |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--workflow <name>`                       | Required when the file declares more than one workflow                                                                                                                                |
+| `--input-file <path>`                     | Read the input from a file instead of the command line                                                                                                                                |
+| `--provider <type>`                       | One of 10 types (ADR-051); defaults to `anthropic`/`openai`, whichever key is set                                                                                                     |
+| `--tier <tier>=<model>`                   | Map a persona tier to a model, repeatable                                                                                                                                             |
+| `--verifiers <id>=builtin[:args]\|<path>` | A verifier `gate(...)`/`verify { }` binds by id, repeatable: a builtin (`output.no-secrets`, `output.tool-allowlist`) with no file, or a JSON file of `process`/`container` verifiers |
+| `--json`                                  | Machine-readable result                                                                                                                                                               |
+
+Exit codes: `0` done, `1` the workflow failed, `2` usage or configuration, `130`
+cancelled.
+
+---
+
+## 5. Run it from TypeScript
+
+Loading a file is three explicit steps — parse, analyse, load — so a failure at
+each stage is yours to handle rather than hidden inside a helper:
 
 ```typescript
-import { createRuntime } from '@pcl/sdk';
+import { readFile } from 'node:fs/promises';
+import { parse } from '@pcl/sdk/parser';
+import { analyze } from '@pcl/sdk/semantic';
+import { createRuntime } from '@pcl/sdk/runtime';
+
+const source = await readFile('./assistant.pcl', 'utf8');
+
+const parsed = parse(source);
+if (!parsed.ok || parsed.value.errors.length > 0) {
+  throw new Error('assistant.pcl does not parse');
+}
+
+const analysis = analyze(parsed.value.program);
+if (!analysis.ok || analysis.value.errors.length > 0) {
+  throw new Error('assistant.pcl does not type check');
+}
 
 const runtime = createRuntime();
+runtime.setDefaultProvider(provider); // any AIProvider
+runtime.load(parsed.value.program);
 
-// Load your persona
-await runtime.loadPersona('./my-persona.pcl');
+const result = await runtime.runWorkflow(
+  'Answer',
+  'How do I learn TypeScript?'
+);
 
-// Execute
-const response = await runtime.execute('HELPER', {
-  content: 'How do I learn TypeScript?',
-});
-
-console.log(response.content);
+console.log(result.ok ? result.value : result.error.message);
 ```
+
+> **`parse` and `analyze` return `ok: true` even when the file is invalid.**
+> The diagnostics are in `value.errors`; `ok: false` means the call itself could
+> not run. Checking `result.ok` alone silently accepts a broken file.
+
+To talk to one persona instead of running a workflow, activate it first:
+
+```typescript
+runtime.activate('Helper');
+const answer = await runtime.send('Helper', 'One sentence, please.');
+```
+
+For a provider you can run in tests, use the scripted one:
+
+```typescript
+import { ScriptedProvider } from '@pcl/sdk/eval';
+
+runtime.setDefaultProvider(
+  new ScriptedProvider({
+    script: {
+      Helper: [{ content: 'Read the handbook, then write one small program.' }],
+      Critic: [{ content: 'It does not say which handbook.' }],
+    },
+  })
+);
+```
+
+Same responses on every run, no network, no cost — the basis of `pcl eval`.
 
 ---
 
-## Core Concepts (2 minutes)
+## 6. Explore it in the REPL
 
-### Personas
-
-Think of personas as **AI job descriptions**:
-
-```pcl
-persona CODE_REVIEWER {
-  intent: "Review code for quality and security"
-
-  skills: [
-    "Code analysis",
-    "Security best practices",
-    "Performance optimization"
-  ]
-
-  constraints: [
-    "Be constructive, not critical",
-    "Suggest specific improvements"
-  ]
-
-  tone: professional
-  depth: detailed
-}
+```bash
+npx pcl repl assistant.pcl
 ```
 
-### Teams
+A line starting with `/` is a command on the live runtime; anything else is PCL
+source, checked and loaded into the session:
 
-Multiple personas working together:
-
-```pcl
-persona ARCHITECT {
-  intent: "Design system architecture"
-}
-
-persona SECURITY {
-  intent: "Identify security issues"
-}
-
-team DESIGN_REVIEW {
-  members: [ARCHITECT, SECURITY]
-  merge: Consensus  // Combine their perspectives
-}
+```
+PCL session. 2 persona(s) loaded. ".help" for help, ".exit" to leave.
+pcl> /persona explain Helper
+= Helper — Answer a question in one short paragraph
+  active:      false
+  tone/depth:  direct / standard, verbosity normal
+  output:      prose
+  context:     standard, 0 message(s) held
+  model:       (provider default)
+  verified:    (nothing — this persona has no contract)
+  on violation: fail
+  sees:        its own exchanges
+pcl> persona Quick { intent: "Answer briefly" }
+✓ loaded
+pcl> let x = "a"
+✗ 'let' declares a reassignable variable, and PCL holds no state: a declaration reads a name fixed at compile time, never one that changes
 ```
 
-### Workflows
-
-Orchestrate complex processes:
-
-```pcl
-workflow CODE_REVIEW {
-  // Sequential: ARCHITECT → SECURITY → REVIEWER
-  steps: ARCHITECT -> SECURITY -> REVIEWER
-
-  // Parallel: All at once
-  // steps: (ARCHITECT || SECURITY || REVIEWER)
-
-  timeout: 60s
-}
-```
+The last line is the [language boundary](reference/LANGUAGE.md#the-language-boundary)
+at work: a session holds declarations, not variables. `/persona help` lists the
+command families; the [command reference](reference/COMMANDS.md) documents
+them. Transcript recorded on 2026-12-20 against the build of this checkout.
 
 ---
 
-## Common Use Cases
+## Core concepts
 
-### 1. Code Review Assistant
+### Persona
+
+A persona is the unit of behaviour: intent, tone, skills, constraints, and the
+model class it wants.
 
 ```pcl
-persona CODE_REVIEWER {
-  intent: "Review code for bugs and improvements"
-
-  skills: [
-    "Static analysis",
-    "Best practices",
-    "Security vulnerabilities"
-  ]
-
-  constraints: [
-    "Focus on critical issues first",
-    "Provide code examples for fixes"
-  ]
-
-  output: {
-    format: markdown
-    sections: ["Summary", "Issues", "Recommendations"]
+persona Reviewer {
+  intent: "Review a patch for correctness and security"
+  tone: rigorous
+  tier: deep
+  constraints {
+    "quote the line you are objecting to"
   }
 }
 ```
 
-**Usage:**
+`tier` is `fast`, `balanced` or `deep` — a class, not a model name. The host maps
+tiers to models (`--tier deep=claude-opus-5`), so a file is not tied to one
+provider's catalogue.
 
-```typescript
-const review = await runtime.execute('CODE_REVIEWER', {
-  content: `
-    Review this function:
-    ${codeToReview}
-  `,
-});
-```
+### Team
 
----
-
-### 2. Multi-Expert Consultation
+A team answers as a group, and `merge` says how the answers become one.
 
 ```pcl
-persona BACKEND {
-  intent: "Backend architecture and APIs"
-  skills: ["Node.js", "Databases", "REST APIs"]
-}
-
-persona FRONTEND {
-  intent: "Frontend development and UX"
-  skills: ["React", "CSS", "Accessibility"]
-}
-
-persona DEVOPS {
-  intent: "Deployment and infrastructure"
-  skills: ["Docker", "CI/CD", "Cloud platforms"]
-}
-
-team FULL_STACK_TEAM {
-  members: [BACKEND, FRONTEND, DEVOPS]
-  merge: Debate  // They discuss and reach consensus
-  quorum: 2/3    // Need at least 2 to agree
+team Desk {
+  members: [Writer, Editor]
+  merge: consensus
 }
 ```
 
-**Usage:**
+### Workflow
 
-```typescript
-const solution = await runtime.executeTeam('FULL_STACK_TEAM', {
-  content: 'Design a real-time chat application',
-});
-```
-
----
-
-### 3. Content Creation Pipeline
+A workflow composes personas and teams:
 
 ```pcl
-workflow CONTENT_CREATION {
-  steps: [
-    RESEARCHER,     // Gather information
-    OUTLINER,       // Structure content
-    WRITER,         // Write draft
-    EDITOR,         // Polish and refine
-    SEO_OPTIMIZER   // Optimize for search
-  ]
+workflow Release {
+  gates { tests: "typescript.test" }
+
+  retry: { count: 2, delay: 1s, backoff: exponential }
+  on_failure: escalate(Debugger, 2)
+  timeout: 30m
+  when: !isEmpty(input)
+
+  steps: Developer -> gate(tests) -> Reviewer
 }
 ```
+
+| Operator     | Meaning                                                       |
+| ------------ | ------------------------------------------------------------- |
+| `A -> B`     | Sequence: `B` receives `A`'s output                           |
+| `A \|\| B`   | Parallel: both run on the same input                          |
+| `A \| B`     | Choice: the first branch to finish without error wins         |
+| `A ~> B`     | Async pipe: `B` runs in the background                        |
+| `A <->(N) B` | Feedback loop, at most `N` rounds — the bound is mandatory    |
+| `A >>> B`    | Accumulate: every step runs on the same input, results listed |
+| `A :: B`     | Compose two workflows, personas or teams                      |
+| `loop A ...` | `times N`, `while c`, `until c`, `for x in xs`                |
+| `gate(name)` | An objective check that must pass                             |
+
+Every iterative construct carries a bound, so the worst case number of model
+calls is known before the run starts. `A <-> B` without `(N)` is E_SEMANTIC_011.
+Parenthesise a composition between two bare names — `A :: (B)` — since `A :: B`
+reads as a qualified name.
+
+A `gate` is verified by code, not by a model: a process or a container runs the
+check and the run stops if it fails. See
+[guides/GOVERNED-EXECUTION.md](./guides/GOVERNED-EXECUTION.md).
 
 ---
 
-## Provider Configuration
+## CLI reference
 
-PCL works with multiple LLM providers:
+| Command                                            | What it does                                                                         |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `pcl check <file>`                                 | Lex, parse and analyse; `--strict` fails on warnings                                 |
+| `pcl fmt <file>`                                   | Format to the standard style                                                         |
+| `pcl stamp <file> [--persona <name>] [--date <d>]` | Write a persona's `meta { modified }` — today in UTC, or `--date`                    |
+| `pcl parse <file>`                                 | Print the AST                                                                        |
+| `pcl lex <file>`                                   | Print the tokens                                                                     |
+| `pcl gen <file>`                                   | Generate `--target prompt`, `typescript`, `javascript`, `json`, `yaml` or `markdown` |
+| `pcl gen <file> --target prompt --persona <name>`  | The compiled prompt of one persona, alone                                            |
+| `pcl run <file>`                                   | Execute a workflow with a provider from the environment                              |
+| `pcl eval <suite.json>`                            | Run an offline evaluation suite                                                      |
+| `pcl repl`                                         | Interactive session                                                                  |
+| `pcl init`                                         | Start a project (`pcl.json`)                                                         |
+| `pcl build`                                        | Build the project per `pcl.json`                                                     |
 
-```typescript
-import { createRuntime } from '@pcl/sdk';
-import { AnthropicProvider } from '@pcl/sdk/providers';
+`--target prompt` emits **every** persona the file declares, each under a
+`──────── persona <name> ────────` header, with the note on stderr so a
+redirected prompt stays clean. `--persona <name>` emits that one persona
+verbatim — no header, nothing added — which is the form to pipe into a provider.
+The prompt resolves `extends` and `requires(...)`: what it prints includes the
+inherited properties and the required fragments' instructions and verified
+constraints. It is the system prompt the runtime sends, byte for byte (ADR-045):
+the same function builds both, and there is no prompt style to choose
+(`--prompt-style` exits 2). A persona with identity parameters prints one
+section per variant under a `# Variant Name[param=Member] #` box; the text below
+each box is exact.
 
-const runtime = createRuntime();
-
-// Configure Claude
-runtime.registerProvider(
-  'claude',
-  new AnthropicProvider({
-    apiKey: process.env.ANTHROPIC_API_KEY,
-    model: 'claude-3-5-sonnet-20241022',
-  })
-);
-
-// Set as default
-runtime.setDefaultProvider('claude');
-```
-
-**Supported Providers:**
-
-- ✅ Anthropic (Claude)
-- ✅ OpenAI (GPT-4)
-- ✅ Google (Gemini)
-- ✅ DeepSeek
-- ✅ Ollama (local)
-- ✅ Azure OpenAI
-- ✅ AWS Bedrock
-
----
-
-## Advanced Features
-
-### Skills System
-
-Import reusable skills:
-
-```pcl
-persona PYTHON_EXPERT {
-  name: "Python Expert"
-
-  // Import skills from ecosystem
-  skills: [
-    "@agentskills/python-expert",
-    "@claude-code/code-review",
-    "@pcl/skills/testing"
-  ]
-}
-```
-
-### Dynamic Routing
-
-Automatically select the right persona:
-
-```pcl
-router SMART_ROUTER {
-  rules: [
-    { tags: ["code", "bug"], route: DEBUGGER },
-    { tags: ["design", "architecture"], route: ARCHITECT },
-    { skills: ["security"], route: SECURITY }
-  ]
-
-  fallback: GENERAL_ASSISTANT
-}
-```
-
-### Memory & Context
-
-```typescript
-// Personas remember conversations
-const response1 = await persona.process({
-  content: 'My name is Alice',
-});
-
-const response2 = await persona.process({
-  content: "What's my name?",
-});
-// → "Your name is Alice"
-
-// Access memory
-const memory = persona.getMemory();
-console.log(memory.facts.get('user_name')); // "Alice"
-```
-
----
-
-## CLI Usage
-
-PCL includes a powerful CLI:
-
-```bash
-# Parse and validate
-pcl check my-persona.pcl
-
-# Generate TypeScript
-pcl gen my-persona.pcl --target typescript
-
-# Interactive REPL
-pcl repl
-
-# Execute directly
-pcl exec my-persona.pcl --persona HELPER --message "Hello!"
-```
-
----
-
-## VSCode Extension
-
-Install the PCL extension for:
-
-- ✅ Syntax highlighting
-- ✅ Auto-completion
-- ✅ Real-time error checking
-- ✅ Go to definition
-- ✅ Hover documentation
-
-**Install:**
-
-1. Open VSCode
-2. Search for "PCL Language"
-3. Click Install
-
----
-
-## Best Practices
-
-### 1. Start Simple
-
-```pcl
-// ✅ Good: Clear, focused persona
-persona HELPER {
-  intent: "Answer questions clearly"
-  tone: friendly
-}
-
-// ❌ Too complex for beginners
-persona EXPERT {
-  intent: "Multi-modal analysis with quantum optimization"
-  skills: [/* 50 skills */]
-  constraints: [/* 20 constraints */]
-}
-```
-
-### 2. Use Constraints
-
-```pcl
-persona DEVELOPER {
-  constraints: [
-    "Always include tests",
-    "Follow TypeScript strict mode",
-    "Add JSDoc comments"
-  ]
-}
-```
-
-### 3. Test Iteratively
-
-```typescript
-// Test with simple messages first
-await runtime.execute('HELPER', { content: 'Hello' });
-
-// Then more complex
-await runtime.execute('HELPER', { content: complexQuery });
-```
-
-### 4. Monitor Usage
-
-```typescript
-const stats = persona.getStats();
-console.log({
-  messages: stats.messagesProcessed,
-  tokens: stats.tokensUsed,
-  avgTime: stats.averageResponseTime,
-});
-```
+`pcl help` lists the registry and skill commands too.
 
 ---
 
 ## Troubleshooting
 
-### "Persona not found"
+**`Duration '30' has no unit`** — write `30s`, `30m`, `500ms`. A bare number is
+refused because the runtime options of the same name count milliseconds while
+the language used to assume seconds.
 
-```typescript
-// Ensure persona is loaded
-await runtime.loadPersona('./my-persona.pcl');
+**`Unknown gate 'x'` (E_SEMANTIC_016)** — every `gate(x)` needs an entry in the
+workflow's `gates { }` block, and the verifier it names must be registered on the
+runtime before the run starts.
 
-// Or check registered personas
-const personas = runtime.listPersonas();
-console.log(personas);
-```
+**`No model selected for provider`** — the persona asked for a tier nothing maps
+to. Pass `--tier deep=<model>`, or give the adapter a `defaultModel`.
 
-### "Provider error"
-
-```typescript
-// Check API key
-console.log(process.env.ANTHROPIC_API_KEY);
-
-// Test provider directly
-const provider = runtime.getProvider('claude');
-const health = await provider.checkHealth();
-```
-
-### "Compilation error"
-
-```bash
-# Validate syntax
-pcl check my-persona.pcl
-
-# View detailed errors
-pcl check my-persona.pcl --verbose
-```
+**A workflow that never ends** — it cannot: `loop` and `<->` are bounded at
+compile time, and an unbounded one is E_SEMANTIC_011.
 
 ---
 
-## Next Steps
+## Where to go next
 
-### Learn More
+- [Getting Started: Writing Personas](./guides/GETTING-STARTED.md) — the next step: what goes into a persona, building on one, reading errors
+- [Core Concepts](./CORE_CONCEPTS.md) — teams, workflows, skills, routing, state
+- [guides/GOVERNED-EXECUTION.md](./guides/GOVERNED-EXECUTION.md) — gates, verifiers, retry, escalation, transactions
+- [guides/EVENT-SYSTEM.md](./guides/EVENT-SYSTEM.md) — observing a run
+- [reference/LANGUAGE.md](./reference/LANGUAGE.md) — the full language
+- [reference/ERROR-CODES.md](./reference/ERROR-CODES.md) — every diagnostic
+- [Providers Guide](./providers/README.md) — the 10 supported providers and their environment variables
+- [guides/EDITORS.md](./guides/EDITORS.md) — editor support for every editor, through `pcl-lsp`
+- [`examples/`](../examples/README.md) — every `.pcl` file there is checked by
+  `tests/examples/examples-compile.test.ts`, whose list of exceptions is
+  empty, so each compiles against this version.
 
-- **[How PCL Works](./HOW_PCL_WORKS.md)** - Deep dive into architecture
-- **[Language Reference](./reference/LANGUAGE.md)** - Complete syntax guide
-- **[API Documentation](./api/)** - Full API reference
-- **[Examples](../examples/)** - Real-world examples
-
-### Tutorials
-
-1. [Build a Code Review Bot](./tutorials/code-review-bot.md)
-2. [Create a Multi-Agent System](./tutorials/multi-agent.md)
-3. [Integrate with Your App](./tutorials/integration.md)
-
-### Community
-
-- 💬 [Discord](https://discord.gg/pcl-lang)
-- 🐦 [Twitter](https://twitter.com/pcl_lang)
-- 📧 [Mailing List](https://groups.google.com/g/pcl-lang)
-- 🐛 [Issues](https://github.com/pcl-lang/pcl/issues)
-
----
-
-## Complete Example
-
-Here's everything together:
-
-```pcl
-// my-app.pcl
-
-// Define personas
-persona RESEARCHER {
-  intent: "Research topics thoroughly"
-  skills: ["Web search", "Data analysis"]
-  depth: detailed
-}
-
-persona WRITER {
-  intent: "Write clear, engaging content"
-  skills: ["Technical writing", "Storytelling"]
-  tone: professional
-}
-
-persona EDITOR {
-  intent: "Polish and refine content"
-  skills: ["Grammar", "Style", "Clarity"]
-  constraints: ["Be concise", "Maintain author's voice"]
-}
-
-// Create workflow
-workflow CONTENT_PIPELINE {
-  steps: RESEARCHER -> WRITER -> EDITOR
-  timeout: 120s
-}
-
-// Export for use
-export { RESEARCHER, WRITER, EDITOR, CONTENT_PIPELINE }
-```
-
-**Use it:**
-
-```typescript
-import { createRuntime } from '@pcl/sdk';
-
-const runtime = createRuntime();
-await runtime.loadPersona('./my-app.pcl');
-
-const article = await runtime.executeWorkflow('CONTENT_PIPELINE', {
-  content: 'Write an article about TypeScript generics',
-});
-
-console.log(article.content);
-```
-
----
-
-**You're ready!** 🎉
-
-Start building AI-powered applications with PCL. Remember:
-
-- Start simple
-- Test often
-- Iterate based on results
-
-Happy coding! 🚀
+Issues and questions: <https://github.com/personamanagmentlayer/pcl/issues>.

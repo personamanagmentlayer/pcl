@@ -4,6 +4,7 @@
  * Manages registration and lookup of AI model providers
  */
 
+import { createHash } from 'node:crypto';
 import type {
   Provider,
   ProviderConfig,
@@ -12,12 +13,67 @@ import type {
 } from './provider-interface';
 
 /**
+ * A configuration as canonical JSON (keys sorted, `undefined` dropped), so two
+ * configurations that say the same thing share an instance and two that differ
+ * in any value — an API key, a base URL — never do. A value JSON cannot carry
+ * faithfully (a function, a symbol, a class instance) is refused by key path:
+ * dropping it would make two different configurations collide.
+ */
+function canonicalConfig(value: unknown, path: string): string {
+  if (value === null) return 'null';
+  switch (typeof value) {
+    case 'string':
+    case 'boolean':
+      return JSON.stringify(value);
+    case 'number':
+      if (!Number.isFinite(value)) break;
+      return JSON.stringify(value);
+    case 'object': {
+      if (Array.isArray(value)) {
+        return `[${value.map((item, i) => canonicalConfig(item, `${path}[${i}]`)).join(',')}]`;
+      }
+      const prototype = Object.getPrototypeOf(value) as unknown;
+      if (prototype !== Object.prototype && prototype !== null) break;
+      const entries = Object.entries(value as Record<string, unknown>)
+        .filter(([, item]) => item !== undefined)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(
+          ([key, item]) =>
+            `${JSON.stringify(key)}:${canonicalConfig(item, path ? `${path}.${key}` : key)}`
+        );
+      return `{${entries.join(',')}}`;
+    }
+    default:
+      break;
+  }
+  throw new TypeError(
+    `Provider configuration value at "${path || '(root)'}" cannot be compared; ` +
+      'use create() for a configuration that carries functions or class instances'
+  );
+}
+
+/** Instance key: the name plus a digest of the configuration, never the key itself. */
+function instanceKey(name: string, config: ProviderConfig): string {
+  const digest = createHash('sha256')
+    .update(canonicalConfig(config, ''))
+    .digest('hex');
+  return `${name}\u0000${digest}`;
+}
+
+/**
  * Provider registry singleton
  */
 export class ProviderRegistry {
   private static instance: ProviderRegistry | null = null;
   private providers: Map<string, ProviderRegistryEntry> = new Map();
-  private activeProviders: Map<string, Provider> = new Map();
+  /**
+   * Shared instances, one per (name, configuration). The pending promise is
+   * stored so two concurrent `get` calls share one initialisation.
+   */
+  private activeProviders: Map<
+    string,
+    { readonly name: string; readonly instance: Promise<Provider> }
+  > = new Map();
 
   private constructor() {
     // Private constructor for singleton
@@ -50,13 +106,15 @@ export class ProviderRegistry {
    * Unregister a provider
    */
   unregister(name: string): void {
-    // Shutdown active instance if exists
-    const activeProvider = this.activeProviders.get(name);
-    if (activeProvider) {
-      activeProvider.shutdown().catch(() => {
-        // Ignore shutdown errors
-      });
-      this.activeProviders.delete(name);
+    // Shut down every shared instance of this provider, whatever its config
+    for (const [key, active] of this.activeProviders) {
+      if (active.name !== name) continue;
+      this.activeProviders.delete(key);
+      active.instance
+        .then((provider) => provider.shutdown())
+        .catch(() => {
+          // Ignore initialisation and shutdown errors
+        });
     }
 
     this.providers.delete(name);
@@ -103,35 +161,51 @@ export class ProviderRegistry {
   }
 
   /**
-   * Get or create singleton provider instance
+   * Get or create the shared instance for this name **and this
+   * configuration**: a call with a different API key or base URL gets its own
+   * instance, never one built with another caller's credentials. A failed
+   * initialisation is not cached.
    */
   async get(name: string, config: ProviderConfig): Promise<Provider> {
-    // Return existing instance if available
-    const existing = this.activeProviders.get(name);
-    if (existing) {
-      return existing;
+    if (!this.providers.has(name)) {
+      return this.create(name, config);
     }
 
-    // Create new instance
-    const provider = await this.create(name, config);
-    this.activeProviders.set(name, provider);
+    const key = instanceKey(name, config);
+    const existing = this.activeProviders.get(key);
+    if (existing) {
+      return existing.instance;
+    }
 
-    return provider;
+    const instance = this.create(name, config);
+    const active = { name, instance };
+    this.activeProviders.set(key, active);
+    try {
+      return await instance;
+    } catch (error) {
+      if (this.activeProviders.get(key) === active) {
+        this.activeProviders.delete(key);
+      }
+      throw error;
+    }
   }
 
   /**
    * Shutdown all active providers
    */
   async shutdownAll(): Promise<void> {
-    const shutdownPromises = Array.from(this.activeProviders.values()).map(
-      (provider) =>
-        provider.shutdown().catch(() => {
-          // Ignore shutdown errors
-        })
-    );
-
-    await Promise.all(shutdownPromises);
+    const active = Array.from(this.activeProviders.values());
     this.activeProviders.clear();
+
+    await Promise.all(
+      active.map((entry) =>
+        entry.instance
+          .then((provider) => provider.shutdown())
+          .catch(() => {
+            // Ignore initialisation and shutdown errors
+          })
+      )
+    );
   }
 
   /**

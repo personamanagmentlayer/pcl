@@ -2,19 +2,17 @@
 name: finance-expert
 version: 3.0.0
 description: >-
-  Designs, reviews, operates and audits systems that hold, move, account for and report money —
-  ledgers, payments, banking and open finance, reconciliation and close, risk, fraud, AML,
-  markets and portfolio accounting, and corporate finance/FP&A. Brings a normative money model
-  (minor units, rounding and allocation policy, FX, ISO 4217), a double-entry ledger contract
-  (chart of accounts, posting rules, immutability, corrections by reversal), delivery semantics
-  for money events (idempotency keys, at-least-once webhooks, holds and settlement finality),
-  reconciliation and period close, controls (limits, separation of duties, approvals, audit
-  trail), the regulatory map (PCI DSS, PSD2/PSD3, SOX, IFRS 15/9, Basel, MiCA, DORA, AML/KYC),
-  and two executable audit harnesses. Use it whenever a task touches an amount of money — a
-  balance, a charge, a refund, a payout, a transfer, an invoice, a fee, a tax, an FX conversion,
-  an interest accrual, a journal entry, a trial balance, a settlement file, a chargeback, a P&L,
-  an ARR or unit-economics number, a valuation model — and whenever someone says "just add an
-  amount field", "just sum the transactions", or "the numbers don't match".
+  Designs, operates and audits systems that hold, move, account for and report money — ledgers,
+  payments, banking and open finance, reconciliation and close, risk, fraud, AML, markets and
+  portfolio accounting, and corporate finance/FP&A. Brings a normative money model (minor units,
+  rounding and allocation policy, FX, ISO 4217), a double-entry ledger contract (chart of accounts,
+  posting rules, immutability, corrections by reversal), delivery semantics for money events
+  (idempotency keys, at-least-once webhooks, holds and settlement finality), reconciliation and
+  period close, controls (limits, separation of duties, approvals, audit trail), the regulatory map
+  (PCI DSS, PSD2/PSD3, SOX, IFRS 15/9, Basel, MiCA, DORA, AML/KYC), and two audit harnesses. Use
+  when a task touches an amount of money — a balance, a charge, a refund, a payout, a transfer, an
+  invoice, a fee, a tax, an FX conversion, an interest accrual, a journal entry, a trial balance, a
+  settlement file, a chargeback, a P&L, an ARR number, a valuation model.
 category: domains
 tags:
   [
@@ -55,7 +53,7 @@ dependencies:
     accountant-expert,
   ]
 author: pcl-stdlib
-license: MIT
+license: Apache-2.0
 metadata:
   legacy-category: industry-specializations
 ---
@@ -137,18 +135,20 @@ finding. If the work is unattended, state the assumption you took at the top of 
 `finance-expert` covers the whole money surface. Depth lives in the references; adjacent skills go
 deeper on their own axis and are named so you delegate deliberately rather than duplicating.
 
-| The task is about                                                                 | Read                                  | Delegate to                                                              |
-| --------------------------------------------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------ |
-| Amounts, precision, rounding, splitting, tax, FX, interest math                   | `references/money-arithmetic.md`      | —                                                                        |
-| Accounts, journal entries, balances, corrections, holds, sub-ledgers              | `references/ledger.md`                | —                                                                        |
-| Charges, captures, refunds, disputes, payouts, PSPs, card and bank rails          | `references/payments.md`              | `fintech-expert` for vendor stacks, crypto rails, BNPL product mechanics |
-| Accounts, deposits, lending, statements, open banking, consent, mandates          | `references/banking-open-finance.md`  | `professional/banking-expert` for banking operating model                |
-| Matching, settlement files, breaks, cutoff, close, revenue recognition, GL export | `references/reconciliation-close.md`  | `professional/accountant-expert` for statutory treatment                 |
-| Fraud, credit and market risk, limits, KYC/AML, sanctions, monitoring             | `references/risk-fraud-aml.md`        | `regtech-expert` for compliance-programme tooling                        |
-| Instruments, orders, positions, P&L, corporate actions, settlement                | `references/markets-trading.md`       | `trading-expert` for strategy, execution algos, backtesting              |
-| Three statements, unit economics, FP&A models, DCF, cap table                     | `references/corporate-finance.md`     | —                                                                        |
-| PCI DSS, PSD2/PSD3, SOX, IFRS/GAAP, Basel, MiCA, DORA, retention                  | `references/compliance-regulatory.md` | `regtech-expert`, `security-expert`                                      |
-| Event flows, exactly-once effects, outbox, testing, observability, DR             | `references/architecture-ops.md`      | `api-design-expert` for the API contract itself                          |
+| The task is about                                                                    | Read                                             | Delegate to                                                              |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------ |
+| Amounts, precision, rounding, splitting, tax, FX, interest math                      | `references/money-arithmetic.md`                 | —                                                                        |
+| Accounts, journal entries, balances, corrections, holds, sub-ledgers                 | `references/ledger.md`                           | —                                                                        |
+| Charges, captures, refunds, disputes, payouts, PSPs, card and bank rails             | `references/payments.md`                         | `fintech-expert` for vendor stacks, crypto rails, BNPL product mechanics |
+| Accounts, deposits, lending, statements, open banking, consent, mandates             | `references/banking-open-finance.md`             | `professional/banking-expert` for banking operating model                |
+| Matching, settlement files, breaks, cutoff, close, revenue recognition, GL export    | `references/reconciliation-close.md`             | `professional/accountant-expert` for statutory treatment                 |
+| Fraud detection and economics, chargeback risk, limits, credit and market risk       | `references/risk-fraud-credit.md`                | `regtech-expert` for compliance-programme tooling                        |
+| KYC/KYB, sanctions screening, transaction monitoring, model governance, risk metrics | `references/financial-crime-model-governance.md` | `regtech-expert` for compliance-programme tooling                        |
+| The domain primitives every file above assumes, and the practice they dictate        | `references/foundations.md`                      | —                                                                        |
+| Instruments, orders, positions, P&L, corporate actions, settlement                   | `references/markets-trading.md`                  | `trading-expert` for strategy, execution algos, backtesting              |
+| Three statements, unit economics, FP&A models, DCF, cap table                        | `references/corporate-finance.md`                | —                                                                        |
+| PCI DSS, PSD2/PSD3, SOX, IFRS/GAAP, Basel, MiCA, DORA, retention                     | `references/compliance-regulatory.md`            | `regtech-expert`, `security-expert`                                      |
+| Event flows, exactly-once effects, outbox, testing, observability, DR                | `references/architecture-ops.md`                 | `api-design-expert` for the API contract itself                          |
 
 ## 4. The invariants
 
@@ -203,7 +203,7 @@ Work in this order. Every out-of-order shortcut shows up later in §9.
    `references/architecture-ops.md`.
 6. **Controls** — limits, approval thresholds, separation of duties, sanctions and fraud checks in
    the flow, the audit trail's content and retention (M11, M12, M14, M15).
-   `references/risk-fraud-aml.md`.
+   `references/risk-fraud-credit.md`, `references/financial-crime-model-governance.md`.
 7. **Reconciliation and close** — the external sources, the matching keys, break classification and
    ownership, the close calendar, cutoff rules, accruals and revenue recognition, the GL export
    (M9, M10, M19). `references/reconciliation-close.md`.
@@ -250,18 +250,20 @@ say plainly what would have to be true for the number to be wrong.
 
 Load only what the task needs.
 
-| File                                  | Read it when                                                                                                                                                                |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `references/money-arithmetic.md`      | Representing amounts, rounding, splitting and prorating, percentages and tax, FX conversion and triangulation, interest and day-count conventions, comparison and tolerance |
-| `references/ledger.md`                | Designing accounts, journal entries, balances, holds, sub-ledgers, corrections, multi-currency books, concurrency and ordering of postings                                  |
-| `references/payments.md`              | Cards, PSPs, 3DS/SCA, ACH/SEPA/wire/instant rails, refunds, chargebacks, payouts, dunning, ISO 20022/8583, tokenization and PCI scope                                       |
-| `references/banking-open-finance.md`  | Core banking, deposits and interest accrual, lending and amortization, statements, open banking (PSD2/FAPI), consent, mandates, aggregation                                 |
-| `references/reconciliation-close.md`  | Matching engines, settlement files, break management, cutoff, month-end close, accruals, IFRS 15/ASC 606, GL export, SOX evidence                                           |
-| `references/risk-fraud-aml.md`        | Fraud scoring and velocity, chargeback risk, credit risk and IFRS 9 ECL, limits, KYC/KYB, sanctions and PEP screening, transaction monitoring, SAR/STR, model governance    |
-| `references/markets-trading.md`       | Instruments and identifiers, orders and FIX, market data, positions and realized/unrealized P&L, corporate actions, settlement and custody, valuation marks                 |
-| `references/corporate-finance.md`     | Three-statement models, unit economics and SaaS metrics, cohorts, budgeting and variance, DCF/WACC, IRR/NPV, cap tables and dilution, scenario analysis                     |
-| `references/compliance-regulatory.md` | Which regimes apply, what each demands concretely, evidence and retention, data residency, audit readiness                                                                  |
-| `references/architecture-ops.md`      | Event-driven money flows, outbox and sagas, exactly-once effects, partitioning and scale, testing strategy, observability, DR, backfills and replays                        |
+| File                                             | Read it when                                                                                                                                                                                        |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `references/money-arithmetic.md`                 | Representing amounts, rounding, splitting and prorating, percentages and tax, FX conversion and triangulation, interest and day-count conventions, comparison and tolerance                         |
+| `references/ledger.md`                           | Designing accounts, journal entries, balances, holds, sub-ledgers, corrections, multi-currency books, concurrency and ordering of postings                                                          |
+| `references/payments.md`                         | Cards, PSPs, 3DS/SCA, ACH/SEPA/wire/instant rails, refunds, chargebacks, payouts, dunning, ISO 20022/8583, tokenization and PCI scope                                                               |
+| `references/banking-open-finance.md`             | Core banking, deposits and interest accrual, lending and amortization, statements, open banking (PSD2/FAPI), consent, mandates, aggregation                                                         |
+| `references/reconciliation-close.md`             | Matching engines, settlement files, break management, cutoff, month-end close, accruals, IFRS 15/ASC 606, GL export, SOX evidence                                                                   |
+| `references/risk-fraud-credit.md`                | Fraud scoring and velocity, fraud typologies, decisioning economics and label lag, chargeback and dispute risk, limits and holds, credit risk and IFRS 9 ECL, market and liquidity risk in outline  |
+| `references/financial-crime-model-governance.md` | KYC/KYB and beneficial ownership, risk-based CDD/EDD, sanctions and PEP screening, transaction monitoring, SAR/STR and tipping-off, crypto obligations, model governance and fairness, risk metrics |
+| `references/foundations.md`                      | Learning the vocabulary: double entry and the ledger invariant, clearing versus settlement, value dates, idempotency, reconciliation, exact decimal arithmetic                                      |
+| `references/markets-trading.md`                  | Instruments and identifiers, orders and FIX, market data, positions and realized/unrealized P&L, corporate actions, settlement and custody, valuation marks                                         |
+| `references/corporate-finance.md`                | Three-statement models, unit economics and SaaS metrics, cohorts, budgeting and variance, DCF/WACC, IRR/NPV, cap tables and dilution, scenario analysis                                             |
+| `references/compliance-regulatory.md`            | Which regimes apply, what each demands concretely, evidence and retention, data residency, audit readiness                                                                                          |
+| `references/architecture-ops.md`                 | Event-driven money flows, outbox and sagas, exactly-once effects, partitioning and scale, testing strategy, observability, DR, backfills and replays                                                |
 
 ## 8. The audit harnesses
 

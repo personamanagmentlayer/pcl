@@ -3,25 +3,36 @@
  * PCL — PERSONA CONTROL LANGUAGE
  * CLI Registry List Command
  * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * The listing is the data and goes to stdout; every status line goes to
+ * stderr, so `--format json|yaml` output parses as it is.
  */
 
 import { createRegistry } from '../../config/registry';
 import {
   formatOutput,
   formatError,
-  type OutputFormat,
+  type CliOutputFormat,
 } from '../../utils/output';
-import type { ArtifactType, Query } from '../../../registry/interfaces';
+import type {
+  ArtifactType,
+  Query,
+  QuerySort,
+} from '../../../registry/interfaces';
 
 export interface ListOptions {
   backend?: string;
   type?: ArtifactType;
-  sort?: string;
+  sort?: QuerySort['field'];
   order?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
-  format?: OutputFormat;
+  format?: CliOutputFormat;
   published?: boolean;
+  /** List soft-deleted artefacts too, marked as such. */
+  includeDeleted?: boolean;
+  /** List artefacts whose current version is yanked too (ADR-065). */
+  includeYanked?: boolean;
 }
 
 /**
@@ -37,37 +48,26 @@ export async function listCommand(options: ListOptions = {}): Promise<void> {
     offset = 0,
     format = 'table',
     published,
+    includeDeleted = false,
+    includeYanked = false,
   } = options;
 
   try {
-    // Connect to registry
     const registry = await createRegistry(backend);
 
-    // Build query
     const query: Query = {
       pagination: { limit, offset },
-      sort: {
-        field: sort as any,
-        order: order as 'asc' | 'desc',
+      sort: { field: sort, order },
+      filter: {
+        ...(includeDeleted ? {} : { deleted: false }),
+        // A yanked current version leaves the listing unless asked for.
+        ...(includeYanked ? {} : { yanked: false }),
+        ...(type ? { type } : {}),
+        ...(published !== undefined ? { published } : {}),
       },
     };
 
-    // Add filters
-    if (type) {
-      query.filter = { type };
-    }
-
-    if (published !== undefined) {
-      query.filter = {
-        ...query.filter,
-        published,
-      };
-    }
-
-    // Execute query
-    console.log('Listing artifacts...');
     const result = await registry.find(query);
-
     if (!result.ok) {
       console.error(formatError('Failed to list artifacts'));
       console.error(result.error.message);
@@ -75,24 +75,23 @@ export async function listCommand(options: ListOptions = {}): Promise<void> {
     }
 
     const artifacts = result.value;
+    const structured = format === 'json' || format === 'yaml';
 
-    // Display results
-    if (artifacts.length === 0) {
-      console.log('No artifacts found');
-    } else {
-      console.log(`\nFound ${artifacts.length} artifact(s):\n`);
-      console.log(formatOutput(artifacts, format));
-
-      // Show pagination info
-      if (artifacts.length === limit) {
-        console.log(
-          `\nShowing ${offset + 1}-${offset + artifacts.length}. Use --offset to see more.`
-        );
-      }
+    if (artifacts.length === 0 && !structured) {
+      console.error('No artifacts found');
+      return;
     }
 
-    // Close registry connection
-    // await registry.close(); // Not needed - auto-closes on process exit
+    if (!structured) {
+      console.error(`Found ${artifacts.length} artifact(s):`);
+    }
+    console.log(formatOutput(artifacts, format));
+
+    if (!structured && artifacts.length === limit) {
+      console.error(
+        `Showing ${offset + 1}-${offset + artifacts.length}. Use --offset to see more.`
+      );
+    }
   } catch (error) {
     console.error(
       formatError(

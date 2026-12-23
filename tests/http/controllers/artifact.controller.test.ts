@@ -5,17 +5,34 @@
 
 import type { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
-import * as artifactController from '../../../src/http/controllers/artifact.controller.js';
-import * as artifactService from '../../../src/http/services/artifact.service.js';
+import { createArtifactController } from '../../../src/http/controllers/artifact.controller.js';
+import type { ArtifactService } from '../../../src/http/services/artifact.service.js';
 import * as responseUtils from '../../../src/http/utils/response.js';
+import { mockResponse, partialUser, testUser } from '../../helpers/http';
+import { ArtifactType } from '../../../src/registry/interfaces';
 
 // Mock dependencies
-vi.mock('../../../src/http/services/artifact.service.js');
+// The controller is built over an injected service (ADR-056): a mock of it.
+const artifactService = {
+  createArtifact: vi.fn(),
+  getArtifactById: vi.fn(),
+  updateArtifact: vi.fn(),
+  deleteArtifact: vi.fn(),
+  listArtifacts: vi.fn(),
+  starArtifact: vi.fn(),
+  unstarArtifact: vi.fn(),
+  trackDownload: vi.fn(),
+  readableArtifact: vi.fn(),
+  registryFor: vi.fn(),
+} satisfies Record<keyof ArtifactService, unknown>;
+const artifactController = createArtifactController(
+  artifactService as unknown as ArtifactService
+);
 vi.mock('../../../src/http/utils/response.js');
 
 describe('Artifact Controller', () => {
   let mockRequest: Partial<Request>;
-  let mockResponse: Partial<Response>;
+  let mockedResponse: Response;
   let mockNext: NextFunction;
   let statusMock: ReturnType<typeof vi.fn>;
   let jsonMock: ReturnType<typeof vi.fn>;
@@ -25,13 +42,10 @@ describe('Artifact Controller', () => {
     vi.clearAllMocks();
 
     // Setup mock response object
-    jsonMock = vi.fn();
-    statusMock = vi.fn().mockReturnValue({ json: jsonMock });
-
-    mockResponse = {
-      status: statusMock,
-      json: jsonMock,
-    };
+    const mocked = mockResponse();
+    jsonMock = mocked.json;
+    statusMock = mocked.status;
+    mockedResponse = mocked.res;
 
     mockNext = vi.fn();
   });
@@ -45,7 +59,7 @@ describe('Artifact Controller', () => {
         version: '1.0.0',
         tags: ['test', 'persona'],
       },
-      source: 'persona TestPersona { skills: ["testing"] }',
+      source: 'persona TestPersona { skills { "testing" } }',
       published: true,
     };
 
@@ -62,7 +76,7 @@ describe('Artifact Controller', () => {
     it('should create artifact successfully with valid data', async () => {
       mockRequest = {
         body: validArtifactData,
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(artifactService.createArtifact).mockResolvedValue(
@@ -70,13 +84,15 @@ describe('Artifact Controller', () => {
       );
       vi.mocked(responseUtils.sendSuccess).mockImplementation(
         (res, data, status) => {
-          res.status(status).json({ success: true, data });
+          // `sendSuccess` leaves the status optional and defaults to 200; the
+          // mock has to agree, or it reports `res.status(undefined)`.
+          res.status(status ?? 200).json({ success: true, data });
         }
       );
 
       await artifactController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -86,7 +102,7 @@ describe('Artifact Controller', () => {
         'testuser'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockCreatedArtifact,
         201
       );
@@ -101,15 +117,16 @@ describe('Artifact Controller', () => {
 
       await artifactController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
-      expect(statusMock).toHaveBeenCalledWith(401);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: 'Authentication required',
-      });
+      // The response helpers are mocked here: the problem document they send
+      // is asserted in tests/http/utils/response.test.ts.
+      expect(responseUtils.sendUnauthorized).toHaveBeenCalledWith(
+        mockedResponse,
+        'Authentication required'
+      );
       expect(artifactService.createArtifact).not.toHaveBeenCalled();
       expect(mockNext).not.toHaveBeenCalled();
     });
@@ -117,7 +134,7 @@ describe('Artifact Controller', () => {
     it('should handle validation errors from Zod schema', async () => {
       mockRequest = {
         body: {
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           metadata: {
             name: 'X', // Too short
             description: 'Short', // Too short
@@ -125,12 +142,12 @@ describe('Artifact Controller', () => {
           },
           source: 'test', // Too short
         },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       await artifactController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -141,12 +158,12 @@ describe('Artifact Controller', () => {
     it('should send validation errors with proper field mapping', async () => {
       mockRequest = {
         body: { type: 'invalid_type' },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       await artifactController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -158,7 +175,7 @@ describe('Artifact Controller', () => {
     it('should call next for non-validation errors', async () => {
       mockRequest = {
         body: validArtifactData,
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       const dbError = new Error('Database connection failed');
@@ -166,7 +183,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -177,7 +194,8 @@ describe('Artifact Controller', () => {
     it('should handle user with missing username field', async () => {
       mockRequest = {
         body: validArtifactData,
-        user: { sub: 'user_123' } as any,
+        // Deliberately without a username: the controller has a path for it.
+        user: partialUser({ sub: 'user_123' }),
       };
 
       vi.mocked(artifactService.createArtifact).mockResolvedValue(
@@ -186,7 +204,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -220,7 +238,7 @@ describe('Artifact Controller', () => {
     it('should get artifact by ID successfully', async () => {
       mockRequest = {
         params: { id: 'artifact_123' },
-        user: { sub: 'user_123' },
+        user: testUser({ sub: 'user_123' }),
       };
 
       vi.mocked(artifactService.getArtifactById).mockResolvedValue(
@@ -229,7 +247,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.getById(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -238,7 +256,7 @@ describe('Artifact Controller', () => {
         'user_123'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockArtifact,
         200
       );
@@ -247,7 +265,7 @@ describe('Artifact Controller', () => {
     it('should handle array params by taking first element', async () => {
       mockRequest = {
         params: { id: ['artifact_123', 'artifact_456'] as any },
-        user: { sub: 'user_123' },
+        user: testUser({ sub: 'user_123' }),
       };
 
       vi.mocked(artifactService.getArtifactById).mockResolvedValue(
@@ -256,7 +274,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.getById(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -278,7 +296,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.getById(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -291,7 +309,7 @@ describe('Artifact Controller', () => {
     it('should call next when service throws error', async () => {
       mockRequest = {
         params: { id: 'nonexistent' },
-        user: { sub: 'user_123' },
+        user: testUser({ sub: 'user_123' }),
       };
 
       const notFoundError = new Error('Artifact not found');
@@ -301,7 +319,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.getById(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -339,7 +357,7 @@ describe('Artifact Controller', () => {
       mockRequest = {
         params: { id: 'artifact_123' },
         body: updateData,
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(artifactService.updateArtifact).mockResolvedValue(
@@ -348,7 +366,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.update(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -358,7 +376,7 @@ describe('Artifact Controller', () => {
         'user_123'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockUpdatedArtifact,
         200
       );
@@ -373,15 +391,16 @@ describe('Artifact Controller', () => {
 
       await artifactController.update(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
-      expect(statusMock).toHaveBeenCalledWith(401);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: 'Authentication required',
-      });
+      // The response helpers are mocked here: the problem document they send
+      // is asserted in tests/http/utils/response.test.ts.
+      expect(responseUtils.sendUnauthorized).toHaveBeenCalledWith(
+        mockedResponse,
+        'Authentication required'
+      );
       expect(artifactService.updateArtifact).not.toHaveBeenCalled();
     });
 
@@ -389,7 +408,7 @@ describe('Artifact Controller', () => {
       mockRequest = {
         params: { id: ['artifact_123', 'artifact_456'] as any },
         body: updateData,
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(artifactService.updateArtifact).mockResolvedValue(
@@ -398,7 +417,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.update(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -417,12 +436,12 @@ describe('Artifact Controller', () => {
             name: 'X'.repeat(200), // Too long
           },
         },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       await artifactController.update(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -433,7 +452,7 @@ describe('Artifact Controller', () => {
       mockRequest = {
         params: { id: 'artifact_123' },
         body: updateData,
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       const forbiddenError = new Error('Not authorized to update');
@@ -443,7 +462,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.update(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -455,14 +474,14 @@ describe('Artifact Controller', () => {
     it('should delete artifact successfully', async () => {
       mockRequest = {
         params: { id: 'artifact_123' },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(artifactService.deleteArtifact).mockResolvedValue(undefined);
 
       await artifactController.deleteById(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -471,7 +490,7 @@ describe('Artifact Controller', () => {
         'user_123'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         { message: 'Artifact deleted successfully' },
         200
       );
@@ -485,29 +504,30 @@ describe('Artifact Controller', () => {
 
       await artifactController.deleteById(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
-      expect(statusMock).toHaveBeenCalledWith(401);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: 'Authentication required',
-      });
+      // The response helpers are mocked here: the problem document they send
+      // is asserted in tests/http/utils/response.test.ts.
+      expect(responseUtils.sendUnauthorized).toHaveBeenCalledWith(
+        mockedResponse,
+        'Authentication required'
+      );
       expect(artifactService.deleteArtifact).not.toHaveBeenCalled();
     });
 
     it('should handle array params', async () => {
       mockRequest = {
         params: { id: ['artifact_123'] as any },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(artifactService.deleteArtifact).mockResolvedValue(undefined);
 
       await artifactController.deleteById(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -520,7 +540,7 @@ describe('Artifact Controller', () => {
     it('should call next on error', async () => {
       mockRequest = {
         params: { id: 'artifact_123' },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       const error = new Error('Delete failed');
@@ -528,7 +548,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.deleteById(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -576,13 +596,13 @@ describe('Artifact Controller', () => {
 
       await artifactController.list(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
       expect(artifactService.listArtifacts).toHaveBeenCalled();
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockListResponse,
         200
       );
@@ -591,7 +611,7 @@ describe('Artifact Controller', () => {
     it('should handle query parameters', async () => {
       mockRequest = {
         query: {
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           tags: 'test,coding',
           limit: '10',
           offset: '5',
@@ -605,7 +625,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.list(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -622,7 +642,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.list(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -643,7 +663,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.list(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -660,7 +680,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.list(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -677,7 +697,7 @@ describe('Artifact Controller', () => {
     it('should star artifact successfully', async () => {
       mockRequest = {
         params: { id: 'artifact_123' },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(artifactService.starArtifact).mockResolvedValue(
@@ -686,7 +706,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.star(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -695,7 +715,7 @@ describe('Artifact Controller', () => {
         'user_123'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockStarResponse,
         200
       );
@@ -709,18 +729,21 @@ describe('Artifact Controller', () => {
 
       await artifactController.star(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
-      expect(statusMock).toHaveBeenCalledWith(401);
+      expect(responseUtils.sendUnauthorized).toHaveBeenCalledWith(
+        mockedResponse,
+        'Authentication required'
+      );
       expect(artifactService.starArtifact).not.toHaveBeenCalled();
     });
 
     it('should handle array params', async () => {
       mockRequest = {
         params: { id: ['artifact_123'] as any },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(artifactService.starArtifact).mockResolvedValue(
@@ -729,7 +752,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.star(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -742,7 +765,7 @@ describe('Artifact Controller', () => {
     it('should call next on error', async () => {
       mockRequest = {
         params: { id: 'artifact_123' },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       const error = new Error('Already starred');
@@ -750,7 +773,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.star(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -767,7 +790,7 @@ describe('Artifact Controller', () => {
     it('should unstar artifact successfully', async () => {
       mockRequest = {
         params: { id: 'artifact_123' },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(artifactService.unstarArtifact).mockResolvedValue(
@@ -776,7 +799,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.unstar(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -785,7 +808,7 @@ describe('Artifact Controller', () => {
         'user_123'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockUnstarResponse,
         200
       );
@@ -799,18 +822,21 @@ describe('Artifact Controller', () => {
 
       await artifactController.unstar(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
-      expect(statusMock).toHaveBeenCalledWith(401);
+      expect(responseUtils.sendUnauthorized).toHaveBeenCalledWith(
+        mockedResponse,
+        'Authentication required'
+      );
       expect(artifactService.unstarArtifact).not.toHaveBeenCalled();
     });
 
     it('should handle array params', async () => {
       mockRequest = {
         params: { id: ['artifact_123'] as any },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(artifactService.unstarArtifact).mockResolvedValue(
@@ -819,7 +845,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.unstar(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -832,7 +858,7 @@ describe('Artifact Controller', () => {
     it('should call next on error', async () => {
       mockRequest = {
         params: { id: 'artifact_123' },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       const error = new Error('Not starred');
@@ -840,7 +866,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.unstar(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -858,15 +884,16 @@ describe('Artifact Controller', () => {
 
       await artifactController.download(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
       expect(artifactService.trackDownload).toHaveBeenCalledWith(
-        'artifact_123'
+        'artifact_123',
+        undefined
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         { message: 'Download tracked' },
         200
       );
@@ -882,12 +909,13 @@ describe('Artifact Controller', () => {
 
       await artifactController.download(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
       expect(artifactService.trackDownload).toHaveBeenCalledWith(
-        'artifact_123'
+        'artifact_123',
+        undefined
       );
     });
 
@@ -900,12 +928,13 @@ describe('Artifact Controller', () => {
 
       await artifactController.download(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
       expect(artifactService.trackDownload).toHaveBeenCalledWith(
-        'artifact_123'
+        'artifact_123',
+        undefined
       );
     });
 
@@ -919,7 +948,7 @@ describe('Artifact Controller', () => {
 
       await artifactController.download(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 

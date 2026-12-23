@@ -6,19 +6,16 @@
 
 import { PCLKeywordCategory } from '../../src/lsp/completion-types';
 import {
-  CONFIG_PROPERTIES,
   getPropertiesForType,
-  MERGE_STRATEGIES,
   METADATA_PROPERTIES,
-  MODEL_NAMES,
   PCL_KEYWORDS,
   PERSONA_PROPERTIES,
-  RESPONSE_FORMATS,
   SKILL_PROPERTIES,
   TEAM_PROPERTIES,
-  THINKING_STYLES,
+  VALUE_VOCABULARIES,
   WORKFLOW_PROPERTIES,
 } from '../../src/lsp/keywords';
+import { REGISTRY_METADATA_KEYS } from '../../src/types';
 
 describe('PCL Keywords Database', () => {
   describe('PCL_KEYWORDS Array', () => {
@@ -131,10 +128,8 @@ describe('PCL Keywords Database', () => {
       expect(pub?.category).toBe(PCLKeywordCategory.Visibility);
     });
 
-    it('should include priv keyword', () => {
-      const priv = PCL_KEYWORDS.find((k) => k.keyword === 'priv');
-      expect(priv).toBeDefined();
-      expect(priv?.category).toBe(PCLKeywordCategory.Visibility);
+    it('does not offer priv, which the analyzer refuses (E_SEMANTIC_106)', () => {
+      expect(PCL_KEYWORDS.find((k) => k.keyword === 'priv')).toBeUndefined();
     });
 
     it('should have documentation about visibility', () => {
@@ -293,20 +288,32 @@ describe('PCL Keywords Database', () => {
         expect(PERSONA_PROPERTIES).toContain('metadata');
       });
 
-      it('should include config property', () => {
-        expect(PERSONA_PROPERTIES).toContain('config');
-      });
-
-      it('should include prompts property', () => {
-        expect(PERSONA_PROPERTIES).toContain('prompts');
-      });
-
       it('should include skills property', () => {
         expect(PERSONA_PROPERTIES).toContain('skills');
       });
 
-      it('should include includes property', () => {
-        expect(PERSONA_PROPERTIES).toContain('includes');
+      it('offers the properties the runtime actually applies', () => {
+        for (const property of [
+          'intent',
+          'tone',
+          'depth',
+          'verbosity',
+          'output_format',
+          'tier',
+          'temperature',
+          'max_tokens',
+          'prompt_cache',
+        ]) {
+          expect(PERSONA_PROPERTIES).toContain(property);
+        }
+      });
+
+      it('offers nothing the grammar does not accept', () => {
+        // `config`, `prompts` and `includes` were offered for a long time and
+        // are not persona members at all: a file using them does not parse.
+        for (const property of ['config', 'prompts', 'includes']) {
+          expect(PERSONA_PROPERTIES).not.toContain(property);
+        }
       });
     });
 
@@ -382,42 +389,6 @@ describe('PCL Keywords Database', () => {
       });
     });
 
-    describe('CONFIG_PROPERTIES', () => {
-      it('should contain config properties', () => {
-        expect(CONFIG_PROPERTIES).toBeDefined();
-        expect(Array.isArray(CONFIG_PROPERTIES)).toBe(true);
-        expect(CONFIG_PROPERTIES.length).toBeGreaterThan(0);
-      });
-
-      it('should include model property', () => {
-        expect(CONFIG_PROPERTIES).toContain('model');
-      });
-
-      it('should include temperature property', () => {
-        expect(CONFIG_PROPERTIES).toContain('temperature');
-      });
-
-      it('should include max_tokens property', () => {
-        expect(CONFIG_PROPERTIES).toContain('max_tokens');
-      });
-
-      it('should include top_p property', () => {
-        expect(CONFIG_PROPERTIES).toContain('top_p');
-      });
-
-      it('should include top_k property', () => {
-        expect(CONFIG_PROPERTIES).toContain('top_k');
-      });
-
-      it('should include thinking_style property', () => {
-        expect(CONFIG_PROPERTIES).toContain('thinking_style');
-      });
-
-      it('should include response_format property', () => {
-        expect(CONFIG_PROPERTIES).toContain('response_format');
-      });
-    });
-
     describe('METADATA_PROPERTIES', () => {
       it('should contain metadata properties', () => {
         expect(METADATA_PROPERTIES).toBeDefined();
@@ -452,117 +423,28 @@ describe('PCL Keywords Database', () => {
   });
 
   describe('Enum Values', () => {
-    describe('MERGE_STRATEGIES', () => {
-      it('should contain merge strategies', () => {
-        expect(MERGE_STRATEGIES).toBeDefined();
-        expect(Array.isArray(MERGE_STRATEGIES)).toBe(true);
-        expect(MERGE_STRATEGIES.length).toBeGreaterThan(0);
-      });
-
-      it('should include Primary strategy', () => {
-        expect(MERGE_STRATEGIES).toContain('Primary');
-      });
-
-      it('should include Consensus strategy', () => {
-        expect(MERGE_STRATEGIES).toContain('Consensus');
-      });
-
-      it('should include Voting strategy', () => {
-        expect(MERGE_STRATEGIES).toContain('Voting');
-      });
-
-      it('should include Weighted strategy', () => {
-        expect(MERGE_STRATEGIES).toContain('Weighted');
-      });
-
-      it('should include FirstComplete strategy', () => {
-        expect(MERGE_STRATEGIES).toContain('FirstComplete');
-      });
-    });
-
-    describe('MODEL_NAMES', () => {
-      it('should contain model names', () => {
-        expect(MODEL_NAMES).toBeDefined();
-        expect(Array.isArray(MODEL_NAMES)).toBe(true);
-        expect(MODEL_NAMES.length).toBeGreaterThan(0);
-      });
-
-      it('should include Claude models', () => {
-        expect(MODEL_NAMES).toContain('claude-sonnet-4');
-        expect(MODEL_NAMES).toContain('claude-sonnet-3.5');
-        expect(MODEL_NAMES).toContain('claude-opus-4');
-      });
-
-      it('should include GPT models', () => {
-        expect(MODEL_NAMES).toContain('gpt-4');
-        expect(MODEL_NAMES).toContain('gpt-4-turbo');
-        expect(MODEL_NAMES).toContain('gpt-3.5-turbo');
-      });
-
-      it('should include Gemini models', () => {
-        expect(MODEL_NAMES).toContain('gemini-pro');
-        expect(MODEL_NAMES).toContain('gemini-ultra');
-      });
-    });
-
-    describe('THINKING_STYLES', () => {
-      it('should contain thinking styles', () => {
-        expect(THINKING_STYLES).toBeDefined();
-        expect(Array.isArray(THINKING_STYLES)).toBe(true);
-        expect(THINKING_STYLES.length).toBeGreaterThan(0);
-      });
-
-      it('should include analytical style', () => {
-        expect(THINKING_STYLES).toContain('analytical');
-      });
-
-      it('should include creative style', () => {
-        expect(THINKING_STYLES).toContain('creative');
-      });
-
-      it('should include practical style', () => {
-        expect(THINKING_STYLES).toContain('practical');
-      });
-
-      it('should include critical style', () => {
-        expect(THINKING_STYLES).toContain('critical');
-      });
-
-      it('should include strategic style', () => {
-        expect(THINKING_STYLES).toContain('strategic');
-      });
-
-      it('should include systematic style', () => {
-        expect(THINKING_STYLES).toContain('systematic');
-      });
-    });
-
-    describe('RESPONSE_FORMATS', () => {
-      it('should contain response formats', () => {
-        expect(RESPONSE_FORMATS).toBeDefined();
-        expect(Array.isArray(RESPONSE_FORMATS)).toBe(true);
-        expect(RESPONSE_FORMATS.length).toBeGreaterThan(0);
-      });
-
-      it('should include text format', () => {
-        expect(RESPONSE_FORMATS).toContain('text');
-      });
-
-      it('should include json format', () => {
-        expect(RESPONSE_FORMATS).toContain('json');
-      });
-
-      it('should include markdown format', () => {
-        expect(RESPONSE_FORMATS).toContain('markdown');
-      });
-
-      it('should include code format', () => {
-        expect(RESPONSE_FORMATS).toContain('code');
-      });
-
-      it('should include structured format', () => {
-        expect(RESPONSE_FORMATS).toContain('structured');
-      });
+    // The four lists that used to be asserted here — MERGE_STRATEGIES,
+    // MODEL_NAMES, THINKING_STYLES, RESPONSE_FORMATS — were deleted on
+    // 2026-10-10 with the tests that pinned them. Those tests asserted that
+    // the editor offers `Voting`, `FirstComplete`, `claude-sonnet-4`,
+    // `analytical` and `structured`: a merge mode the runtime has no case for,
+    // a model name the runtime does not read, and values of a `config` block
+    // the grammar has no syntax for. A test can pin a defect as firmly as it
+    // pins a guarantee.
+    //
+    // What replaces them is equality with `src/types`, asserted in both
+    // directions in `tests/lsp/vocabulary-agreement.test.ts`.
+    it('offers a value vocabulary only for a property that has one', () => {
+      expect(Object.keys(VALUE_VOCABULARIES).sort()).toEqual([
+        'context',
+        'depth',
+        'merge',
+        'outputFormat',
+        'output_format',
+        'tier',
+        'tone',
+        'verbosity',
+      ]);
     });
   });
 
@@ -587,9 +469,10 @@ describe('PCL Keywords Database', () => {
       expect(properties).toEqual(SKILL_PROPERTIES);
     });
 
-    it('should return config properties', () => {
-      const properties = getPropertiesForType('config');
-      expect(properties).toEqual(CONFIG_PROPERTIES);
+    it('returns nothing for a declaration the grammar does not have', () => {
+      // `config Name { }` does not parse — `pcl check` answers E_PARSE_001 —
+      // so offering its properties proposed a block that cannot exist.
+      expect(getPropertiesForType('config')).toEqual([]);
     });
 
     it('should return metadata properties', () => {
@@ -705,7 +588,13 @@ describe('PCL Keywords Database', () => {
     it('should have consistent casing in property names', () => {
       const checkCasing = (properties: string[]) => {
         properties.forEach((prop) => {
-          // Should be lowercase with underscores
+          // Should be lowercase with underscores — except a registry metadata
+          // key, which is spelled as `pcl registry create` reads it
+          // (`authorEmail`); offering `author_email` would offer a name
+          // nothing reads (E_SEMANTIC_105).
+          if ((REGISTRY_METADATA_KEYS as readonly string[]).includes(prop)) {
+            return;
+          }
           expect(prop).toMatch(/^[a-z_]+$/);
         });
       };
@@ -714,20 +603,16 @@ describe('PCL Keywords Database', () => {
       checkCasing(TEAM_PROPERTIES);
       checkCasing(WORKFLOW_PROPERTIES);
       checkCasing(SKILL_PROPERTIES);
-      checkCasing(CONFIG_PROPERTIES);
       checkCasing(METADATA_PROPERTIES);
     });
 
     it('should have unique enum values', () => {
-      const checkUnique = (values: string[]) => {
-        const unique = new Set(values);
-        expect(unique.size).toBe(values.length);
-      };
-
-      checkUnique(MERGE_STRATEGIES);
-      checkUnique(MODEL_NAMES);
-      checkUnique(THINKING_STYLES);
-      checkUnique(RESPONSE_FORMATS);
+      for (const [property, values] of Object.entries(VALUE_VOCABULARIES)) {
+        expect(
+          new Set(values).size,
+          `${property} offers a duplicate value`
+        ).toBe(values.length);
+      }
     });
   });
 
@@ -766,20 +651,10 @@ describe('PCL Keywords Database', () => {
       expect(keywords).toContain('else');
     });
 
-    it('should have at least 5 model names', () => {
-      expect(MODEL_NAMES.length).toBeGreaterThanOrEqual(5);
-    });
-
-    it('should have at least 5 merge strategies', () => {
-      expect(MERGE_STRATEGIES.length).toBeGreaterThanOrEqual(5);
-    });
-
-    it('should have at least 5 thinking styles', () => {
-      expect(THINKING_STYLES.length).toBeGreaterThanOrEqual(5);
-    });
-
-    it('should have at least 5 response formats', () => {
-      expect(RESPONSE_FORMATS.length).toBeGreaterThanOrEqual(5);
+    it('offers a non-empty vocabulary for every property that has one', () => {
+      for (const [property, values] of Object.entries(VALUE_VOCABULARIES)) {
+        expect(values.length, `${property} offers no value`).toBeGreaterThan(0);
+      }
     });
   });
 });

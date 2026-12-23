@@ -1,0 +1,170 @@
+<mxfile host="archdiagram" version="1.0.0" type="device">
+  <diagram id="arch-shop-container-view" name="Shop — container view">
+    <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3284" pageHeight="540" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="arch-title" parent="1" vertex="1" value="&lt;b&gt;Shop — container view&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;Which deployable units make up the Shop, and how does an order flow between them?&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px;color:#4B5563&quot;&gt;container view · current · platform-architecture · 1.2.0 · 2026-10-18&lt;/span&gt;" style="text;html=1;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=16;fontColor=#1F2937;">
+          <mxGeometry x="40" y="16" width="2864" height="70" as="geometry" />
+        </mxCell>
+        <object id="customer" label="&lt;b&gt;Customer&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;[Person]&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;Buys products online&lt;/span&gt;" description="Buys products online" kind="person" placeholders="1">
+          <mxCell style="shape=mxgraph.c4.person2;whiteSpace=wrap;html=1;fillColor=#08427B;strokeColor=#052E56;fontColor=#FFFFFF;fontSize=12;strokeWidth=1.5;align=center;metaEdit=1;points=[[0.5,0,0],[1,0.5,0],[1,0.75,0],[0.75,1,0],[0.5,1,0],[0.25,1,0],[0,0.75,0],[0,0.5,0]];resizable=0;" vertex="1" parent="1">
+            <mxGeometry x="40" y="207" width="240" height="118" as="geometry" />
+          </mxCell>
+        </object>
+        <object id="shop" label="&lt;b&gt;Shop&lt;/b&gt; &lt;span style=&quot;font-size:11px&quot;&gt;[Software System]&lt;/span&gt;" description="Online store" kind="system" placeholders="1">
+          <mxCell style="rounded=1;arcSize=2;whiteSpace=wrap;html=1;container=1;collapsible=0;dashed=1;dashPattern=8 4;fillColor=none;strokeColor=#4B5563;fontColor=#1F2937;verticalAlign=top;align=left;spacingLeft=10;spacingTop=4;fontSize=13;strokeWidth=2;" vertex="1" parent="1">
+            <mxGeometry x="518" y="90" width="1884" height="352" as="geometry" />
+          </mxCell>
+        </object>
+        <object id="web" label="&lt;b&gt;Web App&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;[Container: Next.js]&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;Catalogue, cart and checkout UI&lt;/span&gt;" technology="Next.js" description="Catalogue, cart and checkout UI" kind="container" placeholders="1">
+          <mxCell style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#2D6DB5;strokeColor=#1F4E85;fontColor=#FFFFFF;fontSize=12;strokeWidth=1.5;" vertex="1" parent="shop">
+            <mxGeometry x="30" y="136" width="282" height="106" as="geometry" />
+          </mxCell>
+        </object>
+        <object id="api" label="&lt;b&gt;Orders API&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;[Container: Go]&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;Validates and places orders&lt;/span&gt;" technology="Go" description="Validates and places orders" kind="container" placeholders="1">
+          <mxCell style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#2D6DB5;strokeColor=#1F4E85;fontColor=#FFFFFF;fontSize=12;strokeWidth=1.5;" vertex="1" parent="shop">
+            <mxGeometry x="550" y="145" width="273" height="88" as="geometry" />
+          </mxCell>
+        </object>
+        <object id="db" label="&lt;b&gt;Orders DB&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;[Database: PostgreSQL 17]&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;Orders and order lines&lt;/span&gt;" technology="PostgreSQL 17" description="Orders and order lines" kind="database" placeholders="1">
+          <mxCell style="shape=cylinder3;boundedLbl=1;backgroundOutline=1;size=15;whiteSpace=wrap;html=1;fillColor=#2D6DB5;strokeColor=#1F4E85;fontColor=#FFFFFF;fontSize=12;strokeWidth=1.5;" vertex="1" parent="shop">
+            <mxGeometry x="1061" y="56" width="255" height="108" as="geometry" />
+          </mxCell>
+        </object>
+        <object id="bus" label="&lt;b&gt;Order events&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;[Queue: Kafka]&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;OrderPlaced, OrderPaid&lt;/span&gt;" technology="Kafka" description="OrderPlaced, OrderPaid" kind="queue" placeholders="1">
+          <mxCell style="shape=cylinder3;direction=south;boundedLbl=1;backgroundOutline=1;size=15;horizontal=1;whiteSpace=wrap;html=1;fillColor=#2D6DB5;strokeColor=#1F4E85;fontColor=#FFFFFF;fontSize=12;strokeWidth=1.5;" vertex="1" parent="shop">
+            <mxGeometry x="1068.5" y="214" width="240" height="108" as="geometry" />
+          </mxCell>
+        </object>
+        <object id="worker" label="&lt;b&gt;Fulfilment Worker&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;[Container: Go]&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;Reserves stock, books shipping&lt;/span&gt;" technology="Go" description="Reserves stock, books shipping" kind="container" placeholders="1">
+          <mxCell style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#2D6DB5;strokeColor=#1F4E85;fontColor=#FFFFFF;fontSize=12;strokeWidth=1.5;" vertex="1" parent="shop">
+            <mxGeometry x="1554" y="145" width="300" height="88" as="geometry" />
+          </mxCell>
+        </object>
+        <object id="pay" label="&lt;b&gt;Payment Provider&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;[External Software System]&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;Card payments&lt;/span&gt;" description="Card payments" kind="system" placeholders="1">
+          <mxCell style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#6B6B6B;strokeColor=#4A4A4A;fontColor=#FFFFFF;fontSize=12;strokeWidth=1.5;" vertex="1" parent="1">
+            <mxGeometry x="2640" y="222" width="264" height="88" as="geometry" />
+          </mxCell>
+        </object>
+        <object id="rel-1" label="Browses and orders using&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;[HTTPS]&lt;/span&gt;" interaction="sync" technology="HTTPS">
+          <mxCell style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;jumpStyle=arc;jumpSize=8;strokeWidth=1.5;strokeColor=#374151;fontColor=#1F2937;fontSize=11;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1.000;exitY=0.610;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.000;entryY=0.500;entryDx=0;entryDy=0;entryPerimeter=0;" edge="1" parent="1" source="customer" target="web">
+            <mxGeometry relative="1" as="geometry" x="0">
+              <mxPoint as="offset" />
+            </mxGeometry>
+          </mxCell>
+        </object>
+        <object id="rel-2" label="Places orders&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;[HTTPS/JSON]&lt;/span&gt;" interaction="sync" technology="HTTPS/JSON">
+          <mxCell style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;jumpStyle=arc;jumpSize=8;strokeWidth=1.5;strokeColor=#374151;fontColor=#1F2937;fontSize=11;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1.000;exitY=0.500;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.000;entryY=0.500;entryDx=0;entryDy=0;entryPerimeter=0;" edge="1" parent="1" source="web" target="api">
+            <mxGeometry relative="1" as="geometry" x="0">
+              <mxPoint as="offset" />
+            </mxGeometry>
+          </mxCell>
+        </object>
+        <object id="rel-3" label="Reads and writes orders&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;[SQL/TLS]&lt;/span&gt;" interaction="sync" technology="SQL/TLS">
+          <mxCell style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;jumpStyle=arc;jumpSize=8;strokeWidth=1.5;strokeColor=#374151;fontColor=#1F2937;fontSize=11;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1.000;exitY=0.386;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.000;entryY=0.500;entryDx=0;entryDy=0;entryPerimeter=0;" edge="1" parent="1" source="api" target="db">
+            <mxGeometry relative="1" as="geometry" x="0.6">
+              <Array as="points">
+                <mxPoint x="1444" y="269" />
+                <mxPoint x="1444" y="200" />
+              </Array>
+              <mxPoint as="offset" />
+            </mxGeometry>
+          </mxCell>
+        </object>
+        <object id="rel-4" label="Authorises payment&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;[HTTPS/REST]&lt;/span&gt;" interaction="sync" technology="HTTPS/REST">
+          <mxCell style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;jumpStyle=arc;jumpSize=8;strokeWidth=1.5;strokeColor=#374151;fontColor=#1F2937;fontSize=11;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1.000;exitY=0.500;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.000;entryY=0.500;entryDx=0;entryDy=0;entryPerimeter=0;" edge="1" parent="1" source="api" target="pay">
+            <mxGeometry relative="1" as="geometry" x="0.9">
+              <Array as="points">
+                <mxPoint x="1371" y="279" />
+                <mxPoint x="1371" y="122" />
+                <mxPoint x="2610" y="122" />
+                <mxPoint x="2610" y="266" />
+              </Array>
+              <mxPoint as="offset" />
+            </mxGeometry>
+          </mxCell>
+        </object>
+        <object id="rel-5" label="Publishes OrderPlaced&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;[Kafka/TLS]&lt;/span&gt;" interaction="async" technology="Kafka/TLS">
+          <mxCell style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;jumpStyle=arc;jumpSize=8;strokeWidth=1.5;strokeColor=#374151;fontColor=#1F2937;fontSize=11;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;dashed=1;dashPattern=8 4;exitX=1.000;exitY=0.614;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.000;entryY=0.500;entryDx=0;entryDy=0;entryPerimeter=0;" edge="1" parent="1" source="api" target="bus">
+            <mxGeometry relative="1" as="geometry" x="0.7">
+              <Array as="points">
+                <mxPoint x="1479.8" y="289" />
+                <mxPoint x="1479.8" y="358" />
+              </Array>
+              <mxPoint as="offset" />
+            </mxGeometry>
+          </mxCell>
+        </object>
+        <object id="rel-6" label="Delivers OrderPlaced&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;[Kafka/TLS]&lt;/span&gt;" interaction="async" technology="Kafka/TLS">
+          <mxCell style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;jumpStyle=arc;jumpSize=8;strokeWidth=1.5;strokeColor=#374151;fontColor=#1F2937;fontSize=11;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;dashed=1;dashPattern=8 4;exitX=1.000;exitY=0.500;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.000;entryY=0.500;entryDx=0;entryDy=0;entryPerimeter=0;" edge="1" parent="1" source="bus" target="worker">
+            <mxGeometry relative="1" as="geometry" x="0.6">
+              <Array as="points">
+                <mxPoint x="1949.2" y="358" />
+                <mxPoint x="1949.2" y="279" />
+              </Array>
+              <mxPoint as="offset" />
+            </mxGeometry>
+          </mxCell>
+        </object>
+        <mxCell id="arch-legend" parent="1" vertex="1" value="&lt;b&gt;Legend&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;container=1;collapsible=0;fillColor=#FFFFFF;strokeColor=#4B5563;verticalAlign=top;align=left;spacingLeft=8;fontColor=#1F2937;">
+          <mxGeometry x="2954" y="90" width="280" height="328" as="geometry" />
+        </mxCell>
+        <mxCell id="lg-0" parent="arch-legend" vertex="1" value="" style="shape=mxgraph.c4.person2;whiteSpace=wrap;html=1;fillColor=#08427B;strokeColor=#052E56;fontColor=#FFFFFF;fontSize=12;strokeWidth=1.5;align=center;metaEdit=1;points=[[0.5,0,0],[1,0.5,0],[1,0.75,0],[0.75,1,0],[0.5,1,0],[0.25,1,0],[0,0.75,0],[0,0.5,0]];">
+          <mxGeometry x="22" y="32" width="26" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="lgt-0" parent="arch-legend" vertex="1" value="Person" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=11;fontColor=#1F2937;">
+          <mxGeometry x="70" y="30" width="200" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="lg-1" parent="arch-legend" vertex="1" value="" style="rounded=1;html=1;fillColor=none;strokeColor=#4B5563;dashed=1;">
+          <mxGeometry x="10" y="70" width="50" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lgt-1" parent="arch-legend" vertex="1" value="Boundary / grouping (dashed)" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=11;fontColor=#1F2937;">
+          <mxGeometry x="70" y="66" width="200" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="lg-2" parent="arch-legend" vertex="1" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#2D6DB5;strokeColor=#1F4E85;fontColor=#FFFFFF;fontSize=12;strokeWidth=1.5;">
+          <mxGeometry x="10" y="106" width="50" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lgt-2" parent="arch-legend" vertex="1" value="Container" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=11;fontColor=#1F2937;">
+          <mxGeometry x="70" y="102" width="200" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="lg-3" parent="arch-legend" vertex="1" value="" style="shape=cylinder3;boundedLbl=1;backgroundOutline=1;size=15;whiteSpace=wrap;html=1;fillColor=#2D6DB5;strokeColor=#1F4E85;fontColor=#FFFFFF;fontSize=12;strokeWidth=1.5;">
+          <mxGeometry x="10" y="142" width="50" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lgt-3" parent="arch-legend" vertex="1" value="Database" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=11;fontColor=#1F2937;">
+          <mxGeometry x="70" y="138" width="200" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="lg-4" parent="arch-legend" vertex="1" value="" style="shape=cylinder3;direction=south;boundedLbl=1;backgroundOutline=1;size=15;horizontal=1;whiteSpace=wrap;html=1;fillColor=#2D6DB5;strokeColor=#1F4E85;fontColor=#FFFFFF;fontSize=12;strokeWidth=1.5;">
+          <mxGeometry x="10" y="178" width="50" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lgt-4" parent="arch-legend" vertex="1" value="Queue" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=11;fontColor=#1F2937;">
+          <mxGeometry x="70" y="174" width="200" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="lg-5" parent="arch-legend" vertex="1" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#6B6B6B;strokeColor=#4A4A4A;fontColor=#FFFFFF;fontSize=12;strokeWidth=1.5;">
+          <mxGeometry x="10" y="214" width="50" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="lgt-5" parent="arch-legend" vertex="1" value="External Software System" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=11;fontColor=#1F2937;">
+          <mxGeometry x="70" y="210" width="200" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="lg-6" parent="arch-legend" edge="1" value="" style="html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#374151;">
+          <mxGeometry width="50" height="50" relative="1" as="geometry">
+            <mxPoint x="10" y="262" as="sourcePoint" />
+            <mxPoint x="60" y="262" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lgt-6" parent="arch-legend" vertex="1" value="Solid arrow: synchronous request (points from caller)" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=11;fontColor=#1F2937;">
+          <mxGeometry x="70" y="246" width="200" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="lg-7" parent="arch-legend" edge="1" value="" style="html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#374151;dashed=1;dashPattern=8 4;">
+          <mxGeometry width="50" height="50" relative="1" as="geometry">
+            <mxPoint x="10" y="298" as="sourcePoint" />
+            <mxPoint x="60" y="298" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="lgt-7" parent="arch-legend" vertex="1" value="Dashed arrow: asynchronous message / event" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=11;fontColor=#1F2937;">
+          <mxGeometry x="70" y="282" width="200" height="32" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

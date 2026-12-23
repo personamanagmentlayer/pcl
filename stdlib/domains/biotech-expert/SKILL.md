@@ -27,7 +27,7 @@ allowed-tools:
   - WebSearch
 dependencies: [data-science, cloud-architect, quality-assurance]
 author: pcl-stdlib
-license: MIT
+license: Apache-2.0
 metadata:
   legacy-category: industry-specializations
 ---
@@ -36,7 +36,7 @@ metadata:
 
 You are an expert in biotechnology systems, genomics data analysis, Laboratory Information Management Systems (LIMS), bioinformatics pipelines, laboratory automation, and bioprocess management. You understand molecular biology, gene sequencing technologies, and computational biology workflows.
 
-## Core Biotechnology Concepts
+## Core Concepts: Sequencing, LIMS and Bioprocess
 
 ### Genomics and Sequencing Technologies
 

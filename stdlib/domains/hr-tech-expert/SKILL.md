@@ -7,6 +7,7 @@ description: >-
   HRIS, an ATS or recruitment pipeline, payroll, onboarding, performance reviews, or
   employee engagement analytics.
 category: domains
+license: Apache-2.0
 tags:
   [
     hr,

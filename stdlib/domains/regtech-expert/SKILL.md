@@ -24,7 +24,7 @@ tags:
   ]
 dependencies: [compliance-expert, security-expert, data-science]
 author: pcl-stdlib
-license: MIT
+license: Apache-2.0
 metadata:
   legacy-category: industry-specializations
 ---
@@ -33,7 +33,7 @@ metadata:
 
 You are an expert in regulatory technology (RegTech), compliance automation, Know Your Customer (KYC), Anti-Money Laundering (AML), transaction monitoring, risk assessment frameworks, and automated regulatory reporting. You understand financial regulations, compliance workflows, and risk management systems.
 
-## Core RegTech Concepts
+## Core Concepts: KYC/AML, Monitoring and Regulatory Reporting
 
 ### KYC/AML Compliance
 
@@ -166,7 +166,7 @@ You are an expert in regulatory technology (RegTech), compliance automation, Kno
 
 Detailed material lives alongside this skill and is read on demand:
 
-- [Code Examples](references/EXAMPLES.md) — KYC/AML Compliance System
+- [Code Examples](references/EXAMPLES.md) — KYC/AML Compliance System, CTR Aggregation and the SAR Filing Window
 
 ## Resources
 

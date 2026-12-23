@@ -1,0 +1,12 @@
+groups:
+  - name: legacy-billing
+    rules:
+      - alert: HighCPU
+        expr: avg(rate(container_cpu_usage_seconds_total[5m])) > 0.8
+        for: 2m
+        annotations:
+          summary: "CPU above 80%"
+      - alert: DiskFilling
+        expr: node_filesystem_avail_bytes < 5e9
+        annotations:
+          summary: "Disk filling up"

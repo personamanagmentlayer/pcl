@@ -6,6 +6,7 @@ description: >-
   authentication. Use when the user mentions Python, web, ORM, MVC, or Django REST
   Framework, or when the task involves Django Architecture.
 category: frameworks
+license: Apache-2.0
 tags: [django, python, web, orm, mvc, rest-framework]
 allowed-tools:
   - Read
@@ -358,11 +359,18 @@ urlpatterns = [
 # myapp/tests.py
 from django.test import TestCase, Client
 from django.contrib.auth.models import User
+from django.utils.crypto import get_random_string
 from .models import Post
+
+# A fixture credential is generated per run, never written as a literal: a
+# literal in a test file gets copied into staging sooner or later, and it
+# teaches the habit of putting passwords in source. Real credentials come
+# from the environment (see settings.py), never from the repository.
+TEST_PASSWORD = get_random_string(20)
 
 class PostModelTest(TestCase):
     def setUp(self):
-        self.user = User.objects.create_user(username='test', password='test')
+        self.user = User.objects.create_user(username='test', password=TEST_PASSWORD)
         self.post = Post.objects.create(
             title='Test Post',
             slug='test-post',
@@ -387,7 +395,7 @@ class PostModelTest(TestCase):
 class PostViewTest(TestCase):
     def setUp(self):
         self.client = Client()
-        self.user = User.objects.create_user(username='test', password='test')
+        self.user = User.objects.create_user(username='test', password=TEST_PASSWORD)
 
     def test_post_list_view(self):
         response = self.client.get('/')
@@ -397,10 +405,80 @@ class PostViewTest(TestCase):
         response = self.client.get('/post/create/')
         self.assertEqual(response.status_code, 302)  # Redirect to login
 
-        self.client.login(username='test', password='test')
+        self.client.login(username='test', password=TEST_PASSWORD)
         response = self.client.get('/post/create/')
         self.assertEqual(response.status_code, 200)
 ```
+
+## Anti-Patterns
+
+### Attribute access on a related object inside a loop (N+1)
+
+```python
+# Bad - one extra query per post to reach its author
+for post in Post.objects.all():
+    print(post.author.username)
+
+# Good - the join happens once; prefetch_related for reverse FK and M2M
+for post in Post.objects.select_related('author'):
+    print(post.author.username)
+```
+
+Why it bites: a seeded development database hides it completely, and the page
+degrades linearly with real row counts. Pin the fix with
+`with self.assertNumQueries(1):` in a test, or the next refactor reintroduces it.
+
+### `DEBUG = True` reachable in production
+
+An unhandled exception then renders a traceback page carrying settings, the SQL
+that failed and local variable values to whoever triggered it, and
+`ALLOWED_HOSTS` is no longer enforced. Derive it from the environment so the
+absent or malformed case is off:
+
+```python
+# settings.py - anything other than an explicit "1" means DEBUG is off
+DEBUG = os.environ.get('DJANGO_DEBUG') == '1'
+SECRET_KEY = os.environ['DJANGO_SECRET_KEY']   # no in-repo default to fall back to
+ALLOWED_HOSTS = os.environ['DJANGO_ALLOWED_HOSTS'].split(',')
+```
+
+### Interpolating values into SQL
+
+```python
+# Bad - the ORM is bypassed and so is quoting
+Post.objects.raw("SELECT * FROM myapp_post WHERE slug = '%s'" % slug)
+cursor.execute(f"DELETE FROM myapp_post WHERE id = {post_id}")
+
+# Good - parameters are bound by the driver, never spliced into the string
+Post.objects.raw("SELECT * FROM myapp_post WHERE slug = %s", [slug])
+cursor.execute("DELETE FROM myapp_post WHERE id = %s", [post_id])
+```
+
+Why it bites: `.extra()`, `.raw()` and `RawSQL` are the three places where
+Django's protection stops; `QuerySet.filter()` is always parameterised.
+
+### Business logic in the view
+
+A view that validates, computes, writes and emails cannot be called from a
+management command, a Celery task or a DRF endpoint without duplication, and it
+can only be tested through the HTTP layer. Keep views at the HTTP boundary -
+parse the request, call a model method or a service function, choose a response.
+
+### Signals used as control flow
+
+```python
+# Bad - the ordering of these two effects is implicit and untestable
+@receiver(post_save, sender=Post)
+def charge_and_notify(sender, instance, created, **kwargs):
+    ...
+```
+
+Why it bites: `post_save` does not fire for `bulk_create`, `update()` or raw
+loaddata, so the effect silently disappears in exactly the paths that matter;
+failures surface far from their cause; and two receivers on one signal have no
+defined order. Signals are for decoupled notification. When step B must follow
+step A, call B from A inside `transaction.atomic()`, or enqueue it with
+`transaction.on_commit()`.
 
 ## Best Practices
 

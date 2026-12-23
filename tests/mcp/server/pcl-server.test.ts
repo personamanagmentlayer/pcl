@@ -3,1233 +3,580 @@
  * PCL — PERSONA CONTROL LANGUAGE
  * PCL MCP Server Tests
  * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * The PCL tools and resources, driven through the protocol the way a client
+ * drives them, against a real runtime and a scripted provider — so an
+ * "execute" test proves the persona actually answered. The runtime used to
+ * answer a persona with no provider by `[Name] Response to: … (No provider
+ * configured)`, and a previous suite passed on that text; it now refuses the
+ * call (`WorkflowConfigurationError`), and the server refuses it earlier
+ * still (`NO_PROVIDER`).
  */
 
+import {
+  ScriptedProvider,
+  type Script,
+} from '../../../src/eval/scripted-provider';
+import { createRuntime, type Runtime } from '../../../src/runtime';
 import { PclServer } from '../../../src/mcp/server/pcl-server';
-import { createRuntime } from '../../../src/runtime';
-import { parse } from '../../../src/parser';
-import type {
-  McpTransport,
-  McpRequest,
-  McpResponse,
-} from '../../../src/mcp/types/mcp';
+import { JsonRpcErrorCode } from '../../../src/mcp/types/jsonrpc';
 import { MCP_VERSION, McpMethod } from '../../../src/mcp/types/mcp';
-import type { Runtime } from '../../../src/runtime';
+import type { McpResponse } from '../../../src/mcp/types/mcp';
+import {
+  errorOf,
+  listingOf,
+  resultOf,
+  textOf,
+  toolResultOf,
+} from '../../helpers/jsonrpc';
+import { parseAnalysed } from '../../helpers/analysed';
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              MOCK TRANSPORT
-// ═══════════════════════════════════════════════════════════════════════════════
-
-class MockTransport implements McpTransport {
-  private messageHandler: ((message: McpResponse) => void) | null = null;
-  private connected = true;
-  public sentMessages: McpRequest[] = [];
-
-  async send(message: McpRequest): Promise<void> {
-    this.sentMessages.push(message);
-  }
-
-  onMessage(handler: (message: McpResponse) => void): void {
-    this.messageHandler = handler;
-  }
-
-  async close(): Promise<void> {
-    this.connected = false;
-  }
-
-  isConnected(): boolean {
-    return this.connected;
-  }
-
-  getMessageHandler(): ((message: McpResponse) => void) | null {
-    return this.messageHandler;
-  }
+const PROGRAM = `
+persona Writer {
+  intent: "Write"
+  tone: technical
+  skills { "writing" }
+  constraints { "Be concise" }
 }
+persona Critic { intent: "Critique" }
+team Review {
+  members: [Writer, Critic]
+  merge: chain
+}
+workflow Draft {
+  steps: Writer -> Critic
+}
+`;
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              MOCK RUNTIME
-// ═══════════════════════════════════════════════════════════════════════════════
-
-function createMockRuntime(): Runtime {
+function runtimeWith(script: Script | null, source = PROGRAM): Runtime {
   const runtime = createRuntime();
-
-  // Load test personas and teams using PCL
-  const pclCode = `
-    persona Developer {
-      intent: "Help with code"
-      tone: technical
-      skills { "coding", "debugging" }
-      constraints { "Be concise" }
-    }
-
-    persona Analyst {
-      intent: "Analyze data"
-      tone: technical
-      skills { "data-analysis", "statistics" }
-    }
-
-    team CodeReview {
-      members: [Developer, Analyst]
-      merge: chain
-    }
-  `;
-
-  const parseResult = parse(pclCode);
-  if (!parseResult.ok) {
+  if (script !== null) {
+    runtime.setDefaultProvider(new ScriptedProvider({ script }));
+  }
+  const parsed = parseAnalysed(source);
+  if (!parsed.ok || parsed.value.errors.length > 0) {
     throw new Error(
-      `Failed to parse test PCL: ${parseResult.error.map((e) => e.message).join(', ')}`
+      `test program does not parse: ${JSON.stringify(parsed.ok ? parsed.value.errors : parsed.error)}`
     );
   }
-
-  // Error recovery keeps `ok` true while silently dropping the declarations it
-  // could not parse, which would leave the runtime empty and every assertion
-  // below failing for the wrong reason.
-  if (parseResult.value.errors.length > 0) {
-    throw new Error(
-      `Test PCL parsed with errors: ${parseResult.value.errors
-        .map((e) => e.message)
-        .join(', ')}`
-    );
-  }
-
-  runtime.load(parseResult.value.program);
-
+  runtime.load(parsed.value.program);
   return runtime;
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              PCL SERVER INITIALIZATION TESTS
-// ═══════════════════════════════════════════════════════════════════════════════
+let nextId = 0;
+async function call(
+  server: PclServer,
+  method: string,
+  params: Record<string, unknown> = {}
+): Promise<McpResponse> {
+  const response = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: ++nextId,
+    method,
+    params,
+  });
+  if (response === null) throw new Error(`${method} sent no response`);
+  return response;
+}
 
-describe('PclServer - Initialization', () => {
-  let runtime: Runtime;
+async function serve(
+  runtime: Runtime,
+  options: { execution?: boolean; log?: (line: string) => void } = {}
+): Promise<PclServer> {
+  const server = new PclServer({
+    name: 'pcl',
+    version: '1.0.0',
+    runtime,
+    ...options,
+  });
+  resultOf(
+    await call(server, McpMethod.Initialize, {
+      protocolVersion: MCP_VERSION,
+      capabilities: {},
+      clientInfo: { name: 'test', version: '1' },
+    })
+  );
+  return server;
+}
 
-  beforeEach(() => {
-    runtime = createMockRuntime();
+const tool = (server: PclServer, name: string, args: Record<string, unknown>) =>
+  call(server, McpMethod.ToolsCall, { name, arguments: args });
+
+describe('the tool list', () => {
+  it('offers discovery and execution when a provider is attached', async () => {
+    const server = await serve(runtimeWith({}));
+
+    const names = listingOf(
+      await call(server, McpMethod.ToolsList),
+      'tools'
+    ).map((t) => t.name);
+
+    expect(names.sort()).toEqual(
+      [
+        'persona_execute',
+        'persona_get',
+        'persona_list',
+        'team_execute',
+        'team_get',
+        'team_list',
+        'workflow_list',
+        'workflow_run',
+      ].sort()
+    );
   });
 
-  it('should initialize with runtime and config', () => {
-    const server = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      description: 'PCL MCP Server',
-      runtime,
-    });
+  it('offers discovery only without a provider — no tool that could only refuse', async () => {
+    const server = await serve(runtimeWith(null), { execution: false });
 
-    expect(server.info.name).toBe('pcl-server');
-    expect(server.info.version).toBe('1.0.0');
-    expect(server.info.protocolVersion).toBe(MCP_VERSION);
+    const names = listingOf(
+      await call(server, McpMethod.ToolsList),
+      'tools'
+    ).map((t) => t.name);
+
+    expect(names).not.toContain('persona_execute');
+    expect(names).not.toContain('team_execute');
+    expect(names).not.toContain('workflow_run');
+    expect(names).toContain('persona_list');
   });
 
-  it('should register PCL tools automatically', async () => {
-    const server = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime,
-    });
+  it('names every tool in the form clients forward to a model', async () => {
+    const server = await serve(runtimeWith({}));
 
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
-    });
+    const tools = listingOf(await call(server, McpMethod.ToolsList), 'tools');
 
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsList,
-      params: {},
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const toolNames = response.result.tools.map((t: any) => t.name);
-      expect(toolNames).toContain('persona/execute');
-      expect(toolNames).toContain('persona/list');
-      expect(toolNames).toContain('persona/get');
-      expect(toolNames).toContain('team/execute');
-      expect(toolNames).toContain('team/list');
-      expect(toolNames).toContain('team/get');
+    for (const t of tools) {
+      expect(t.name).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
     }
   });
 
-  it('should register PCL resources automatically', async () => {
-    const server = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime,
-    });
+  it('marks discovery read-only and execution open-world', async () => {
+    const server = await serve(runtimeWith({}));
 
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
-    });
+    const byName = new Map(
+      listingOf(await call(server, McpMethod.ToolsList), 'tools').map((t) => [
+        t.name,
+        t.annotations as Record<string, boolean>,
+      ])
+    );
 
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ResourcesList,
-      params: {},
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const uris = response.result.resources.map((r: any) => r.uri);
-      expect(uris).toContain('pcl://persona/{id}');
-      expect(uris).toContain('pcl://team/{id}');
-    }
+    expect(byName.get('persona_list')?.readOnlyHint).toBe(true);
+    expect(byName.get('persona_execute')?.readOnlyHint).toBe(false);
+    expect(byName.get('persona_execute')?.openWorldHint).toBe(true);
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              PERSONA/EXECUTE TOOL TESTS
-// ═══════════════════════════════════════════════════════════════════════════════
+describe('persona_execute', () => {
+  it("returns the persona's answer from the provider", async () => {
+    const server = await serve(
+      runtimeWith({ Writer: [{ content: 'a haiku about rain' }] })
+    );
 
-describe('PclServer - persona/execute Tool', () => {
-  let server: PclServer;
-  let runtime: Runtime;
-
-  beforeEach(async () => {
-    runtime = createMockRuntime();
-    server = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime,
+    const response = await tool(server, 'persona_execute', {
+      persona: 'Writer',
+      input: 'write a haiku',
     });
 
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
-    });
+    expect(toolResultOf(response).isError).toBeUndefined();
+    expect(textOf(response)).toBe('a haiku about rain');
   });
 
-  it('should execute a persona with valid input', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/execute',
-        arguments: {
-          persona: 'Developer',
-          input: 'Hello, developer!',
-        },
-      },
-      id: 1,
+  it('reports an unknown persona as a tool error', async () => {
+    const server = await serve(runtimeWith({}));
+
+    const response = await tool(server, 'persona_execute', {
+      persona: 'Nobody',
+      input: 'hello',
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toBeDefined();
-      expect(response.result.content).toHaveLength(1);
-      expect(response.result.content[0].type).toBe('text');
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toBe('Persona not found: Nobody');
   });
 
-  it('should execute persona with context', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/execute',
-        arguments: {
-          persona: 'Developer',
-          input: 'Review this code',
-          context: { language: 'typescript', strict: true },
-        },
-      },
-      id: 1,
+  it('reports a provider failure as a tool error, not a protocol one', async () => {
+    const server = await serve(
+      runtimeWith({ Writer: [{ error: 'upstream refused the request' }] })
+    );
+
+    const response = await tool(server, 'persona_execute', {
+      persona: 'Writer',
+      input: 'hello',
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toBeDefined();
-    }
+    expect(toolResultOf(response).isError).toBe(true);
   });
 
-  it('should return error for non-existent persona', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/execute',
-        arguments: {
-          persona: 'non-existent',
-          input: 'Hello',
-        },
-      },
-      id: 1,
+  it('refuses a provider-less persona, even when the tool is offered', async () => {
+    // A host that left `execution` on with no provider attached: the call is
+    // refused with the server's fixed sentence, and no fabricated reply — the
+    // runtime's former "(No provider configured)" text — reaches a model.
+    const server = await serve(runtimeWith(null));
+
+    const response = await tool(server, 'persona_execute', {
+      persona: 'Writer',
+      input: 'hello',
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toContain('not found');
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toContain('has no provider');
+    expect(textOf(response)).not.toContain('Response to:');
   });
 
-  it('should activate persona if not active', async () => {
-    const persona = runtime.getPersona('Developer');
-    expect(persona?.getState().active).toBe(false);
+  it.each([
+    [
+      'the context argument it used to take and silently ignore',
+      { persona: 'Writer', input: 'x', context: {} },
+    ],
+    ['an input that is not a string', { persona: 'Writer', input: 42 }],
+    ['an empty input', { persona: 'Writer', input: '' }],
+    ['no persona', { input: 'x' }],
+  ])('refuses %s with -32602', async (_label, args) => {
+    const server = await serve(runtimeWith({}));
 
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/execute',
-        arguments: {
-          persona: 'Developer',
-          input: 'Test',
-        },
-      },
-      id: 1,
-    });
+    const error = errorOf(await tool(server, 'persona_execute', args));
 
-    expect(persona?.getState().active).toBe(true);
-  });
-
-  it('should handle execution errors gracefully', async () => {
-    // Mock send to return error result
-    vi.spyOn(runtime, 'send').mockResolvedValueOnce({
-      ok: false,
-      error: new Error('Execution failed'),
-    } as any);
-
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/execute',
-        arguments: {
-          persona: 'Developer',
-          input: 'Test',
-        },
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-    }
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              PERSONA/LIST TOOL TESTS
-// ═══════════════════════════════════════════════════════════════════════════════
+describe('team_execute', () => {
+  it("returns the team's merged answer", async () => {
+    const server = await serve(
+      runtimeWith({
+        Writer: [{ content: 'draft' }],
+        Critic: [{ content: 'reviewed draft' }],
+      })
+    );
 
-describe('PclServer - persona/list Tool', () => {
-  let server: PclServer;
-  let runtime: Runtime;
-
-  beforeEach(async () => {
-    runtime = createMockRuntime();
-    server = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime,
+    const response = await tool(server, 'team_execute', {
+      team: 'Review',
+      input: 'write',
     });
 
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
-    });
+    expect(toolResultOf(response).isError).toBeUndefined();
+    expect(textOf(response)).toContain('reviewed draft');
   });
 
-  it('should list all available personas', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/list',
-        arguments: {},
-      },
-      id: 1,
+  it('reports an unknown team as a tool error', async () => {
+    const server = await serve(runtimeWith({}));
+
+    const response = await tool(server, 'team_execute', {
+      team: 'Ghosts',
+      input: 'hello',
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toHaveLength(1);
-      const text = response.result.content[0].text;
-      expect(text).toContain('Developer');
-      expect(text).toContain('Analyst');
-    }
-  });
-
-  it('should indicate persona activation status', async () => {
-    runtime.activate('Developer');
-
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/list',
-        arguments: {},
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('active');
-      expect(text).toContain('inactive');
-    }
-  });
-
-  it('should handle empty persona list', async () => {
-    const emptyRuntime = createRuntime();
-    const emptyServer = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime: emptyRuntime,
-    });
-
-    await emptyServer.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
-    });
-
-    const response = await emptyServer.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/list',
-        arguments: {},
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content[0].text).toContain(
-        'No personas available'
-      );
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toBe('Team not found: Ghosts');
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              PERSONA/GET TOOL TESTS
-// ═══════════════════════════════════════════════════════════════════════════════
+describe('workflow_run', () => {
+  it('runs the workflow and returns its output', async () => {
+    const server = await serve(
+      runtimeWith({
+        Writer: [{ content: 'draft' }],
+        Critic: [{ content: 'approved' }],
+      })
+    );
 
-describe('PclServer - persona/get Tool', () => {
-  let server: PclServer;
-  let runtime: Runtime;
-
-  beforeEach(async () => {
-    runtime = createMockRuntime();
-    server = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime,
+    const response = await tool(server, 'workflow_run', {
+      workflow: 'Draft',
+      input: 'write a haiku',
     });
 
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
-    });
+    expect(toolResultOf(response).isError).toBeUndefined();
+    expect(textOf(response)).toBe('approved');
   });
 
-  it('should get persona information', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/get',
-        arguments: {
-          persona: 'Developer',
-        },
-      },
-      id: 1,
+  it('reports an unknown workflow as a tool error', async () => {
+    const server = await serve(runtimeWith({}));
+
+    const response = await tool(server, 'workflow_run', {
+      workflow: 'Nope',
+      input: 'x',
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('Persona');
-      expect(text).toContain('Developer');
-      expect(text).toContain('Status');
-      expect(text).toContain('Tone');
-      expect(text).toContain('Skills');
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toBe('Workflow not found: Nope');
   });
 
-  it('should include persona stats', async () => {
-    const response = await server.handleRequest({
+  it('is cancelled by notifications/cancelled, and answers nothing', async () => {
+    let release: () => void = () => {};
+    const blocking = new ScriptedProvider({ script: {} });
+    blocking.generateResponse = (request) =>
+      new Promise((_resolve, reject) => {
+        release = () => reject(new Error('released'));
+        request.signal?.addEventListener('abort', () =>
+          reject(new Error('aborted'))
+        );
+      });
+    const runtime = runtimeWith(null);
+    runtime.setDefaultProvider(blocking);
+    const server = await serve(runtime);
+
+    const pending = server.handleMessage({
       jsonrpc: '2.0',
+      id: 'run-1',
       method: McpMethod.ToolsCall,
       params: {
-        name: 'persona/get',
-        arguments: {
-          persona: 'Developer',
-        },
+        name: 'workflow_run',
+        arguments: { workflow: 'Draft', input: 'x' },
       },
-      id: 1,
     });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('Messages Processed');
-      expect(text).toContain('Tokens Used');
-    }
-  });
-
-  it('should return error for non-existent persona', async () => {
-    const response = await server.handleRequest({
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await server.handleMessage({
       jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/get',
-        arguments: {
-          persona: 'non-existent',
-        },
-      },
-      id: 1,
+      method: McpMethod.NotificationCancelled,
+      params: { requestId: 'run-1' },
     });
+    release();
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toContain('not found');
-    }
-  });
-
-  it('should handle personas without intent', async () => {
-    // Load a persona without intent
-    const pclCode = `
-      persona NoIntent {
-        tone: balanced
-      }
-    `;
-
-    const parseResult = parse(pclCode);
-    if (parseResult.ok) {
-      runtime.load(parseResult.value.program);
-    }
-
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/get',
-        arguments: {
-          persona: 'NoIntent',
-        },
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('N/A');
-    }
+    expect(await pending).toBeNull();
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              TEAM/EXECUTE TOOL TESTS
-// ═══════════════════════════════════════════════════════════════════════════════
+describe('discovery tools', () => {
+  it('lists personas with their state', async () => {
+    const server = await serve(runtimeWith({}));
 
-describe('PclServer - team/execute Tool', () => {
-  let server: PclServer;
-  let runtime: Runtime;
+    const text = textOf(await tool(server, 'persona_list', {}));
 
-  beforeEach(async () => {
-    runtime = createMockRuntime();
-    server = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime,
-    });
-
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
-    });
+    expect(text).toContain('- Writer (inactive)');
+    expect(text).toContain('- Critic (inactive)');
   });
 
-  it('should execute a team with valid input', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'team/execute',
-        arguments: {
-          team: 'CodeReview',
-          input: 'Review this PR',
-        },
-      },
-      id: 1,
-    });
+  it('describes one persona', async () => {
+    const server = await serve(runtimeWith({}));
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toBeDefined();
-      expect(response.result.content).toHaveLength(1);
-    }
+    const text = textOf(
+      await tool(server, 'persona_get', { persona: 'Writer' })
+    );
+
+    expect(text).toContain('**Persona**: Writer');
+    expect(text).toContain('**Intent**: Write');
+    expect(text).toContain('**Constraints**: 1 constraint(s)');
   });
 
-  it('should execute team with context', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'team/execute',
-        arguments: {
-          team: 'CodeReview',
-          input: 'Review code',
-          context: { pr: 123, files: ['src/main.ts'] },
-        },
-      },
-      id: 1,
-    });
+  it('lists teams with their merge mode', async () => {
+    const server = await serve(runtimeWith({}));
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toBeDefined();
-    }
+    expect(textOf(await tool(server, 'team_list', {}))).toContain(
+      '- Review (2 members, merge: chain)'
+    );
   });
 
-  it('should return error for non-existent team', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'team/execute',
-        arguments: {
-          team: 'non-existent',
-          input: 'Hello',
-        },
-      },
-      id: 1,
-    });
+  it('describes one team', async () => {
+    const server = await serve(runtimeWith({}));
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toContain('not found');
-    }
+    const text = textOf(await tool(server, 'team_get', { team: 'Review' }));
+
+    expect(text).toContain('**Members**: Writer, Critic');
   });
 
-  it('should activate team if not active', async () => {
-    const team = runtime.getTeam('CodeReview');
-    expect(team).toBeDefined();
+  it('lists workflows', async () => {
+    const server = await serve(runtimeWith({}));
 
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'team/execute',
-        arguments: {
-          team: 'CodeReview',
-          input: 'Test',
-        },
-      },
-      id: 1,
-    });
+    expect(textOf(await tool(server, 'workflow_list', {}))).toBe(
+      'Available Workflows:\n- Draft'
+    );
+  });
 
-    // Team should be activated
-    expect(team).toBeDefined();
+  it('says plainly when the program declares nothing of a kind', async () => {
+    const server = await serve(
+      runtimeWith({}, 'persona Solo { intent: "Alone" }')
+    );
+
+    expect(textOf(await tool(server, 'team_list', {}))).toBe(
+      'The loaded program declares no team.'
+    );
+    expect(textOf(await tool(server, 'workflow_list', {}))).toBe(
+      'The loaded program declares no workflow.'
+    );
+  });
+
+  it.each([
+    ['persona_get', { persona: 'Nobody' }, 'Persona not found: Nobody'],
+    ['team_get', { team: 'Nobody' }, 'Team not found: Nobody'],
+  ])('%s reports an unknown name as a tool error', async (name, args, text) => {
+    const server = await serve(runtimeWith({}));
+
+    const response = await tool(server, name, args);
+
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toBe(text);
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              TEAM/LIST TOOL TESTS
-// ═══════════════════════════════════════════════════════════════════════════════
+describe('resources', () => {
+  it('lists one concrete URI per persona and team', async () => {
+    const server = await serve(runtimeWith({}));
 
-describe('PclServer - team/list Tool', () => {
-  let server: PclServer;
-  let runtime: Runtime;
+    const uris = listingOf(
+      await call(server, McpMethod.ResourcesList),
+      'resources'
+    ).map((r) => r.uri);
 
-  beforeEach(async () => {
-    runtime = createMockRuntime();
-    server = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime,
-    });
+    expect(uris).toEqual([
+      'pcl://persona/Writer',
+      'pcl://persona/Critic',
+      'pcl://team/Review',
+    ]);
+  });
 
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
+  it('lists the two templates', async () => {
+    const server = await serve(runtimeWith({}));
+
+    const { resourceTemplates } = resultOf<{
+      resourceTemplates: { uriTemplate: string }[];
+    }>(await call(server, McpMethod.ResourcesTemplatesList));
+
+    expect(resourceTemplates.map((t) => t.uriTemplate)).toEqual([
+      'pcl://persona/{name}',
+      'pcl://team/{name}',
+    ]);
+  });
+
+  it('reads a persona as JSON text in a contents list', async () => {
+    const server = await serve(runtimeWith({}));
+
+    const { contents } = resultOf<{
+      contents: { uri: string; mimeType: string; text: string }[];
+    }>(
+      await call(server, McpMethod.ResourcesRead, {
+        uri: 'pcl://persona/Writer',
+      })
+    );
+
+    expect(contents).toHaveLength(1);
+    expect(contents[0].mimeType).toBe('application/json');
+    const persona = JSON.parse(contents[0].text);
+    expect(persona.name).toBe('Writer');
+    expect(persona.config.intent).toBe('Write');
+  });
+
+  it('reads a team with its member names', async () => {
+    const server = await serve(runtimeWith({}));
+
+    const { contents } = resultOf<{ contents: { text: string }[] }>(
+      await call(server, McpMethod.ResourcesRead, { uri: 'pcl://team/Review' })
+    );
+
+    expect(JSON.parse(contents[0].text).members).toEqual(['Writer', 'Critic']);
+  });
+
+  it('says where a team lead comes from, in the tool and the resource (ADR-050 D1)', async () => {
+    const server = await serve(
+      runtimeWith(
+        {},
+        `persona Writer { intent: "Write" }
+persona Critic { intent: "Critique" }
+team Review { members: [Writer, Critic] conflict: Critic > Writer }`
+      )
+    );
+
+    expect(
+      textOf(await tool(server, 'team_get', { team: 'Review' }))
+    ).toContain('**Primary**: Critic (from the conflict order)');
+    const { contents } = resultOf<{ contents: { text: string }[] }>(
+      await call(server, McpMethod.ResourcesRead, { uri: 'pcl://team/Review' })
+    );
+    expect(JSON.parse(contents[0].text)).toMatchObject({
+      primary: 'Critic',
+      primarySource: 'conflict',
     });
   });
 
-  it('should list all available teams', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'team/list',
-        arguments: {},
-      },
-      id: 1,
-    });
+  it.each([
+    ['pcl://persona/Nobody'],
+    ['pcl://team/Nobody'],
+    ['pcl://persona/'],
+  ])('answers %s with -32002', async (uri) => {
+    const server = await serve(runtimeWith({}));
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toHaveLength(1);
-      const text = response.result.content[0].text;
-      expect(text).toContain('CodeReview');
-      expect(text).toContain('members');
-      expect(text).toContain('merge');
-    }
-  });
+    const error = errorOf(await call(server, McpMethod.ResourcesRead, { uri }));
 
-  it('should show team member counts', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'team/list',
-        arguments: {},
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('2 members');
-    }
-  });
-
-  it('should handle empty team list', async () => {
-    const emptyRuntime = createRuntime();
-    const emptyServer = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime: emptyRuntime,
-    });
-
-    await emptyServer.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
-    });
-
-    const response = await emptyServer.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'team/list',
-        arguments: {},
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content[0].text).toContain('No teams available');
-    }
+    expect(error.code).toBe(-32002);
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              TEAM/GET TOOL TESTS
-// ═══════════════════════════════════════════════════════════════════════════════
+describe('execution through executeEntry', () => {
+  it('runs a locked persona — active from load, it refuses activate()', async () => {
+    const server = await serve(
+      runtimeWith(
+        { Sealed: [{ content: 'sealed answer' }] },
+        'persona Sealed { intent: "Answer" lock: "production seal" }'
+      )
+    );
 
-describe('PclServer - team/get Tool', () => {
-  let server: PclServer;
-  let runtime: Runtime;
-
-  beforeEach(async () => {
-    runtime = createMockRuntime();
-    server = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime,
+    const response = await tool(server, 'persona_execute', {
+      persona: 'Sealed',
+      input: 'hello',
     });
 
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
-    });
+    expect(toolResultOf(response).isError).toBeUndefined();
+    expect(textOf(response)).toBe('sealed answer');
   });
 
-  it('should get team information', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'team/get',
-        arguments: {
-          team: 'CodeReview',
-        },
-      },
-      id: 1,
+  it('refuses a team whose members have no provider, instead of merging placeholders', async () => {
+    const server = await serve(runtimeWith(null));
+
+    const response = await tool(server, 'team_execute', {
+      team: 'Review',
+      input: 'write',
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('Team');
-      expect(text).toContain('CodeReview');
-      expect(text).toContain('Members');
-      expect(text).toContain('Merge Mode');
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toContain('has no provider');
+    expect(textOf(response)).not.toContain('Response to:');
   });
 
-  it('should include team stats', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'team/get',
-        arguments: {
-          team: 'CodeReview',
-        },
-      },
-      id: 1,
+  it('never returns the provider’s own failure text; the log gets it', async () => {
+    const logged: string[] = [];
+    const server = await serve(
+      runtimeWith({
+        Writer: [{ error: 'vendor said: token sk-LEAK revoked' }],
+      }),
+      { log: (line) => logged.push(line) }
+    );
+
+    const response = await tool(server, 'persona_execute', {
+      persona: 'Writer',
+      input: 'hello',
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('Requests Processed');
-      expect(text).toContain('Consensus Reached');
-      expect(text).toContain('Conflicts Resolved');
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(JSON.stringify(response)).not.toContain('sk-LEAK');
+    expect(textOf(response)).toBe('The model provider failed to answer.');
+    expect(logged.join('\n')).toContain('sk-LEAK');
   });
 
-  it('should return error for non-existent team', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'team/get',
-        arguments: {
-          team: 'non-existent',
-        },
-      },
-      id: 1,
+  it('never returns a workflow failure’s provider text either', async () => {
+    const server = await serve(
+      runtimeWith({ Writer: [{ error: 'vendor said: sk-LEAK2' }] })
+    );
+
+    const response = await tool(server, 'workflow_run', {
+      workflow: 'Draft',
+      input: 'x',
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toContain('not found');
-    }
-  });
-
-  it('should show member names', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'team/get',
-        arguments: {
-          team: 'CodeReview',
-        },
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('Developer');
-      expect(text).toContain('Analyst');
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(JSON.stringify(response)).not.toContain('sk-LEAK2');
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              PERSONA RESOURCE TESTS
-// ═══════════════════════════════════════════════════════════════════════════════
+describe('failures inside the runtime', () => {
+  it('reach the log, and the client sees a fixed sentence', async () => {
+    const logged: string[] = [];
+    const runtime = runtimeWith({});
+    runtime.getAllPersonas = () => {
+      throw new Error('C:\\Projets\\pcl\\src\\runtime\\index.ts:4960 exploded');
+    };
+    const server = await serve(runtime, { log: (line) => logged.push(line) });
 
-describe('PclServer - Persona Resources', () => {
-  let server: PclServer;
-  let runtime: Runtime;
+    const response = await tool(server, 'persona_list', {});
 
-  beforeEach(async () => {
-    runtime = createMockRuntime();
-    server = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime,
-    });
-
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
-    });
-  });
-
-  it('should read persona resource', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ResourcesRead,
-      params: {
-        uri: 'pcl://persona/Developer',
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response && 'json' in response.result) {
-      expect(response.result.json).toHaveProperty('id', 'Developer');
-      expect(response.result.json).toHaveProperty('name', 'Developer');
-      expect(response.result.json).toHaveProperty('config');
-      expect(response.result.json).toHaveProperty('stats');
-    }
-  });
-
-  it('should return error for invalid persona URI', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ResourcesRead,
-      params: {
-        uri: 'invalid-uri',
-      },
-      id: 1,
-    });
-
-    expect('error' in response).toBe(true);
-  });
-
-  it('should return error for non-existent persona', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ResourcesRead,
-      params: {
-        uri: 'pcl://persona/non-existent',
-      },
-      id: 1,
-    });
-
-    expect('error' in response).toBe(true);
-    if ('error' in response) {
-      expect(response.error.message).toContain('not found');
-    }
-  });
-
-  it('should include persona activation state in resource', async () => {
-    runtime.activate('Developer');
-
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ResourcesRead,
-      params: {
-        uri: 'pcl://persona/Developer',
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response && 'json' in response.result) {
-      expect(response.result.json).toHaveProperty('active', true);
-    }
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              TEAM RESOURCE TESTS
-// ═══════════════════════════════════════════════════════════════════════════════
-
-describe('PclServer - Team Resources', () => {
-  let server: PclServer;
-  let runtime: Runtime;
-
-  beforeEach(async () => {
-    runtime = createMockRuntime();
-    server = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime,
-    });
-
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
-    });
-  });
-
-  it('should read team resource', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ResourcesRead,
-      params: {
-        uri: 'pcl://team/CodeReview',
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response && 'json' in response.result) {
-      expect(response.result.json).toHaveProperty('id', 'CodeReview');
-      expect(response.result.json).toHaveProperty('name', 'CodeReview');
-      expect(response.result.json).toHaveProperty('members');
-      expect(response.result.json).toHaveProperty('config');
-      expect(response.result.json).toHaveProperty('stats');
-    }
-  });
-
-  it('should return error for invalid team URI', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ResourcesRead,
-      params: {
-        uri: 'invalid-team-uri',
-      },
-      id: 1,
-    });
-
-    expect('error' in response).toBe(true);
-  });
-
-  it('should return error for non-existent team', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ResourcesRead,
-      params: {
-        uri: 'pcl://team/non-existent',
-      },
-      id: 1,
-    });
-
-    expect('error' in response).toBe(true);
-    if ('error' in response) {
-      expect(response.error.message).toContain('not found');
-    }
-  });
-
-  it('should include member names in team resource', async () => {
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ResourcesRead,
-      params: {
-        uri: 'pcl://team/CodeReview',
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response && 'json' in response.result) {
-      const members = response.result.json.members as string[];
-      expect(members).toContain('Developer');
-      expect(members).toContain('Analyst');
-    }
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              ERROR HANDLING TESTS
-// ═══════════════════════════════════════════════════════════════════════════════
-
-describe('PclServer - Error Handling', () => {
-  let server: PclServer;
-  let runtime: Runtime;
-
-  beforeEach(async () => {
-    runtime = createMockRuntime();
-    server = new PclServer({
-      name: 'pcl-server',
-      version: '1.0.0',
-      runtime,
-    });
-
-    await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.Initialize,
-      params: {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: {
-          name: 'test',
-          version: '1.0.0',
-          protocolVersion: MCP_VERSION,
-        },
-      },
-      id: 0,
-    });
-  });
-
-  it('should handle errors in persona/list gracefully', async () => {
-    vi.spyOn(runtime, 'getAllPersonas').mockImplementationOnce(() => {
-      throw new Error('Database error');
-    });
-
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/list',
-        arguments: {},
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toContain(
-        'Error listing personas'
-      );
-    }
-  });
-
-  it('should handle errors in team/list gracefully', async () => {
-    vi.spyOn(runtime, 'getAllTeams').mockImplementationOnce(() => {
-      throw new Error('Database error');
-    });
-
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'team/list',
-        arguments: {},
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toContain('Error listing teams');
-    }
-  });
-
-  it('should handle non-Error exceptions', async () => {
-    vi.spyOn(runtime, 'getPersona').mockImplementationOnce(() => {
-      throw 'String error';
-    });
-
-    const response = await server.handleRequest({
-      jsonrpc: '2.0',
-      method: McpMethod.ToolsCall,
-      params: {
-        name: 'persona/get',
-        arguments: { persona: 'test' },
-      },
-      id: 1,
-    });
-
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(JSON.stringify(response)).not.toContain('Projets');
+    expect(logged.join('\n')).toContain('exploded');
   });
 });

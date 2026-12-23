@@ -358,3 +358,20 @@ Always write safe, fast, and idiomatic Rust code that leverages the language's s
 Detailed material lives alongside this skill and is read on demand:
 
 - [Core Expertise](references/CORE_CONCEPTS.md) — Ownership and Borrowing, Type System, Error Handling, Async Programming, Web Development, Testing
+
+## Resources
+
+Primary sources:
+
+- **The Rust Programming Language** ("the book") — <https://doc.rust-lang.org/book/>
+- **The Rust Reference** — <https://doc.rust-lang.org/reference/>
+- **Standard library documentation** — <https://doc.rust-lang.org/std/>
+- **Release notes** (every stable release, newest first) —
+  <https://github.com/rust-lang/rust/blob/master/RELEASES.md>
+- **The Cargo Book** — <https://doc.rust-lang.org/cargo/>
+- **The Edition Guide** — <https://doc.rust-lang.org/edition-guide/>
+- **Rust API Guidelines** (naming and interface conventions reviewers cite) —
+  <https://rust-lang.github.io/api-guidelines/>
+- **Clippy lint index** — <https://rust-lang.github.io/rust-clippy/stable/>
+- **The Rustonomicon** (`unsafe` and its invariants) — <https://doc.rust-lang.org/nomicon/>
+- **Tokio tutorial** — <https://tokio.rs/tokio/tutorial>

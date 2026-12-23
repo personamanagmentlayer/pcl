@@ -17,6 +17,9 @@ import {
   getSLORegistry,
   type SLOConfig,
 } from '../../observability/slo.js';
+import { sendOperationalFailure } from '../utils/route-error.js';
+import { getStringParam } from '../utils/params.js';
+import { sendProblem } from '../utils/response.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -46,13 +49,13 @@ export function createSLORoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'SLO_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'SLO_ERROR',
+        'The SLO operation could not be completed',
+        error
+      );
     }
   });
 
@@ -63,17 +66,11 @@ export function createSLORoute(): Router {
   router.get('/:name', (req: Request, res: Response): void => {
     try {
       const { name } = req.params;
-      const sloName = Array.isArray(name) ? name[0] : name;
+      const sloName = getStringParam(name);
       const tracker = registry.get(sloName);
 
       if (!tracker) {
-        res.status(404).json({
-          success: false,
-          error: {
-            message: `SLO '${name}' not found`,
-            code: 'SLO_NOT_FOUND',
-          },
-        });
+        sendProblem(res, 404, 'SLO_NOT_FOUND', `SLO '${name}' not found`);
         return;
       }
 
@@ -84,13 +81,13 @@ export function createSLORoute(): Router {
         data: status,
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'SLO_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'SLO_ERROR',
+        'The SLO operation could not be completed',
+        error
+      );
     }
   });
 
@@ -100,32 +97,33 @@ export function createSLORoute(): Router {
    */
   router.post('/', (req: Request, res: Response): void => {
     try {
-      const config = req.body as SLOConfig;
+      // Express leaves `req.body` undefined when no parser matched the
+      // request (no body, or a content type the server does not parse).
+      // Reading through it must not become a 500.
+      const config = (req.body ?? {}) as Partial<SLOConfig>;
 
       // Validate config
       if (!config.name || !config.target || !config.windowSeconds) {
-        res.status(400).json({
-          success: false,
-          error: {
-            message: 'Missing required fields: name, target, windowSeconds',
-            code: 'VALIDATION_ERROR',
-          },
-        });
+        sendProblem(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Missing required fields: name, target, windowSeconds'
+        );
         return;
       }
 
       if (config.target < 0 || config.target > 1) {
-        res.status(400).json({
-          success: false,
-          error: {
-            message: 'Target must be between 0 and 1',
-            code: 'VALIDATION_ERROR',
-          },
-        });
+        sendProblem(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Target must be between 0 and 1'
+        );
         return;
       }
 
-      const tracker = registry.register(config);
+      const tracker = registry.register(config as SLOConfig);
       const status = tracker.getStatus();
 
       res.status(201).json({
@@ -136,13 +134,13 @@ export function createSLORoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'SLO_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'SLO_ERROR',
+        'The SLO operation could not be completed',
+        error
+      );
     }
   });
 
@@ -153,17 +151,11 @@ export function createSLORoute(): Router {
   router.delete('/:name', (req: Request, res: Response): void => {
     try {
       const { name } = req.params;
-      const sloName = Array.isArray(name) ? name[0] : name;
+      const sloName = getStringParam(name);
       const deleted = registry.unregister(sloName);
 
       if (!deleted) {
-        res.status(404).json({
-          success: false,
-          error: {
-            message: `SLO '${name}' not found`,
-            code: 'SLO_NOT_FOUND',
-          },
-        });
+        sendProblem(res, 404, 'SLO_NOT_FOUND', `SLO '${name}' not found`);
         return;
       }
 
@@ -174,13 +166,13 @@ export function createSLORoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'SLO_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'SLO_ERROR',
+        'The SLO operation could not be completed',
+        error
+      );
     }
   });
 
@@ -191,30 +183,23 @@ export function createSLORoute(): Router {
   router.post('/:name/record', (req: Request, res: Response): void => {
     try {
       const { name } = req.params;
-      const sloName = Array.isArray(name) ? name[0] : name;
-      const { success } = req.body;
+      const sloName = getStringParam(name);
+      const { success } = (req.body ?? {}) as { success?: unknown };
 
       if (typeof success !== 'boolean') {
-        res.status(400).json({
-          success: false,
-          error: {
-            message: 'Missing or invalid "success" field (must be boolean)',
-            code: 'VALIDATION_ERROR',
-          },
-        });
+        sendProblem(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Missing or invalid "success" field (must be boolean)'
+        );
         return;
       }
 
       const tracker = registry.get(sloName);
 
       if (!tracker) {
-        res.status(404).json({
-          success: false,
-          error: {
-            message: `SLO '${sloName}' not found`,
-            code: 'SLO_NOT_FOUND',
-          },
-        });
+        sendProblem(res, 404, 'SLO_NOT_FOUND', `SLO '${sloName}' not found`);
         return;
       }
 
@@ -229,13 +214,13 @@ export function createSLORoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'SLO_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'SLO_ERROR',
+        'The SLO operation could not be completed',
+        error
+      );
     }
   });
 
@@ -252,13 +237,13 @@ export function createSLORoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'SLO_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'SLO_ERROR',
+        'The SLO operation could not be completed',
+        error
+      );
     }
   });
 

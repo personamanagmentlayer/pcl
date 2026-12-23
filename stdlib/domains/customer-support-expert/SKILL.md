@@ -7,6 +7,7 @@ description: >-
   service desk, ticketing, SLA targets, knowledge bases, escalation workflows, CSAT/NPS, or
   customer success operations.
 category: domains
+license: Apache-2.0
 tags:
   [
     support,

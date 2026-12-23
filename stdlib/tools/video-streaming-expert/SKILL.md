@@ -8,6 +8,7 @@ description: >-
   Protocols, Adaptive Bitrate Streaming, FFmpeg Video Transcoding, or Node.js Streaming
   Server.
 category: tools
+license: Apache-2.0
 tags:
   [
     video,

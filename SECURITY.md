@@ -101,11 +101,12 @@ Security updates are released as soon as possible after a vulnerability is confi
 
 ## Compliance
 
-PCL aims to help organizations meet compliance requirements. See:
-
-- [PCL Governance](GOVERNANCE/PCL_GOVERNANCE.md)
-- [Security Model](GOVERNANCE/PCL_SECURITY_MODEL.md)
-- [Compliance Quick Reference](GOVERNANCE/COMPLIANCE_QUICK_REFERENCE.md)
+PCL makes no system compliant; it provides mechanisms whose evidence is
+verifiable. It holds no certification and claims conformance to no standard or
+regulation. The mechanisms that exist, and their limits, are listed under
+[Standards and compliance](docs/FEATURES.md#standards-and-compliance), and
+[what PCL implements of common engineering practice](docs/STANDARDS-COMPLIANCE.md)
+is stated there without certification.
 
 ## Contact
 

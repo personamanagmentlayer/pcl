@@ -8,6 +8,7 @@ description: >-
   task involves Type System, Array Programming, Installation and Setup, or Multiple
   Dispatch Fundamentals.
 category: languages
+license: Apache-2.0
 tags:
   [
     julia,

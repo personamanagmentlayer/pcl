@@ -7,6 +7,7 @@ description: >-
   automation, or when the task involves CI/CD Fundamentals, Pipeline Design, Workflow
   Basics, or Docker Build and Push.
 category: devops
+license: Apache-2.0
 tags:
   [cicd, github-actions, jenkins, gitlab-ci, deployment, automation, pipeline]
 allowed-tools:

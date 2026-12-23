@@ -4,34 +4,40 @@
  * Search for skills in the registry with advanced filters
  */
 
-import { createRegistry } from '../../config/registry';
-import { createSkillRegistry } from '../../../registry/skill-registry';
+import { openRegistryOrExit } from '../../config/registry.js';
+import { createSkillRegistry } from '../../../registry/skill-registry.js';
 import type {
   SkillSearchFilters,
   SkillCategory,
   SkillComplexity,
-} from '../../../registry/skill-metadata';
+} from '../../../registry/skill-metadata.js';
 import {
   formatOutput,
   formatError,
-  type OutputFormat,
-} from '../../utils/output';
+  type CliOutputFormat,
+} from '../../utils/output.js';
 
 export interface SkillSearchOptions {
   backend?: string;
   category?: SkillCategory;
   tools?: string;
   complexity?: SkillComplexity;
-  minRating?: number;
   tags?: string;
   limit?: number;
   offset?: number;
-  format?: OutputFormat;
-  trending?: boolean;
+  format?: CliOutputFormat;
 }
 
 /**
- * Search for skills in the registry
+ * Search for skills in the registry.
+ *
+ * Two options this command used to offer are gone, and so are the filter fields
+ * behind them. `--trending-only` set `trendingOnly`, which nothing read.
+ * `--min-rating` set `minRating`, which was read — against `metadata.rating`, a
+ * field no code path in this repository writes — so every skill scored 0, every
+ * skill was dropped, and the user got an empty page indistinguishable from
+ * "nothing matches your query". A flag a user can type is a promise; one that
+ * can only hide results is worse than no flag.
  */
 export async function skillSearchCommand(
   query: string,
@@ -42,17 +48,15 @@ export async function skillSearchCommand(
     category,
     tools,
     complexity,
-    minRating,
     tags,
     limit = 20,
     offset = 0,
     format = 'table',
-    trending,
   } = options;
 
   try {
     // Connect to registry
-    const registry = await createRegistry(backend);
+    const registry = await openRegistryOrExit(backend, 'search for skills');
     const skillRegistry = createSkillRegistry(registry);
 
     // Build filters
@@ -70,20 +74,16 @@ export async function skillSearchCommand(
       filters.complexity = complexity;
     }
 
-    if (minRating !== undefined) {
-      filters.minRating = minRating;
-    }
-
     if (tags) {
       filters.tags = tags.split(',').map((t) => t.trim());
     }
 
-    if (trending) {
-      filters.trendingOnly = true;
-    }
-
     // Execute search
-    console.log(`Searching for skills: "${query || '(all)'}"`);
+    console.log(
+      query.trim() === ''
+        ? 'Listing published skills by name'
+        : `Searching for skills: "${query}"`
+    );
     if (Object.keys(filters).length > 0) {
       console.log('Filters:', JSON.stringify(filters, null, 2));
     }
@@ -115,8 +115,9 @@ export async function skillSearchCommand(
         tools:
           r.metadata.tools.slice(0, 3).join(', ') +
           (r.metadata.tools.length > 3 ? '...' : ''),
-        rating: r.metadata.rating ? `${r.metadata.rating.toFixed(1)}/5` : 'N/A',
-        relevance: `${(r.relevance * 100).toFixed(0)}%`,
+        ...(r.relevance === undefined
+          ? {}
+          : { relevance: `${(r.relevance * 100).toFixed(0)}%` }),
       }));
 
       console.log(formatOutput(displayData, format));

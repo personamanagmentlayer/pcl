@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://www.opengroup.org/xsd/archimate/3.0/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" identifier="m">
+  <name xml:lang="en">Legacy export</name>
+  <elements>
+    <element identifier="a" xsi:type="ApplicationComponent"><name xml:lang="en">CRM</name></element>
+  </elements>
+</model>

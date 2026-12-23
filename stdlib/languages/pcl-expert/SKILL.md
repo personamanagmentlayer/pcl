@@ -1,6 +1,6 @@
 ---
 name: pcl-expert
-version: 1.1.0
+version: 1.2.1
 description: >-
   Expert in Persona Control Language (PCL) - language design, compiler architecture,
   runtime systems, and ecosystem development. Use when the user mentions persona control
@@ -8,6 +8,7 @@ description: >-
   task involves Language Design & Specification, Compiler Architecture, Language Server
   Protocol, or Model Context Protocol.
 category: languages
+license: Apache-2.0
 tags:
   [
     pcl,
@@ -38,74 +39,105 @@ allowed-tools:
 
 Master expert in **Persona Control Language (PCL)** - a domain-specific programming language and compiler for AI persona management. Comprehensive expertise in language design, compiler architecture, runtime execution, tooling ecosystem, and standards compliance.
 
+## Core Concepts
+
+PCL is a declarative configuration language for AI personas, compiled in strict
+phases — lexer → parser → semantic analyzer → codegen — to five targets: system
+prompt, TypeScript, JSON, YAML, Markdown. It **mediates** a model invocation it
+never performs, and names nothing to execute: there is no syntax for it (ADR-013).
+The host registers the verifiers, providers, skill fragments and capabilities.
+
+- **A persona is eleven properties and three blocks**: `intent`, `tone`,
+  `depth`, `verbosity`, `output_format`, `tier`, `temperature`, `max_tokens`,
+  `prompt_cache`, `max_capability_rounds` and `provider`, plus `skills`,
+  `constraints` and `tags`. That is everything the runtime applies.
+  `provider:` names the **single** source the persona runs on; `providers { }`
+  declares several — a chain, a route or an ensemble. Declaring both is
+  refused (ADR-023).
+  `model:` is **not** applied: a model id in a file pins the persona to one
+  vendor's catalogue, so the host maps a `tier` instead. A persona may also be written as an ARAL `aral.persona.v1`
+  manifest: PCL validates every section and acts on few, and
+  `/persona explain <Name>` prints per key whether PCL **applies** a key or
+  merely **carries** it. (It is a session command — `pcl cmd "/persona
+explain P"` or the REPL — not a `pcl explain` sub-command, which does not
+  exist.) PCL claims **no
+  ARAL conformance profile** (ADR-004 + Amendment A1).
+- **A constraint is guidance until an author writes the arrow.** `"never leak a
+credential" -> secrets` binds the sentence to a contract — a name in `verify { }`
+  bound to a host verifier (E_SEMANTIC_025 if unbound) — which refuses the output.
+  PCL never infers a verifier from prose. Expression constraints are checked by the
+  compiler against literals; what it cannot check is reported as not enforced
+  (E_SEMANTIC_014) instead of presented as a rule.
+- **Iteration is bounded at compile time.** `A <->(N) B` and `loop Step times N`
+  take N in 1..100 — missing is E_SEMANTIC_011, out of range E_SEMANTIC_012 — so
+  the worst-case number of model calls is readable before the run.
+- **Composition and inheritance are separate.** `requires(...)` unions skill
+  fragments with attribution, monotonically on checks: a fragment adds a contract
+  binding, never replaces one (E_SEMANTIC_028), and never widens a tool policy.
+  `extends` takes a single parent and inherits values but **never the contract**:
+  every contract name the parent binds, the child must bind itself
+  (E_SEMANTIC_033) — a child of a governed persona cannot be ungoverned.
+  `implements` requires a shape and provides nothing (E_SEMANTIC_035).
+- **A capability carries a shape, never an implementation.** Arguments and results
+  are validated against `input`/`output` in both directions with no coercion, an
+  unknown field refuses, a result re-enters the prompt sanitized as data, the audit
+  records digests only, and `max_capability_rounds` (1-10, default 1) bounds the
+  loop; reaching it while the model is still asking **fails closed**.
+- **Failure is declarative and fail-closed**: retry with backoff, `on_failure:
+escalate`, `fallback`, `timeout`, `when`, over a seven-class error taxonomy; a
+  gate failure is never retried nor fallen back.
+- **Execution is reproducible**: the cast is fixed at start, provider routing
+  breaks ties by declaration order, and `pcl eval` replays offline with no key.
+
 ## Advanced Features
 
-### Adaptive Intelligence (Phase 1.2)
+### What the runtime does for cost, quality and resilience
 
-```typescript
-// Learning and optimization systems
-interface AdaptiveIntelligence {
-  // Memory management
-  memory: {
-    store: MemoryStorage;
-    manager: MemoryManager;
-    knowledgeSharing: KnowledgeSharing;
-  };
+PCL has no adaptive-intelligence layer, and the choice is deliberate rather than
+pending. An earlier design described one — learned routing, dynamic weight
+adjustment, confidence-driven decisions — and it was **removed on 2026-10-07**:
+behaviour that changes with accumulated history is non-reproducible by
+construction, and reproducibility is the property the whole governed-execution
+design rests on. A run's cast is fixed at start, `pcl eval` replays offline with
+no key, gates produce SHA-256 evidence, and ADR-011 refused weighted traffic
+splitting for exactly this reason. ADR-012 then made a persona's identity
+signable — a signature over an artefact whose effective behaviour drifts would
+attest to nothing.
 
-  // Analytics and insights
-  analytics: {
-    performanceTracker: PerformanceTracker;
-    trendAnalyzer: TrendAnalyzer;
-    analyticsStore: AnalyticsStore;
-  };
+What exists instead, declared in the file and enforced:
 
-  // Intelligent routing
-  routing: {
-    router: IntelligentRouter;
-    taskClassifier: TaskClassifier;
-  };
+```pcl
+persona Auditor {
+  intent: "review a diff"
+  prompt_cache: true        // cache the system prompt; priced read vs write
 
-  // Response caching
-  cache: {
-    responseCache: ResponseCache;
-    semanticMatcher: SemanticMatcher;
-  };
+  providers {               // ADR-011: one of three mechanisms
+    anthropic, openai       // a fallback chain — resilience, x1
+    order: fastest          // or route: cost | quality | latency
+    retries: 2              // or fuse: judge(P) / weighted_vote(...)
+  }
 
-  // A/B testing
-  experiments: {
-    manager: ExperimentManager;
-    variantSelector: VariantSelector;
-    resultsAnalyzer: ResultsAnalyzer;
-  };
-
-  // Confidence scoring
-  confidence: {
-    scorer: ConfidenceScorer;
-    signalCollector: SignalCollector;
-    calibration: CalibrationEngine;
-  };
-
-  // Context management
-  context: {
-    windowManager: ContextWindowManager;
-    deduplication: Deduplication;
-    prioritization: Prioritization;
-    threading: Threading;
-  };
-
-  // Escalation management
-  escalation: {
-    manager: EscalationManager;
-    triggers: EscalationTriggers;
-  };
-
-  // Team optimization
-  teams: {
-    outcomeTracker: OutcomeTracker;
-    weightAdapter: WeightAdapter;
-  };
+  verify { secrets: "output.no-secrets" }   // a contract, fail-closed
 }
 ```
+
+`tier` (the host's model-and-provider pairing) and `providers { }` (a
+declared provider choice) are mutually exclusive on the same persona —
+`E_SEMANTIC_046` refuses the combination, because it is a decidable conflict
+about who picks the provider, not a precedence to resolve silently at load.
+
+- **Cost**: `tier`, `prompt_cache` with read/write pricing, per-persona cost and
+  token analytics on the event stream, and `tokenBudget` on the runtime —
+  cumulative, fail-closed, refusing a call on its worst case **before** the
+  provider is reached.
+- **Quality**: a `verify { }` contract decided by a verifier, not by a score;
+  `weighted_vote` for a multi-model decision whose tally is recorded and
+  checkable; a judge persona under its own contract.
+- **Resilience**: a declared fallback chain, `retry` with backoff and jitter,
+  `on_failure: escalate(P, N)`, `timeout`, and a 7-class failure taxonomy whose
+  matrix decides retry / escalate / fallback.
+- **Measurement** rather than adaptation: `pcl eval` is the offline harness, and
+  comparing two strategies belongs there — between runs, not per request.
 
 ### HTTP Registry Server
 
@@ -193,90 +225,9 @@ const cli = {
 
 ## PCL Language Examples
 
-### Basic Persona Declaration
-
-```pcl
-persona TYPESCRIPT_EXPERT {
-  description: "Expert in TypeScript development"
-  skills: [
-    "typescript-advanced",
-    "type-system-design",
-    "compiler-api",
-    "testing-frameworks"
-  ]
-  provider: "anthropic:claude-3-5-sonnet"
-  temperature: 0.7
-  maxTokens: 4096
-}
-```
-
-### Team Composition
-
-```pcl
-team CODE_REVIEW_TEAM {
-  description: "Comprehensive code review team"
-  personas: [
-    TYPESCRIPT_EXPERT,
-    SECURITY_EXPERT,
-    PERFORMANCE_EXPERT
-  ]
-  mergeMode: "consensus"
-  weights: {
-    TYPESCRIPT_EXPERT: 0.5,
-    SECURITY_EXPERT: 0.3,
-    PERFORMANCE_EXPERT: 0.2
-  }
-}
-```
-
-### Workflow Orchestration
-
-```pcl
-workflow CODE_REVIEW_WORKFLOW {
-  description: "Automated code review process"
-
-  step ANALYZE {
-    persona: TYPESCRIPT_EXPERT
-    input: file("src/components/Button.tsx")
-    output: "analysis"
-  }
-
-  step SECURITY_CHECK {
-    persona: SECURITY_EXPERT
-    input: $analysis
-    output: "security_report"
-  }
-
-  step FINAL_REVIEW {
-    team: CODE_REVIEW_TEAM
-    input: {
-      analysis: $analysis,
-      security: $security_report
-    }
-    output: "final_verdict"
-  }
-}
-```
-
-### Skill Declaration
-
-```pcl
-skill RUST_EXPERT {
-  name: "rust-expert"
-  version: "1.0.0"
-  category: "languages"
-  description: "Expert in Rust programming"
-
-  capabilities: [
-    "memory-safety",
-    "concurrency",
-    "zero-cost-abstractions",
-    "trait-system"
-  ]
-
-  tools: ["Read", "Write", "Execute", "Debug"]
-}
-```
+Persona, team, workflow and skill declarations, with the exact diagnostic
+codes refused forms trigger: see
+[references/EXAMPLES.md](references/EXAMPLES.md).
 
 ## Anti-Patterns
 
@@ -414,7 +365,7 @@ Detailed material lives alongside this skill and is read on demand:
 - **GitHub Repository**: <https://github.com/personamanagmentlayer/pcl>
 - **Language Specification**: [docs/reference/LANGUAGE.md](../../../docs/reference/LANGUAGE.md)
 - **Compiler Design**: [docs/HOW_PCL_WORKS.md](../../../docs/HOW_PCL_WORKS.md)
-- **Runtime Systems**: [docs/SKILL_RUNTIME.md](../../../docs/SKILL_RUNTIME.md)
+- **Runtime Systems**: [docs/skills/SKILL_RUNTIME.md](../../../docs/skills/SKILL_RUNTIME.md)
 - **LSP Implementation**: [docs/guides/VSCODE-SETUP.md](../../../docs/guides/VSCODE-SETUP.md)
 
 ### Learning Resources
@@ -445,6 +396,22 @@ Detailed material lives alongside this skill and is read on demand:
 
 ## Version History
 
+- **v1.2.1** (2026-10-08): corrects the count in the v1.2.0 note below.
+  **Five** named types never existed — `IntelligentRouter`, `SignalCollector`,
+  `CalibrationEngine`, `ContextWindowManager`, `EscalationTriggers` — and
+  `TrendAnalyzer` **did** exist (`src/runtime/analytics/trend-analyzer.ts`, a
+  class with 26 tests); it went with the analytics module. The earlier note
+  listed six names under the word "five" and put `TrendAnalyzer` among them: the
+  existence check had been run against the tree _after_ the module was already
+  deleted, so it reported absent what was merely gone.
+- **v1.2.0** (2026-10-07): corrected the adaptive-intelligence section. It
+  described an `AdaptiveIntelligence` interface of nine sub-systems in which
+  several named types never existed (see v1.2.1 for the exact list), and four of
+  the modules behind it were removed the same day because adaptive behaviour is
+  non-reproducible by construction. Replaced by what the runtime actually does
+  for cost, quality and resilience — `tier`, `prompt_cache`, `tokenBudget`, the
+  `providers { }` mechanisms of ADR-011, the `verify { }` contract, and
+  `pcl eval` as the place where strategies are compared.
 - **v1.0.0** (2026-01-31): Initial PCL Expert skill
   - Comprehensive compiler architecture coverage
   - Runtime systems and execution engine
@@ -458,7 +425,6 @@ Detailed material lives alongside this skill and is read on demand:
 
 ## Maintenance
 
-**Status**: ✅ Active
-**Last Updated**: 2026-01-31
+**Last Updated**: 2026-10-10
 **Maintainer**: PCL Core Team
-**License**: MIT
+**License**: Apache-2.0

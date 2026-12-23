@@ -5,9 +5,247 @@
 
 /* eslint-disable no-useless-escape */
 
+import {
+  COMMAND_ALIASES,
+  COMMANDS,
+  OPTIONS,
+  isGroup,
+  optionUses,
+  type CommandGroup,
+  type CommandSpec,
+} from '../surface.js';
+
 export interface CompletionOptions {
   shell?: 'bash' | 'zsh' | 'fish' | 'powershell';
   verbose?: boolean;
+}
+
+/**
+ * Every top-level command of `pcl`, aliases included, since typing one must
+ * complete too, with the line each shell shows next to it.
+ *
+ * The descriptions are the only hand-written part of the four scripts below:
+ * sub-commands, options and closed value sets come from `../surface.ts`, the
+ * table `parseArgv` reads, so a script cannot offer what the command line
+ * refuses. They used to be four hand-kept lists, and had drifted: none
+ * offered `eval`, `cmd`, `keygen`, `sign` or `verify`, `pcl skill` completed
+ * five of its fourteen sub-commands, and `--recursive` was offered long
+ * after it stopped doing anything. `tests/cli/commands/completion-dispatch
+ * .test.ts` fails when these names and the table differ.
+ *
+ * Descriptions carry no quote and no colon: zsh splits on `:` and every shell
+ * here quotes them with `'` or `"`.
+ */
+export const COMPLETION_COMMANDS: readonly {
+  readonly name: string;
+  readonly description: string;
+  /** Its first argument is a `.pcl` file. */
+  readonly pclFile?: true;
+}[] = [
+  {
+    name: 'parse',
+    description: 'Parse a PCL file and show AST',
+    pclFile: true,
+  },
+  { name: 'lex', description: 'Tokenize a PCL file', pclFile: true },
+  {
+    name: 'tokenize',
+    description: 'Tokenize a PCL file (same as lex)',
+    pclFile: true,
+  },
+  { name: 'check', description: 'Type check PCL files', pclFile: true },
+  { name: 'gen', description: 'Generate code from a PCL file', pclFile: true },
+  {
+    name: 'generate',
+    description: 'Generate code from a PCL file (same as gen)',
+    pclFile: true,
+  },
+  {
+    name: 'run',
+    description: 'Run a workflow with a provider from the environment',
+    pclFile: true,
+  },
+  { name: 'eval', description: 'Run an offline evaluation suite' },
+  { name: 'fit', description: 'Fit a pinned table from recorded observations' },
+  { name: 'table', description: 'Compare pinned tables' },
+  { name: 'experiment', description: 'Report on an experiment' },
+  { name: 'fmt', description: 'Format a PCL file', pclFile: true },
+  {
+    name: 'stamp',
+    description: 'Write the modified date in a persona meta block',
+    pclFile: true,
+  },
+  {
+    name: 'format',
+    description: 'Format a PCL file (same as fmt)',
+    pclFile: true,
+  },
+  { name: 'repl', description: 'Start an interactive session', pclFile: true },
+  { name: 'cmd', description: 'Run one persona command and exit' },
+  { name: 'init', description: 'Initialize a new PCL project' },
+  { name: 'build', description: 'Build the project described by pcl.json' },
+  { name: 'install', description: 'Install dependencies' },
+  { name: 'registry', description: 'Registry management' },
+  { name: 'skill', description: 'Skill management' },
+  {
+    name: 'serve',
+    description: 'Serve personas over MCP, or the HTTP registry',
+  },
+  { name: 'completion', description: 'Generate a shell completion script' },
+  { name: 'audit', description: 'Verify, seal or purge a sealed audit log' },
+  { name: 'keygen', description: 'Generate signing key pairs' },
+  { name: 'sign', description: 'Sign every persona in a file', pclFile: true },
+  {
+    name: 'verify',
+    description: 'Check a file against its signature',
+    pclFile: true,
+  },
+  { name: 'version', description: 'Show version information' },
+  { name: 'help', description: 'Show help' },
+];
+
+/** The line shown next to each sub-command, by command. Same rules. */
+export const SUBCOMMAND_DESCRIPTIONS: Readonly<
+  Record<string, Readonly<Record<string, string>>>
+> = {
+  audit: {
+    verify: 'Verify a sealed audit log',
+    seal: 'Sign the head of an audit log',
+    purge: 'Apply the retention an audit log declares',
+  },
+  registry: {
+    init: 'Initialize a new registry database',
+    create: 'Create artifact from PCL file',
+    search: 'Search for artifacts',
+    list: 'List all artifacts',
+    info: 'Show artifact details',
+    publish: 'Publish an artifact',
+    delete: 'Delete an artifact',
+    restore: 'Restore a soft-deleted artifact',
+    reindex: 'Rebuild the search index',
+    yank: 'Withdraw a version from new installs',
+    account: 'List or delete the HTTP server accounts',
+    report: 'Read or resolve abuse reports on artifacts',
+    org: 'Show or set who publishes under an organisation',
+    audit: 'Read or purge the registry audit trail',
+    export: 'Export a registry to a file',
+    import: 'Import a file into a registry',
+  },
+  skill: {
+    create: 'Write a new SKILL.md from a template',
+    wizard: 'Interactive skill creation',
+    import: 'Import skill from SKILL.md format',
+    export: 'Export skill to SKILL.md format',
+    convert: 'Convert between SKILL.md and .pcl without loss',
+    sync: 'Keep two files of one skill the same skill',
+    stats: 'Registry figures for a published skill',
+    report: 'Where to file an abuse report on a skill',
+    validate: 'Validate skill against specification',
+    lint: 'Lint a skill for quality',
+    compile: 'Compile a skill and print its hash',
+    optimize: 'Rewrite a skill to spend fewer tokens',
+    test: 'Check the examples and dependencies of a skill',
+    list: 'List all discovered skills',
+    info: 'Show detailed skill information',
+    install: 'Install a skill from the registry or stdlib',
+    publish: 'Publish a skill',
+    search: 'Search published skills',
+  },
+  serve: {
+    mcp: 'Serve a PCL file to an MCP client over stdio',
+    http: 'Start the HTTP registry server',
+  },
+  table: {
+    diff: 'Show what a new pinned table decides differently',
+  },
+  experiment: {
+    report: 'Compare the arms of an experiment from its observations',
+  },
+};
+
+const COMMAND_NAMES = COMPLETION_COMMANDS.map((c) => c.name);
+const PCL_FILE_COMMANDS = COMPLETION_COMMANDS.filter((c) => c.pclFile).map(
+  (c) => c.name
+);
+
+const TABLE: Readonly<Record<string, CommandSpec | CommandGroup>> = COMMANDS;
+
+const GROUPS: readonly [string, CommandGroup][] = Object.entries(TABLE).filter(
+  (entry): entry is [string, CommandGroup] => isGroup(entry[1])
+);
+
+/** A command, or a sub-command, as the words that name it. */
+interface CompletionPath {
+  /** `run`, `registry list`. */
+  readonly key: string;
+  /** The first word and its aliases: `lex`, `tokenize`. */
+  readonly heads: readonly string[];
+  readonly sub?: string;
+  readonly spec: CommandSpec;
+}
+
+const PATHS: readonly CompletionPath[] = Object.entries(TABLE).flatMap(
+  ([name, spec]): CompletionPath[] => {
+    const heads = [
+      name,
+      ...Object.keys(COMMAND_ALIASES).filter(
+        (alias) => COMMAND_ALIASES[alias] === name
+      ),
+    ];
+    return isGroup(spec)
+      ? Object.entries(spec.subcommands).map(([sub, subSpec]) => ({
+          key: `${name} ${sub}`,
+          heads,
+          sub,
+          spec: subSpec,
+        }))
+      : [{ key: name, heads, spec }];
+  }
+);
+
+/** The spellings a command path takes, short before long, `--no-color` last. */
+function optionWords(spec: CommandSpec): string[] {
+  return [
+    ...[...optionUses(spec).keys()].flatMap((long) => {
+      const short = OPTIONS[long]!.short;
+      return short ? [short, long] : [long];
+    }),
+    '--no-color',
+  ];
+}
+
+/** The options of a command path whose values form a closed set. */
+function valueSets(
+  spec: CommandSpec
+): { spellings: string[]; values: readonly string[] }[] {
+  return [...optionUses(spec)]
+    .filter((entry): entry is [string, readonly string[]] => !!entry[1])
+    .map(([long, values]) => {
+      const short = OPTIONS[long]!.short;
+      return { spellings: short ? [short, long] : [long], values };
+    });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  bash
+// ─────────────────────────────────────────────────────────────────────────────
+
+function bashPathCase(path: CompletionPath): string {
+  const pattern = path.sub
+    ? `"${path.heads[0]} ${path.sub}"`
+    : path.heads.map((head) => `"${head}"`).join('|');
+  const values = valueSets(path.spec)
+    .map(
+      ({ spellings, values: set }) =>
+        `        ${spellings.join('|')}) COMPREPLY=( \$(compgen -W "${set.join(' ')}" -- \${cur}) ); return 0 ;;`
+    )
+    .join('\n');
+  return `    ${pattern})
+      case "\${prev}" in
+${values}
+      esac
+      opts="${optionWords(path.spec).join(' ')}"
+      ;;`;
 }
 
 const BASH_COMPLETION = `# PCL bash completion
@@ -15,96 +253,53 @@ const BASH_COMPLETION = `# PCL bash completion
 # source <(pcl completion --shell bash)
 
 _pcl_completion() {
-  local cur prev opts
+  local cur prev opts path
   COMPREPLY=()
   cur="\${COMP_WORDS[COMP_CWORD]}"
   prev="\${COMP_WORDS[COMP_CWORD-1]}"
 
   # Main commands
-  local commands="parse lex check fmt gen run repl init build install registry skill version help completion"
+  local commands="${COMMAND_NAMES.join(' ')}"
 
-  # Registry subcommands
-  local registry_cmds="init create search list info publish delete"
+${GROUPS.map(([name, group]) => `  local ${name}_cmds="${Object.keys(group.subcommands).join(' ')}"`).join('\n')}
 
-  # Skill subcommands
-  local skill_cmds="import export validate list info"
-
-  # Options
-  local opts="-o --output -f --format -t --target -q --quiet -v --verbose --no-color --strict"
-  local registry_opts="--backend --db --publish --force --purge --host --port --database --user --password"
-  local skill_opts="--spec --recursive --format"
-  local project_opts="--config --watch --save --save-dev --production"
-
-  # If we're completing after 'registry', show registry subcommands
-  if [[ \${COMP_WORDS[1]} == "registry" ]] && [[ \${COMP_CWORD} -eq 2 ]]; then
-    COMPREPLY=( \$(compgen -W "\${registry_cmds}" -- \${cur}) )
-    return 0
-  fi
-
-  # If we're completing after 'skill', show skill subcommands
-  if [[ \${COMP_WORDS[1]} == "skill" ]] && [[ \${COMP_CWORD} -eq 2 ]]; then
-    COMPREPLY=( \$(compgen -W "\${skill_cmds}" -- \${cur}) )
-    return 0
-  fi
-
-  # If we're completing after 'completion', show shell types
-  if [[ \${COMP_WORDS[1]} == "completion" ]] && [[ \${prev} == "--shell" ]]; then
-    COMPREPLY=( \$(compgen -W "bash zsh fish powershell" -- \${cur}) )
-    return 0
-  fi
-
-  # Complete file paths for commands that need files
-  case "\${prev}" in
-    parse|lex|check|fmt|gen|run)
-      COMPREPLY=( \$(compgen -f -X '!*.pcl' -- \${cur}) )
-      return 0
-      ;;
-    -o|--output|--db|--config)
-      COMPREPLY=( \$(compgen -f -- \${cur}) )
-      return 0
-      ;;
-    -f|--format)
-      COMPREPLY=( \$(compgen -W "json yaml table pretty list agentskills claude-code pcl" -- \${cur}) )
-      return 0
-      ;;
-    -t|--target)
-      COMPREPLY=( \$(compgen -W "prompt typescript javascript json markdown yaml" -- \${cur}) )
-      return 0
-      ;;
-    --backend)
-      COMPREPLY=( \$(compgen -W "memory json-file sqlite postgres" -- \${cur}) )
-      return 0
-      ;;
-    --spec)
-      COMPREPLY=( \$(compgen -W "agentskills claude-code" -- \${cur}) )
-      return 0
-      ;;
-  esac
-
-  # If it starts with -, complete with options
-  if [[ \${cur} == -* ]]; then
-    case "\${COMP_WORDS[1]}" in
-      registry)
-        COMPREPLY=( \$(compgen -W "\${opts} \${registry_opts}" -- \${cur}) )
-        ;;
-      skill)
-        COMPREPLY=( \$(compgen -W "\${opts} \${skill_opts}" -- \${cur}) )
-        ;;
-      build|install|init)
-        COMPREPLY=( \$(compgen -W "\${opts} \${project_opts}" -- \${cur}) )
-        ;;
-      *)
-        COMPREPLY=( \$(compgen -W "\${opts}" -- \${cur}) )
-        ;;
-    esac
-    return 0
-  fi
-
-  # If we're on the first word, complete with main commands
+  # On the first word, complete with main commands
   if [[ \${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( \$(compgen -W "\${commands}" -- \${cur}) )
     return 0
   fi
+
+  path="\${COMP_WORDS[1]}"
+  case "\${COMP_WORDS[1]}" in
+${GROUPS.map(
+  ([name]) => `    ${name})
+      if [[ \${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( \$(compgen -W "\${${name}_cmds}" -- \${cur}) )
+        return 0
+      fi
+      path="${name} \${COMP_WORDS[2]}"
+      ;;`
+).join('\n')}
+  esac
+
+  opts="--no-color"
+  case "\${path}" in
+${PATHS.map(bashPathCase).join('\n')}
+  esac
+
+  # If it starts with -, complete with the options of this command
+  if [[ \${cur} == -* ]]; then
+    COMPREPLY=( \$(compgen -W "\${opts}" -- \${cur}) )
+    return 0
+  fi
+
+  # The file of a command that reads PCL
+  case "\${prev}" in
+    ${PCL_FILE_COMMANDS.join('|')})
+      COMPREPLY=( \$(compgen -f -X '!*.pcl' -- \${cur}) )
+      return 0
+      ;;
+  esac
 
   # Default to file completion
   COMPREPLY=( \$(compgen -f -- \${cur}) )
@@ -114,48 +309,47 @@ _pcl_completion() {
 complete -F _pcl_completion pcl
 `;
 
+// ─────────────────────────────────────────────────────────────────────────────
+//  zsh
+// ─────────────────────────────────────────────────────────────────────────────
+
+function zshPathCase(path: CompletionPath): string {
+  const pattern = path.sub
+    ? `'${path.heads[0]} ${path.sub}'`
+    : path.heads.map((head) => `'${head}'`).join('|');
+  const values = valueSets(path.spec)
+    .map(
+      ({ spellings, values: set }) =>
+        `            ${spellings.join('|')}) compadd -- ${set.join(' ')}; return ;;`
+    )
+    .join('\n');
+  return `        ${pattern})
+          case $words[CURRENT-1] in
+${values}
+          esac
+          opts=(${optionWords(path.spec).join(' ')})
+          ;;`;
+}
+
 const ZSH_COMPLETION = `#compdef pcl
 # PCL zsh completion
 # Add to ~/.zshrc:
 # source <(pcl completion --shell zsh)
 
 _pcl() {
-  local -a commands registry_cmds skill_cmds
+  local -a commands ${GROUPS.map(([name]) => `${name}_cmds`).join(' ')} opts
+  local path
   commands=(
-    'parse:Parse a PCL file and show AST'
-    'lex:Tokenize a PCL file'
-    'check:Type check a PCL file'
-    'fmt:Format a PCL file'
-    'gen:Generate code from a PCL file'
-    'run:Load and run a PCL file'
-    'repl:Start interactive REPL'
-    'init:Initialize a new PCL project'
-    'build:Build PCL project'
-    'install:Install dependencies'
-    'registry:Registry management commands'
-    'skill:Skill management commands'
-    'completion:Generate shell completion script'
-    'version:Show version information'
-    'help:Show help message'
+${COMPLETION_COMMANDS.map((c) => `    '${c.name}:${c.description}'`).join('\n')}
   )
-
-  registry_cmds=(
-    'init:Initialize a new registry database'
-    'create:Create artifact from PCL file'
-    'search:Search for artifacts'
-    'list:List all artifacts'
-    'info:Show artifact details'
-    'publish:Publish an artifact'
-    'delete:Delete an artifact'
-  )
-
-  skill_cmds=(
-    'import:Import skill from SKILL.md format'
-    'export:Export skill to SKILL.md format'
-    'validate:Validate skill against specification'
-    'list:List all discovered skills'
-    'info:Show detailed skill information'
-  )
+${GROUPS.map(
+  ([name, group]) => `
+  ${name}_cmds=(
+${Object.keys(group.subcommands)
+  .map((sub) => `    '${sub}:${SUBCOMMAND_DESCRIPTIONS[name]![sub]}'`)
+  .join('\n')}
+  )`
+).join('\n')}
 
   _arguments -C \\
     '1: :->command' \\
@@ -168,27 +362,30 @@ _pcl() {
       ;;
     subcommand)
       case $words[2] in
-        registry)
-          _describe 'registry subcommand' registry_cmds
-          ;;
-        skill)
-          _describe 'skill subcommand' skill_cmds
-          ;;
-        parse|lex|check|fmt|gen|run)
+${GROUPS.map(
+  ([name]) => `        ${name})
+          _describe '${name} subcommand' ${name}_cmds
+          ;;`
+).join('\n')}
+        ${PCL_FILE_COMMANDS.join('|')})
           _files -g '*.pcl'
           ;;
       esac
       ;;
     args)
+      path=$words[2]
       case $words[2] in
-        registry)
-          case $words[3] in
-            create)
-              _files -g '*.pcl'
-              ;;
-          esac
-          ;;
+        ${GROUPS.map(([name]) => name).join('|')}) path="$words[2] $words[3]" ;;
       esac
+      opts=(--no-color)
+      case $path in
+${PATHS.map(zshPathCase).join('\n')}
+      esac
+      if [[ $words[CURRENT] == -* ]]; then
+        compadd -- $opts
+      else
+        _files
+      fi
       ;;
   esac
 }
@@ -196,75 +393,68 @@ _pcl() {
 _pcl "$@"
 `;
 
+// ─────────────────────────────────────────────────────────────────────────────
+//  fish
+// ─────────────────────────────────────────────────────────────────────────────
+
+function fishCondition(path: CompletionPath): string {
+  const head = `__fish_seen_subcommand_from ${path.heads.join(' ')}`;
+  return path.sub
+    ? `${head}; and __fish_seen_subcommand_from ${path.sub}`
+    : head;
+}
+
+function fishOptions(path: CompletionPath): string[] {
+  const sets = new Map(
+    valueSets(path.spec).map(({ spellings, values }) => [
+      spellings.at(-1)!,
+      values,
+    ])
+  );
+  return [...optionUses(path.spec).keys()].map((long) => {
+    const spec = OPTIONS[long]!;
+    const short = spec.short ? ` -s ${spec.short.slice(1)}` : '';
+    const values = sets.get(long);
+    const value =
+      values !== undefined
+        ? ` -xa "${values.join(' ')}"`
+        : spec.value === 'none'
+          ? ''
+          : ' -r';
+    return `complete -c pcl -n "${fishCondition(path)}"${short} -l ${long.slice(2)}${value}`;
+  });
+}
+
 const FISH_COMPLETION = `# PCL fish completion
 # Add to ~/.config/fish/completions/pcl.fish
 
 # Main commands
-complete -c pcl -f -n "__fish_use_subcommand" -a "parse" -d "Parse a PCL file and show AST"
-complete -c pcl -f -n "__fish_use_subcommand" -a "lex" -d "Tokenize a PCL file"
-complete -c pcl -f -n "__fish_use_subcommand" -a "check" -d "Type check a PCL file"
-complete -c pcl -f -n "__fish_use_subcommand" -a "fmt" -d "Format a PCL file"
-complete -c pcl -f -n "__fish_use_subcommand" -a "gen" -d "Generate code from a PCL file"
-complete -c pcl -f -n "__fish_use_subcommand" -a "run" -d "Load and run a PCL file"
-complete -c pcl -f -n "__fish_use_subcommand" -a "repl" -d "Start interactive REPL"
-complete -c pcl -f -n "__fish_use_subcommand" -a "init" -d "Initialize a new PCL project"
-complete -c pcl -f -n "__fish_use_subcommand" -a "build" -d "Build PCL project"
-complete -c pcl -f -n "__fish_use_subcommand" -a "install" -d "Install dependencies"
-complete -c pcl -f -n "__fish_use_subcommand" -a "registry" -d "Registry management"
-complete -c pcl -f -n "__fish_use_subcommand" -a "skill" -d "Skill management"
-complete -c pcl -f -n "__fish_use_subcommand" -a "completion" -d "Generate shell completion"
-complete -c pcl -f -n "__fish_use_subcommand" -a "version" -d "Show version"
-complete -c pcl -f -n "__fish_use_subcommand" -a "help" -d "Show help"
+${COMPLETION_COMMANDS.map((c) => `complete -c pcl -f -n "__fish_use_subcommand" -a "${c.name}" -d "${c.description}"`).join('\n')}
 
-# Registry subcommands
-complete -c pcl -f -n "__fish_seen_subcommand_from registry" -a "init" -d "Initialize registry"
-complete -c pcl -f -n "__fish_seen_subcommand_from registry" -a "create" -d "Create artifact"
-complete -c pcl -f -n "__fish_seen_subcommand_from registry" -a "search" -d "Search artifacts"
-complete -c pcl -f -n "__fish_seen_subcommand_from registry" -a "list" -d "List artifacts"
-complete -c pcl -f -n "__fish_seen_subcommand_from registry" -a "info" -d "Show details"
-complete -c pcl -f -n "__fish_seen_subcommand_from registry" -a "publish" -d "Publish artifact"
-complete -c pcl -f -n "__fish_seen_subcommand_from registry" -a "delete" -d "Delete artifact"
+# Subcommands
+${GROUPS.flatMap(([name, group]) =>
+  Object.keys(group.subcommands).map(
+    (sub) =>
+      `complete -c pcl -f -n "__fish_seen_subcommand_from ${name}" -a "${sub}" -d "${SUBCOMMAND_DESCRIPTIONS[name]![sub]}"`
+  )
+).join('\n')}
 
-# Skill subcommands
-complete -c pcl -f -n "__fish_seen_subcommand_from skill" -a "import" -d "Import skill"
-complete -c pcl -f -n "__fish_seen_subcommand_from skill" -a "export" -d "Export skill"
-complete -c pcl -f -n "__fish_seen_subcommand_from skill" -a "validate" -d "Validate skill"
-complete -c pcl -f -n "__fish_seen_subcommand_from skill" -a "list" -d "List skills"
-complete -c pcl -f -n "__fish_seen_subcommand_from skill" -a "info" -d "Show skill info"
-
-# Global options
-complete -c pcl -s o -l output -d "Output file" -r
-complete -c pcl -s f -l format -d "Output format" -xa "json yaml table pretty list"
-complete -c pcl -s t -l target -d "Generation target" -xa "prompt typescript javascript json markdown"
-complete -c pcl -s q -l quiet -d "Suppress output"
-complete -c pcl -s v -l verbose -d "Verbose output"
+# Every command
 complete -c pcl -l no-color -d "Disable colors"
-complete -c pcl -l strict -d "Strict type checking"
 
-# Registry options
-complete -c pcl -n "__fish_seen_subcommand_from registry" -l backend -xa "memory json-file sqlite postgres" -d "Backend type"
-complete -c pcl -n "__fish_seen_subcommand_from registry" -l db -d "Database path" -r
-complete -c pcl -n "__fish_seen_subcommand_from registry" -l publish -d "Publish after creation"
-complete -c pcl -n "__fish_seen_subcommand_from registry" -l force -d "Force operation"
-complete -c pcl -n "__fish_seen_subcommand_from registry" -l purge -d "Permanently delete"
-
-# Skill options
-complete -c pcl -n "__fish_seen_subcommand_from skill" -l spec -xa "agentskills claude-code" -d "Specification"
-complete -c pcl -n "__fish_seen_subcommand_from skill" -l recursive -d "Process directories recursively"
-
-# Project options
-complete -c pcl -n "__fish_seen_subcommand_from init build install" -l config -d "Path to pcl.json" -r
-complete -c pcl -n "__fish_seen_subcommand_from build" -l watch -d "Watch for changes"
-complete -c pcl -n "__fish_seen_subcommand_from install" -l save -d "Save to dependencies"
-complete -c pcl -n "__fish_seen_subcommand_from install" -l save-dev -d "Save to devDependencies"
-complete -c pcl -n "__fish_seen_subcommand_from install" -l production -d "Skip devDependencies"
-
-# Completion shell option
-complete -c pcl -n "__fish_seen_subcommand_from completion" -l shell -xa "bash zsh fish powershell" -d "Shell type"
+# The options of each command
+${PATHS.flatMap(fishOptions).join('\n')}
 
 # File completions
-complete -c pcl -n "__fish_seen_subcommand_from parse lex check fmt gen run" -xa "(__fish_complete_suffix .pcl)"
+complete -c pcl -n "__fish_seen_subcommand_from ${PCL_FILE_COMMANDS.join(' ')}" -xa "(__fish_complete_suffix .pcl)"
 `;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  PowerShell
+// ─────────────────────────────────────────────────────────────────────────────
+
+const psList = (items: readonly string[]): string =>
+  `@(${items.map((item) => `'${item}'`).join(', ')})`;
 
 const POWERSHELL_COMPLETION = `# PCL PowerShell completion
 # Add to your PowerShell profile ($PROFILE):
@@ -274,42 +464,45 @@ Register-ArgumentCompleter -Native -CommandName pcl -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
 
     $commands = @(
-        [PSCustomObject]@{ Name = 'parse'; Description = 'Parse a PCL file and show AST' }
-        [PSCustomObject]@{ Name = 'lex'; Description = 'Tokenize a PCL file' }
-        [PSCustomObject]@{ Name = 'check'; Description = 'Type check a PCL file' }
-        [PSCustomObject]@{ Name = 'fmt'; Description = 'Format a PCL file' }
-        [PSCustomObject]@{ Name = 'gen'; Description = 'Generate code from a PCL file' }
-        [PSCustomObject]@{ Name = 'run'; Description = 'Load and run a PCL file' }
-        [PSCustomObject]@{ Name = 'repl'; Description = 'Start interactive REPL' }
-        [PSCustomObject]@{ Name = 'init'; Description = 'Initialize a new PCL project' }
-        [PSCustomObject]@{ Name = 'build'; Description = 'Build PCL project' }
-        [PSCustomObject]@{ Name = 'install'; Description = 'Install dependencies' }
-        [PSCustomObject]@{ Name = 'registry'; Description = 'Registry management' }
-        [PSCustomObject]@{ Name = 'skill'; Description = 'Skill management' }
-        [PSCustomObject]@{ Name = 'completion'; Description = 'Generate shell completion' }
-        [PSCustomObject]@{ Name = 'version'; Description = 'Show version' }
-        [PSCustomObject]@{ Name = 'help'; Description = 'Show help' }
+${COMPLETION_COMMANDS.map((c) => `        [PSCustomObject]@{ Name = '${c.name}'; Description = '${c.description}' }`).join('\n')}
     )
 
-    $registryCommands = @(
-        [PSCustomObject]@{ Name = 'init'; Description = 'Initialize registry' }
-        [PSCustomObject]@{ Name = 'create'; Description = 'Create artifact' }
-        [PSCustomObject]@{ Name = 'search'; Description = 'Search artifacts' }
-        [PSCustomObject]@{ Name = 'list'; Description = 'List artifacts' }
-        [PSCustomObject]@{ Name = 'info'; Description = 'Show details' }
-        [PSCustomObject]@{ Name = 'publish'; Description = 'Publish artifact' }
-        [PSCustomObject]@{ Name = 'delete'; Description = 'Delete artifact' }
-    )
+    $subcommands = @{
+${GROUPS.map(
+  ([name, group]) => `        '${name}' = @(
+${Object.keys(group.subcommands)
+  .map(
+    (sub) =>
+      `            [PSCustomObject]@{ Name = '${sub}'; Description = '${SUBCOMMAND_DESCRIPTIONS[name]![sub]}' }`
+  )
+  .join('\n')}
+        )`
+).join('\n')}
+    }
+${GROUPS.map(([name]) => `    $${name}Commands = $subcommands['${name}']`).join('\n')}
 
-    $skillCommands = @(
-        [PSCustomObject]@{ Name = 'import'; Description = 'Import skill' }
-        [PSCustomObject]@{ Name = 'export'; Description = 'Export skill' }
-        [PSCustomObject]@{ Name = 'validate'; Description = 'Validate skill' }
-        [PSCustomObject]@{ Name = 'list'; Description = 'List skills' }
-        [PSCustomObject]@{ Name = 'info'; Description = 'Show skill info' }
-    )
+    $options = @{
+${PATHS.flatMap((path) =>
+  (path.sub ? [path.key] : path.heads).map(
+    (key) => `        '${key}' = ${psList(optionWords(path.spec))}`
+  )
+).join('\n')}
+    }
 
-    $tokens = $commandAst.ToString() -split '\s+'
+    $values = @{
+${PATHS.flatMap((path) =>
+  valueSets(path.spec).flatMap(({ spellings, values }) =>
+    (path.sub ? [path.key] : path.heads).flatMap((key) =>
+      spellings.map(
+        (spelling) => `        '${key} ${spelling}' = ${psList(values)}`
+      )
+    )
+  )
+).join('\n')}
+    }
+
+    $tokens = $commandAst.ToString() -split '\\s+'
+    if ($wordToComplete -eq '') { $tokens += '' }
 
     # Complete main command
     if ($tokens.Count -eq 2) {
@@ -324,9 +517,9 @@ Register-ArgumentCompleter -Native -CommandName pcl -ScriptBlock {
         return
     }
 
-    # Complete registry subcommands
-    if ($tokens[1] -eq 'registry' -and $tokens.Count -eq 3) {
-        $registryCommands | Where-Object { $_.Name -like "$wordToComplete*" } | ForEach-Object {
+    # Complete the subcommand of a command that has some
+    if ($subcommands.ContainsKey($tokens[1]) -and $tokens.Count -eq 3) {
+        $subcommands[$tokens[1]] | Where-Object { $_.Name -like "$wordToComplete*" } | ForEach-Object {
             [System.Management.Automation.CompletionResult]::new(
                 $_.Name,
                 $_.Name,
@@ -337,36 +530,28 @@ Register-ArgumentCompleter -Native -CommandName pcl -ScriptBlock {
         return
     }
 
-    # Complete skill subcommands
-    if ($tokens[1] -eq 'skill' -and $tokens.Count -eq 3) {
-        $skillCommands | Where-Object { $_.Name -like "$wordToComplete*" } | ForEach-Object {
-            [System.Management.Automation.CompletionResult]::new(
-                $_.Name,
-                $_.Name,
-                'ParameterValue',
-                $_.Description
-            )
+    $path = $tokens[1]
+    if ($subcommands.ContainsKey($tokens[1])) { $path = "$($tokens[1]) $($tokens[2])" }
+
+    # Complete the value of an option whose values are a closed set
+    $previous = $tokens[$tokens.Count - 2]
+    if ($values.ContainsKey("$path $previous")) {
+        $values["$path $previous"] | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
         }
         return
     }
 
-    # Complete options
-    if ($wordToComplete -match '^-') {
-        $options = @(
-            '-o', '--output', '-f', '--format', '-t', '--target',
-            '-q', '--quiet', '-v', '--verbose', '--no-color', '--strict',
-            '--backend', '--db', '--publish', '--force', '--purge',
-            '--spec', '--recursive', '--config', '--watch', '--save', '--save-dev'
-        )
-
-        $options | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+    # Complete the options of this command
+    if ($wordToComplete -match '^-' -and $options.ContainsKey($path)) {
+        $options[$path] | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
             [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
         }
         return
     }
 
     # Complete files with .pcl extension for file commands
-    if ($tokens[1] -in @('parse', 'lex', 'check', 'fmt', 'gen', 'run')) {
+    if ($tokens[1] -in ${psList(PCL_FILE_COMMANDS)}) {
         Get-ChildItem -Path "$wordToComplete*" -Include *.pcl | ForEach-Object {
             [System.Management.Automation.CompletionResult]::new(
                 $_.Name,

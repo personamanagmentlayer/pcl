@@ -5,6 +5,7 @@ description: >-
   Expert-level Microsoft Azure cloud platform, services, and architecture. Use when the
   user mentions cloud, Microsoft platforms, Azure Functions, or Cosmos DB.
 category: cloud
+license: Apache-2.0
 tags: [azure, cloud, microsoft, azure-functions, cosmos-db]
 allowed-tools:
   - Read
@@ -99,12 +100,16 @@ def queue_trigger(msg: func.QueueMessage):
 ## Cosmos DB
 
 ```python
+import os
+
 from azure.cosmos import CosmosClient, PartitionKey
+from azure.identity import DefaultAzureCredential
 
-endpoint = "https://myaccount.documents.azure.com:443/"
-key = "YOUR_KEY"
+endpoint = os.environ["COSMOS_ENDPOINT"]
 
-client = CosmosClient(endpoint, key)
+# Entra ID auth: no account key exists to leak or rotate. The identity needs a
+# Cosmos DB data-plane role assignment (e.g. Built-in Data Contributor).
+client = CosmosClient(endpoint, credential=DefaultAzureCredential())
 database = client.create_database_if_not_exists(id="myDatabase")
 container = database.create_container_if_not_exists(
     id="myContainer",
@@ -163,14 +168,66 @@ for item in items:
 
 ## Anti-Patterns
 
-❌ Hardcoded credentials
-❌ No resource tagging
-❌ Single region deployment
-❌ No backup strategy
-❌ Ignoring cost optimization
-❌ Not using managed services
+- **A client secret or connection string in app settings.** It expires, it
+  leaks, and nobody rotates it. Give the resource a **managed identity** and
+  grant that identity an RBAC role; where a secret is unavoidable, store it in
+  Key Vault and reference it from the app setting
+  (`@Microsoft.KeyVault(SecretUri=...)`) so the value never sits in
+  configuration. For CI, use workload identity federation instead of a
+  service-principal secret.
+- **`Contributor` or `Owner` at the subscription for everyday work.** RBAC
+  inherits downwards and nothing at a lower scope takes it back. Assign the
+  narrowest built-in role at the narrowest scope, and make admin access
+  temporary with Privileged Identity Management rather than standing.
+- **Untagged resources.** Cost analysis, policy targeting and automation all
+  key off tags, so a missing tag is unattributable spend. Enforce the tags you
+  depend on with Azure Policy in `deny` mode, and inherit them from the
+  resource group where that is appropriate.
+- **A single region with no zone redundancy.** Choose a region with
+  availability zones, deploy zone-redundant SKUs (zone-redundant App Service
+  plans, ZRS/GZRS storage, zone-redundant HA on Flexible Server), and front
+  multi-region deployments with Front Door or Traffic Manager. "Multi-region"
+  without a tested failover is a diagram, not a capability.
+- **Backups assumed rather than configured and restored.** Enable the
+  service's own backup (Azure Backup, SQL long-term retention, blob soft delete
+  and versioning), turn on Key Vault soft delete and purge protection, and
+  restore on a schedule - an untested backup is a hypothesis.
+- **A PaaS service left on its public endpoint.** Put a **private endpoint**
+  into the VNet and create the matching private DNS zone, or the hostname still
+  resolves to the public address and the endpoint does nothing. Disable public
+  network access on the resource once the private path works.
+- **Raw ARM JSON written by hand, applied without a preview.** Write Bicep and
+  run `az deployment group create --what-if` first: it is the plan step, and
+  the only way to see a resource replacement coming.
+- **No diagnostic settings.** Platform logs and metrics are not retained unless
+  a diagnostic setting routes them to a Log Analytics workspace, and an alert
+  rule with no action group notifies nobody. Configure both, and alert on
+  user-visible symptoms rather than only on CPU.
+- **Cosmos DB with a partition key chosen for convenience.** A low-cardinality
+  or monotonic key creates a hot partition and a hard 20 GB-per-logical-
+  partition ceiling. Pick a high-cardinality key that appears in the hottest
+  query, and set the consistency level deliberately instead of leaving Strong
+  on out of caution.
+- **Ignoring the pricing model until the invoice.** Set budgets with alerts,
+  buy reservations or savings plans for steady-state compute, auto-shutdown
+  non-production VMs, and lifecycle-tier cold blob data.
+
+## Reference Documentation
+
+Detailed material lives alongside this skill and is read on demand:
+
+- [Azure Platform Model](references/PLATFORM_MODEL.md) - resource hierarchy and
+  governance scopes, Entra ID versus Azure RBAC versus data-plane roles,
+  networking primitives, the managed services most used and when each fits,
+  Bicep, observability and cost controls.
 
 ## Resources
 
-- Azure Documentation: https://docs.microsoft.com/azure/
-- Azure CLI: https://docs.microsoft.com/cli/azure/
+- Azure documentation: https://learn.microsoft.com/azure/
+- Azure Well-Architected Framework: https://learn.microsoft.com/azure/well-architected/
+- Cloud Adoption Framework and landing zones: https://learn.microsoft.com/azure/cloud-adoption-framework/
+- Azure RBAC built-in roles: https://learn.microsoft.com/azure/role-based-access-control/built-in-roles
+- Bicep language reference: https://learn.microsoft.com/azure/azure-resource-manager/bicep/
+- Azure CLI reference: https://learn.microsoft.com/cli/azure/
+- Architecture centre: https://learn.microsoft.com/azure/architecture/
+- Service updates and release notes: https://azure.microsoft.com/updates/

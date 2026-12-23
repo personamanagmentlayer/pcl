@@ -22,21 +22,33 @@ const mockDb = {
   prepare: vi.fn(),
   exec: vi.fn(),
   close: vi.fn(),
-  pragma: vi.fn(() => undefined),
+  // An already-migrated database: `connect()` reads `user_version` and, at the
+  // schema version it knows, applies nothing.
+  pragma: vi.fn((pragma: string): unknown =>
+    pragma === 'user_version' ? 10 : undefined
+  ),
   transaction: vi.fn((fn: any) => fn),
 };
 
+/** One row as the driver returns it: a record of columns, or nothing. */
+type Row = Record<string, unknown> | null | undefined;
+
 const mockStatement = {
   run: vi.fn(() => ({ changes: 1, lastInsertRowid: 1 })),
-  get: vi.fn(() => null),
-  all: vi.fn(() => []),
+  // Annotated, or the mock's return type is inferred as exactly `null` and
+  // `mockReturnValueOnce({ … })` does not type-check.
+  get: vi.fn((): Row => null),
+  all: vi.fn((): Record<string, unknown>[] => []),
   pluck: vi.fn(function (this: any) {
     return this;
   }),
 };
 
 vi.mock('better-sqlite3', () => ({
-  default: vi.fn(() => mockDb),
+  // Constructed with `new`: Vitest 4 requires a function, not an arrow.
+  default: vi.fn(function () {
+    return mockDb;
+  }),
 }));
 
 describe('SQLiteBackend', () => {
@@ -112,6 +124,7 @@ describe('SQLiteBackend', () => {
     });
 
     it('should handle connection errors', async () => {
+      // @ts-expect-error - optional peer dependency, resolved at runtime
       const Database = (await import('better-sqlite3')).default;
       vi.mocked(Database).mockImplementationOnce(() => {
         throw new Error('Connection failed');
@@ -165,7 +178,7 @@ describe('SQLiteBackend', () => {
     it('should create artifact', async () => {
       mockStatement.get.mockReturnValueOnce({
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test Persona',
         slug: 'test-persona',
         description: null,
@@ -186,9 +199,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       });
 
       const result = await backend.create({
@@ -212,7 +225,7 @@ describe('SQLiteBackend', () => {
     it('should create artifact with tags', async () => {
       mockStatement.get.mockReturnValueOnce({
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -233,9 +246,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: 'tag1,tag2',
-        skills: '',
-        keywords: '',
+        tags: '["tag1","tag2"]',
+        skills: '[]',
+        keywords: '[]',
       });
 
       const result = await backend.create({
@@ -253,13 +266,14 @@ describe('SQLiteBackend', () => {
 
       expect(result.ok).toBe(true);
       // Should insert tags
-      expect(mockStatement.run).toHaveBeenCalledTimes(3); // artifact + 2 tags
+      // artifact + 2 tags + the 2 search tables cleared for it (a draft gets no row)
+      expect(mockStatement.run).toHaveBeenCalledTimes(5);
     });
 
     it('should create artifact with skills', async () => {
       mockStatement.get.mockReturnValueOnce({
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -280,9 +294,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: 'skill1,skill2',
-        keywords: '',
+        tags: '[]',
+        skills: '["skill1","skill2"]',
+        keywords: '[]',
       });
 
       const result = await backend.create({
@@ -300,14 +314,16 @@ describe('SQLiteBackend', () => {
       });
 
       expect(result.ok).toBe(true);
-      expect(mockStatement.run).toHaveBeenCalledTimes(3); // artifact + 2 skills
+      // artifact + 2 skills + the 2 search tables cleared for it (a draft gets no row)
+      expect(mockStatement.run).toHaveBeenCalledTimes(5);
     });
 
     it('should handle unique constraint violations', async () => {
       mockStatement.run.mockImplementationOnce(() => {
-        const error: any = new Error('UNIQUE constraint failed');
-        error.message = 'UNIQUE constraint failed';
-        throw error;
+        // The message SQLite gives for the (slug, deleted) constraint.
+        throw new Error(
+          'UNIQUE constraint failed: artifacts.slug, artifacts.deleted'
+        );
       });
 
       const result = await backend.create({
@@ -389,7 +405,7 @@ describe('SQLiteBackend', () => {
     it('should read existing artifact', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: 'test',
         description: 'Test description',
@@ -410,9 +426,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 1,
         deleted: 0,
-        tags: 'tag1,tag2',
-        skills: 'skill1',
-        keywords: 'keyword1',
+        tags: '["tag1","tag2"]',
+        skills: '["skill1"]',
+        keywords: '["keyword1"]',
       };
 
       mockStatement.get.mockReturnValueOnce(mockRow);
@@ -442,7 +458,7 @@ describe('SQLiteBackend', () => {
     it('should parse custom metadata correctly', async () => {
       mockStatement.get.mockReturnValueOnce({
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -463,9 +479,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       });
 
       const result = await backend.read('test-id');
@@ -502,7 +518,7 @@ describe('SQLiteBackend', () => {
     it('should update artifact', async () => {
       const existing = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Original',
         slug: null,
         description: null,
@@ -523,9 +539,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get
@@ -556,7 +572,7 @@ describe('SQLiteBackend', () => {
     it('should build dynamic UPDATE query', async () => {
       const existing = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Original',
         slug: null,
         description: null,
@@ -577,15 +593,20 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get.mockReturnValue(existing);
 
       await backend.update('test-id', {
-        metadata: { name: 'New Name', description: 'New Desc' },
+        metadata: {
+          name: 'New Name',
+          description: 'New Desc',
+          version: '1.0.0',
+          tags: [],
+        },
         published: true,
       });
 
@@ -596,7 +617,7 @@ describe('SQLiteBackend', () => {
     it('should handle update errors', async () => {
       const existing = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -617,9 +638,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get.mockReturnValueOnce(existing);
@@ -695,33 +716,53 @@ describe('SQLiteBackend', () => {
   // ═════════════════════════════════════════════════════════════════════════════
 
   describe('Query Operations', () => {
+    // What these queries return is asserted on a real SQLite engine, in
+    // contract.test.ts and sqlite-engine.test.ts. A mock statement returns
+    // whatever it is told, so what is asserted here is only what a real engine
+    // cannot be made to do on demand: fail.
     beforeEach(async () => {
       await backend.connect();
     });
 
-    it('should find artifacts (stub)', async () => {
+    it('reports a driver failure in find() as REGISTRY_ERROR', async () => {
+      mockDb.prepare.mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
       const result = await backend.find({});
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(Array.isArray(result.value)).toBe(true);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe('REGISTRY_ERROR');
+        expect(result.error.message).toContain('disk I/O error');
       }
     });
 
-    it('should count artifacts (stub)', async () => {
+    it('reports a driver failure in count() as REGISTRY_ERROR, not zero', async () => {
+      mockDb.prepare.mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
       const result = await backend.count({});
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(typeof result.value).toBe('number');
-      }
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe('REGISTRY_ERROR');
     });
 
-    it('should find one artifact (stub)', async () => {
+    it('propagates a find() failure through findOne() instead of answering null', async () => {
+      mockDb.prepare.mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
       const result = await backend.findOne({});
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.value === null || typeof result.value === 'object').toBe(
-          true
-        );
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe('REGISTRY_ERROR');
+    });
+
+    it('refuses every query when not connected', async () => {
+      await backend.disconnect();
+      for (const result of [
+        await backend.find({}),
+        await backend.count({}),
+        await backend.findOne({}),
+      ]) {
+        expect(result.ok).toBe(false);
+        if (!result.ok) expect(result.error.code).toBe('CONNECTION_ERROR');
       }
     });
   });
@@ -735,33 +776,74 @@ describe('SQLiteBackend', () => {
       await backend.connect();
     });
 
-    it('should return not implemented for createVersion', async () => {
-      const result = await backend.createVersion({
-        artifactId: 'test-id',
-        version: '1.0.0',
-        source: 'test',
-        published: true,
-      });
+    const version = {
+      artifactId: 'test-id',
+      version: '1.0.0',
+      source: 'test',
+      published: true,
+    };
 
+    it('maps the version unique constraint to DUPLICATE', async () => {
+      mockStatement.get.mockReturnValueOnce({ found: 1 });
+      mockStatement.run.mockImplementationOnce(() => {
+        throw new Error(
+          'UNIQUE constraint failed: versions.artifact_id, versions.version'
+        );
+      });
+      const result = await backend.createVersion(version);
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error.code).toBe('NOT_IMPLEMENTED');
+        expect(result.error.code).toBe('DUPLICATE');
+        expect(result.error.message).toContain('1.0.0');
       }
     });
 
-    it('should return empty array for listVersions', async () => {
+    it('maps a foreign-key failure (artefact purged mid-write) to NOT_FOUND', async () => {
+      mockStatement.get.mockReturnValueOnce({ found: 1 });
+      mockStatement.run.mockImplementationOnce(() => {
+        throw new Error('FOREIGN KEY constraint failed');
+      });
+      const result = await backend.createVersion(version);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe('NOT_FOUND');
+    });
+
+    it('refuses to report a version it cannot read back after writing it', async () => {
+      mockStatement.get
+        .mockReturnValueOnce({ found: 1 })
+        .mockReturnValueOnce(undefined);
+      const result = await backend.createVersion(version);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe('REGISTRY_ERROR');
+    });
+
+    it('reports a driver failure in listVersions() as REGISTRY_ERROR, not an empty history', async () => {
+      mockStatement.all.mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
       const result = await backend.listVersions('test-id');
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.value).toEqual([]);
-      }
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe('REGISTRY_ERROR');
     });
 
-    it('should return null for getVersion', async () => {
+    it('reports a driver failure in getVersion() as REGISTRY_ERROR, not null', async () => {
+      mockStatement.get.mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
       const result = await backend.getVersion('test-id', '1.0.0');
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.value).toBeNull();
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe('REGISTRY_ERROR');
+    });
+
+    it('refuses every version operation when not connected', async () => {
+      await backend.disconnect();
+      for (const result of [
+        await backend.createVersion(version),
+        await backend.listVersions('test-id'),
+        await backend.getVersion('test-id', '1.0.0'),
+      ]) {
+        expect(result.ok).toBe(false);
+        if (!result.ok) expect(result.error.code).toBe('CONNECTION_ERROR');
       }
     });
   });
@@ -792,16 +874,18 @@ describe('SQLiteBackend', () => {
       }
     });
 
-    it('should rollback transaction', async () => {
-      const rollbackFn = vi.fn();
-      mockDb.transaction.mockReturnValueOnce(rollbackFn);
-
+    it('should rollback transaction with a plain ROLLBACK', async () => {
       const txResult = await backend.beginTransaction();
       expect(txResult.ok).toBe(true);
 
       if (txResult.ok) {
         const rollbackResult = await txResult.value.rollback();
         expect(rollbackResult.ok).toBe(true);
+        expect(mockDb.exec).toHaveBeenCalledWith('ROLLBACK');
+        // Not wrapped in db.transaction(): inside an open transaction that
+        // runs under a SAVEPOINT the ROLLBACK destroys, and the release that
+        // follows fails: a rollback that happened, reported as a failure.
+        expect(mockDb.transaction).not.toHaveBeenCalled();
       }
     });
 
@@ -922,7 +1006,7 @@ describe('SQLiteBackend', () => {
     it('should convert boolean fields correctly', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -943,9 +1027,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 1,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get.mockReturnValueOnce(mockRow);
@@ -962,7 +1046,7 @@ describe('SQLiteBackend', () => {
       const now = new Date();
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -983,9 +1067,9 @@ describe('SQLiteBackend', () => {
         updated_at: now.toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get.mockReturnValueOnce(mockRow);
@@ -1002,7 +1086,7 @@ describe('SQLiteBackend', () => {
     it('should split comma-separated tags correctly', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -1023,9 +1107,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: 'tag1,tag2,tag3',
-        skills: '',
-        keywords: '',
+        tags: '["tag1","tag2","tag3"]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get.mockReturnValueOnce(mockRow);
@@ -1040,7 +1124,7 @@ describe('SQLiteBackend', () => {
     it('should handle empty comma-separated fields', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -1061,9 +1145,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get.mockReturnValueOnce(mockRow);

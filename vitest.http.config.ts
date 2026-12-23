@@ -14,6 +14,8 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    // Telemetry off unless a test turns it on (see the file).
+    setupFiles: ['tests/setup/telemetry-off.ts'],
     include: ['tests/http/**/*.test.ts'],
     exclude: ['tests/**/*.mjs'],
     coverage: {
@@ -33,8 +35,5 @@ export default defineConfig({
       '@pcl/lexer': resolve(__dirname, './src/lexer'),
       '@pcl/parser': resolve(__dirname, './src/parser'),
     },
-  },
-  esbuild: {
-    target: 'es2022',
   },
 });

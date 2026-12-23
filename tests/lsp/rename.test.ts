@@ -337,8 +337,7 @@ workflow MyWorkflow {
   });
 
   describe('Rename Preview', () => {
-    it.skip('should generate preview with edit count', async () => {
-      // TODO: Implement rename preview functionality
+    it('should generate preview with edit count', async () => {
       const source = `
 persona Developer {
   instructions: "A helpful developer"
@@ -367,7 +366,7 @@ team Team2 {
         workspaceFiles
       );
 
-      expect(preview.referenceCount).toBeGreaterThanOrEqual(3); // Declaration + 2 references
+      expect(preview.referenceCount).toBe(3); // Declaration + 2 references
       expect(preview.fileCount).toBe(1);
       expect(preview.edits.size).toBe(1);
     });

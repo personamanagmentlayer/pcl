@@ -20,3 +20,8 @@ if (result.ok) {
   console.log('Errors:', result.error.length);
   result.error.forEach(err => console.log('  -', err.message));
 }
+
+// Printing "✗ FAILED" was the only sign of failure: the process always
+// exited 0, so a CI step that ran this script could not detect a parser
+// regression.
+process.exit(result.ok ? 0 : 1);

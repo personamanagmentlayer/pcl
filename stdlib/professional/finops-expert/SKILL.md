@@ -6,6 +6,7 @@ description: >-
   the user mentions cloud cost, optimization, cloud economics, or AWS cost, or when the
   task involves FinOps Fundamentals, Cost Management, FinOps Practices, or Cost Visibility.
 category: professional
+license: Apache-2.0
 tags: [finops, cloud-cost, optimization, cloud-economics, aws-cost]
 allowed-tools:
   - Read

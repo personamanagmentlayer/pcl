@@ -1,8 +1,6 @@
 # How PCL Works: Architecture & Internals
 
-**Version:** 1.0.0
-**Last Updated:** 2026-01-30
-**Audience:** Developers, Contributors, Advanced Users
+**Audience:** contributors and advanced users who want to know how the compiler and the runtime work inside.
 
 ---
 
@@ -21,30 +19,43 @@
 
 ## Overview
 
-**PCL (Persona Control Language)** is a domain-specific language for managing AI personas and multi-agent workflows. Unlike traditional programming languages, PCL is **declarative** and **configuration-focused**, designed specifically for AI orchestration.
+**PCL (Persona Control Language)** is a declarative language for governed AI
+persona orchestration. A `.pcl` file declares personas, teams and workflows;
+a compiler checks it in strict phases; a runtime executes it by **mediating**
+model calls that a provider adapter performs — the file itself never names
+anything to execute.
 
-### What Makes PCL Different?
+This page is for readers who want to know how the pieces work inside. To use
+PCL, start with the [Quick Start](QUICK_START.md) and
+[Core Concepts](CORE_CONCEPTS.md).
 
-| Traditional Languages  | PCL                                         |
-| ---------------------- | ------------------------------------------- |
-| Imperative (how to do) | Declarative (what to achieve)               |
-| General-purpose        | Domain-specific (AI personas)               |
-| Runtime interpretation | Compile-time validation + runtime execution |
-| Weakly typed           | Strongly typed with inference               |
-| Focus on algorithms    | Focus on configuration                      |
+### What makes PCL different
 
-### Core Philosophy
+| A general-purpose language                   | PCL                                                                                                                                  |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Says how to compute                          | Declares what a persona is and how work flows between personas                                                                       |
+| Cost and effect known by running the program | Worst-case cost and observable effect decided at compile time ([the language boundary](reference/LANGUAGE.md#the-language-boundary)) |
+| Loops and branches without a mandatory bound | Every iteration carries a bound the compiler reads (`loop … times N`, `A <->(N) B`)                                                  |
+| A file is code                               | A file is data: it can travel from a registry or in an HTTP body without becoming something to execute                               |
+| Computation inline                           | Computation behind a declared signature (`fn`, `capability`), implemented in the project or by the host                              |
 
 ```pcl
-// You write WHAT you want
 persona DEVELOPER {
   intent: "Write production-quality code"
-  skills: ["TypeScript", "Testing", "Documentation"]
-  constraints: ["Follow best practices"]
+  tone: precise
+  skills {
+    "TypeScript"
+    "Testing"
+  }
+  constraints {
+    "Explain every change you propose"
+  }
 }
-
-// PCL figures out HOW to achieve it
 ```
+
+The compiler turns this into the system prompt the runtime sends (and five other
+targets); the runtime applies the settings, enforces the declared bounds and
+policies, and records every governed decision as an event.
 
 ---
 
@@ -147,7 +158,7 @@ Becomes:
 
 **Implementation:** [src/lexer/](../src/lexer/)
 
-**Coverage:** 99.02% tested ✅
+**Coverage:** run `npm run test:coverage` for the current figure.
 
 ---
 
@@ -193,7 +204,7 @@ Becomes:
 
 **Implementation:** [src/parser/](../src/parser/)
 
-**Coverage:** 98.56% tested ✅
+**Coverage:** run `npm run test:coverage` for the current figure.
 
 ---
 
@@ -208,7 +219,7 @@ Becomes:
 
 1. **Symbol Resolution:** Build symbol table of all declarations
 2. **Type Checking:** Verify type compatibility
-3. **Scope Analysis:** Check variable/function visibility
+3. **Scope Analysis:** Check that every referenced name (persona, team, skill, capability, type) is declared and visible
 4. **Semantic Validation:**
    - Duplicate declarations
    - Undefined references
@@ -218,6 +229,7 @@ Becomes:
 **Example:**
 
 ```pcl
+// ⛔ this block demonstrates the errors; it is not meant to compile
 persona SEC {}
 persona SEC {}  // ❌ Error: Duplicate persona 'SEC'
 
@@ -235,7 +247,7 @@ team REVIEW {
 
 **Implementation:** [src/semantic/](../src/semantic/)
 
-**Coverage:** 93.22% tested ✅
+**Coverage:** run `npm run test:coverage` for the current figure.
 
 ---
 
@@ -246,72 +258,125 @@ team REVIEW {
 **Input:** Validated AST
 **Output:** Generated code/configuration
 
-**Targets:**
+**Targets:** six, verified against the real output of `pcl gen` on this
+persona (2026-12-20) — `prompt` is shown resolved for one persona with
+`--persona`; without it, `prompt` emits every persona in the file.
 
-#### 1. System Prompt (for LLMs)
-
-```markdown
-# PERSONA: SEC - Security Analyst
-
-## Identity
-
-You are a security analyst focused on identifying vulnerabilities.
-
-## Skills
-
-- OWASP Top 10
-- Threat modeling
-- Security code review
-
-## Constraints
-
-- Always assume breach
-- Prioritize user data protection
+```pcl
+persona SEC {
+  intent: "Identify security vulnerabilities"
+  skills { "OWASP Top 10" "Threat modeling" }
+  constraints { "Always assume breach" }
+}
 ```
 
-#### 2. TypeScript (for Node.js)
+#### 1. System Prompt (`-t prompt --persona SEC`)
+
+The exact bytes the runtime sends to a provider, byte for byte (ADR-045) —
+there is no per-provider style:
+
+```
+You are a persona with the following intent: Identify security vulnerabilities
+
+Your communication tone should be: formal
+
+Balance breadth and depth appropriately.
+
+Use an appropriate level of detail.
+
+Your expertise includes: OWASP Top 10, Threat modeling
+
+You must adhere to these constraints:
+- Always assume breach
+```
+
+#### 2. TypeScript (`-t typescript`)
 
 ```typescript
-export const SEC = {
+export const SECConfig = {
   id: 'SEC',
-  name: 'Security Analyst',
-  config: {
-    intent: 'Identify security vulnerabilities',
-    skills: ['OWASP Top 10', 'Threat modeling'],
-    constraints: ['Always assume breach'],
-  },
-};
+  name: 'SEC',
+  intent: 'Identify security vulnerabilities',
+  skills: ['OWASP Top 10', 'Threat modeling'],
+  constraints: [
+    { text: 'Always assume breach', contract: null, from: null, kind: 'rule' },
+  ],
+} as const;
+
+export class SECPersona {
+  constructor(provider?: /* an AIProvider */ unknown) {
+    /* … */
+  }
+  activate(): void {
+    /* … */
+  }
+  async process(message: string): Promise<string> {
+    /* … */
+  }
+  // deactivate, getState, configure, setContext/getContext, remember/recall, on
+}
+
+export function createSEC(provider?: unknown): SECPersona {
+  return new SECPersona(provider);
+}
 ```
 
-#### 3. JSON (for APIs)
+#### 3. JavaScript (`-t javascript`)
+
+The same class and factory as TypeScript, with the type annotations stripped.
+
+#### 4. JSON (`-t json`)
 
 ```json
 {
-  "id": "SEC",
-  "name": "Security Analyst",
-  "config": {
-    "intent": "Identify security vulnerabilities",
-    "skills": ["OWASP Top 10", "Threat modeling"]
+  "$schema": "https://pcl-lang.org/schema/v1.json",
+  "version": "1.0.0",
+  "personas": {
+    "SEC": {
+      "intent": "Identify security vulnerabilities",
+      "skills": ["OWASP Top 10", "Threat modeling"],
+      "constraints": ["Always assume breach"]
+    }
   }
 }
 ```
 
-#### 4. Markdown (for Documentation)
+#### 5. YAML (`-t yaml`)
+
+```yaml
+version: '1.0.0'
+$schema: 'https://pcl-lang.org/schema/v1.yaml'
+personas:
+  SEC:
+    intent: Identify security vulnerabilities
+    skills:
+      - OWASP Top 10
+      - Threat modeling
+    constraints:
+      - Always assume breach
+```
+
+#### 6. Markdown (`-t markdown`)
 
 ```markdown
-## SEC - Security Analyst
+### SEC
 
-**Intent:** Identify security vulnerabilities
+**Purpose:** Identify security vulnerabilities
 
-**Skills:**
+#### Skills
 
 - OWASP Top 10
 - Threat modeling
+
+#### Constraints
+
+- Always assume breach
 ```
 
 **Implementation:** [src/codegen/](../src/codegen/)
 
-**Coverage:** 51.91% tested ⚠️
+**Coverage:** run `npm run test:coverage` for the current figure — a number
+written on this page goes stale the next commit.
 
 ---
 
@@ -335,103 +400,49 @@ Once compiled, PCL personas are executed by the **Runtime System**.
           ┌──────────────┴──────────────┐
           │                             │
           ▼                             ▼
-┌──────────────────┐          ┌──────────────────┐
-│  LLM PROVIDERS   │          │  MEMORY SYSTEM   │
-│  • Claude        │          │  • Short-term    │
-│  • OpenAI        │          │  • Long-term     │
-│  • Gemini        │          │  • Context       │
-│  • Ollama        │          │  • Facts         │
-│  • etc.          │          └──────────────────┘
-└──────────────────┘
+┌──────────────────┐          ┌──────────────────────┐
+│  LLM PROVIDERS   │          │  memory { } / share { } │
+│  (10 + mock,     │          │  (declared per persona, │
+│   ADR-051)       │          │   see MEMORY_CONTEXT.md)│
+└──────────────────┘          └──────────────────────┘
 ```
 
 ### Execution Flow
 
-#### 1. **Message Reception**
+`Runtime.send(personaName, content, metadata?, options?)` is the one entry
+point a caller uses; everything below happens inside it (`src/runtime/index.ts`,
+verified against the current `send()` body, 2026-12-20). There is no
+`runtime.getProvider()`, no `persona.getMemory()` and no `persona.updateMemory()`
+— those never existed on this class.
 
-```typescript
-const runtime = createRuntime();
-const persona = runtime.getPersona('SEC');
+1. **Resolution.** `send` resolves `personaName` to its loaded
+   `PersonaInstance` (`resolveCall`) and refuses if the persona is not
+   `activate()`-d: `Persona <name> is not active`.
+2. **Message construction.** A `Message` is built (`id`, `from: null`,
+   `to: personaName`, `content`, `metadata`, `timestamp`) and handed to
+   `persona.process(message, options)`.
+3. **Context and prompt.** `process` assembles the effective configuration
+   (inherited properties, skills, constraints, granted capabilities, the
+   `memory { }`/`share { }` view) and builds the system prompt with the same
+   function `pcl gen -t prompt` calls
+   (`buildSystemPrompt`, `src/runtime/system-prompt.ts`) — the prompt the
+   model receives is the same bytes the CLI would print (ADR-045).
+4. **Provider call.** The persona's resolved `AIProvider`
+   (`getProvider()` on the _persona_, set at load from `provider:`/
+   `providers { }`, never passed in later) is invoked through
+   `generateResponse(request)` — not `.complete(...)`, which is not a method
+   on `AIProvider`.
+5. **Response and memory.** The reply becomes a `Response` (content, metadata,
+   usage), the declared `memory { }` view is updated internally, and
+   `send` returns `Result<Response, Error>` — never a thrown exception for a
+   provider or validation failure.
 
-// User message arrives
-const message = {
-  id: '1',
-  content: 'Review this authentication code',
-  from: 'user',
-  to: 'SEC',
-};
-```
-
-#### 2. **Persona Activation**
-
-```typescript
-// Runtime activates persona
-runtime.activate('SEC');
-
-// Loads:
-// - Persona configuration
-// - Skills context
-// - Memory state
-// - Constraints
-```
-
-#### 3. **Context Building**
-
-```typescript
-// Build prompt context
-const context = {
-  identity: persona.config.intent,
-  skills: persona.config.skills,
-  constraints: persona.config.constraints,
-  memory: persona.getMemory(),
-  conversation: recentMessages,
-};
-```
-
-#### 4. **LLM Invocation**
-
-```typescript
-// Select provider based on persona config
-const provider = runtime.getProvider(persona.config.model);
-
-// Generate system prompt
-const systemPrompt = generatePrompt(persona);
-
-// Call LLM
-const response = await provider.complete({
-  system: systemPrompt,
-  messages: [message],
-  temperature: persona.config.temperature,
-  maxTokens: persona.config.maxTokens,
-});
-```
-
-#### 5. **Response Processing**
-
-```typescript
-// Process response
-const processed = {
-  id: generateId(),
-  personaId: 'SEC',
-  content: response.content,
-  confidence: response.confidence,
-  metadata: {
-    model: response.model,
-    tokens: response.usage,
-    timestamp: new Date(),
-  },
-};
-
-// Update memory
-persona.updateMemory(message, processed);
-
-// Return to user
-return processed;
-```
+See [Example 1](#example-1-one-persona) below for the real call a host makes,
+and [MEMORY_CONTEXT.md](MEMORY_CONTEXT.md) for what step 5 actually stores.
 
 **Implementation:** [src/runtime/](../src/runtime/)
 
-**Coverage:** 42.07% tested ⚠️
+**Coverage:** run `npm run test:coverage` for the current figure.
 
 ---
 
@@ -465,7 +476,7 @@ return processed;
 └──────────┘
 ```
 
-**Implementation:** [src/runtime/persona.ts](../src/runtime/persona.ts)
+**Implementation:** [src/runtime/index.ts](../src/runtime/index.ts)
 
 ---
 
@@ -478,44 +489,51 @@ return processed;
 │                    Provider Registry                         │
 └────┬────────────────────────────────────────────────────────┘
      │
-     ├─▶ Anthropic (Claude)
-     ├─▶ OpenAI (GPT-4)
+     ├─▶ Anthropic
+     ├─▶ OpenAI
      ├─▶ Google (Gemini)
+     ├─▶ Mistral
      ├─▶ DeepSeek
-     ├─▶ Ollama (Local)
+     ├─▶ Groq
+     ├─▶ Cohere
      ├─▶ Azure OpenAI
      ├─▶ AWS Bedrock
-     └─▶ Mock (Testing)
+     ├─▶ Ollama (local)
+     └─▶ Mock (testing, `src/runtime/providers/mock.ts`)
 ```
+
+Ten providers (ADR-051), each a file under
+[src/runtime/providers/](../src/runtime/providers/) — not the deprecated
+`src/providers/` layer (see [PROJECT-STRUCTURE.md](PROJECT-STRUCTURE.md)). A
+persona reaches one through `provider: "<name>"` or a `providers { }` block,
+not by constructing a client object itself.
 
 **Features:**
 
-- **Health Monitoring:** Circuit breakers, retry logic
-- **Cost Tracking:** Per-model pricing, usage analytics
-- **Rate Limiting:** Token bucket algorithm
-- **Fallback Chains:** Automatic failover to backup models
-- **Connection Pooling:** Reuse HTTP connections
+- **Health Monitoring:** `health.ts` — circuit breakers, retry logic
+- **Cost Tracking:** `cost-tracker.ts`/`cost-meter.ts` — per-model pricing
+- **Rate Limiting:** `rate-limiter.ts` — token bucket algorithm
+- **Fallback Chains:** `fallback.ts` — automatic failover to backup providers
+- **Connection Pooling:** `connection-pool.ts` — reuse HTTP connections
 
-**Example:**
+**Example** (the registry-level builder; see
+[Providers Guide](./providers/README.md) for the full API):
 
 ```typescript
-// Health-based fallback chain
-const provider = createFallbackProvider({
-  strategy: 'health',
-  providers: [
-    claude, // Primary
-    gpt4, // Fallback 1
-    gemini, // Fallback 2
-  ],
-});
+const chain = registry
+  .createFallbackChain()
+  .withProviders('anthropic', 'openai', 'gemini')
+  .withStrategy('health-based')
+  .withMaxRetries(2)
+  .build(registry.providers, registry.healthMonitors);
 
-// If Claude fails, automatically tries GPT-4, then Gemini
-const response = await provider.complete(request);
+// If anthropic fails, tries openai, then gemini
+const response = await chain.generateResponse({ prompt: 'Explain PCL' });
 ```
 
 **Implementation:** [src/runtime/providers/](../src/runtime/providers/)
 
-**Coverage:** 49.39% tested ⚠️
+**Coverage:** run `npm run test:coverage` for the current figure.
 
 ---
 
@@ -552,28 +570,39 @@ const response = await provider.complete(request);
 └─────────────────────────────────────────────────────────────┘
 ```
 
-**Memory Operations:**
+**There is no `persona.memory.store()` / `.addFact()` / `.recall()` / `.prune()`
+API** — that facade, and the `MemoryManager` class it belonged to, were
+removed on 2026-10-16 for fabricating "knowledge extraction" nobody asked
+for. What a persona remembers, shares and replays is declared in its `.pcl`
+file and composed internally by `Runtime.load`:
 
-```typescript
-// Store message in STM
-persona.memory.store(message);
-
-// Add fact to LTM
-persona.memory.addFact('user_prefers_typescript', true);
-
-// Retrieve relevant context
-const context = persona.memory.recall({
-  query: 'What language does user prefer?',
-  limit: 5,
-});
-
-// Prune old memories
-persona.memory.prune({ maxAge: '7d', maxCount: 100 });
+```pcl
+persona Analyst {
+  intent: "Analyse incoming reports"
+  memory {
+    see: session
+    dedupe: exact
+    compress: summary(at: 0.8, keep: 10)
+    store: disk(retain: 30d)
+  }
+}
 ```
+
+A host that wants the runtime's own reducers directly, over messages it holds
+itself, composes `MemoryStorage`, `ContextPrioritizer`, `SemanticDeduplicator`
+and `KnowledgeSharing` from `@pcl/sdk` — the same pieces `Runtime.load`
+composes internally. See [MEMORY_CONTEXT.md](MEMORY_CONTEXT.md) for the full
+`memory { }` / `share { }` / `cache:` reference, and
+[src/runtime/cache/equivalence.ts](../src/runtime/cache/equivalence.ts) for
+the cache mechanism tested in
+[tests/runtime/cache/equivalent-collisions.test.ts](../tests/runtime/cache/equivalent-collisions.test.ts).
 
 **Implementation:** [src/runtime/memory/](../src/runtime/memory/)
 
-**Coverage:** 0% tested ❌ (TODO: Add tests)
+**Coverage:** run `npm run test:coverage` for the current figure — memory and
+cache are exercised by
+[tests/runtime/conversation-memory.test.ts](../tests/runtime/conversation-memory.test.ts)
+and [tests/runtime/cache/](../tests/runtime/cache/), among others.
 
 ---
 
@@ -640,9 +669,13 @@ Round 2:
             Final Synthesis
 ```
 
-**Implementation:** [src/runtime/teams/](../src/runtime/teams/)
+**Implementation:** `TeamInstance` in [src/runtime/index.ts](../src/runtime/index.ts)
 
-**Coverage:** 0% tested ❌ (TODO: Add tests)
+**Coverage:** not zero — `TeamInstance` and team merge modes are exercised by
+[tests/runtime/teams/](../tests/runtime/teams/),
+[tests/semantic/team-diagnostics.test.ts](../tests/semantic/team-diagnostics.test.ts)
+and [tests/codegen/team-order-and-attribution.test.ts](../tests/codegen/team-order-and-attribution.test.ts),
+among others. Run `npm run test:coverage` for the current per-file figure.
 
 ---
 
@@ -654,7 +687,7 @@ Round 2:
 ┌─────────────────────────────────────────────────────────────┐
 │                    Workflow Definition                       │
 │                                                              │
-│  ARCHI ──▶ (SEC || AUDIT) ──▶ merge(Debate) ──▶ CRITIC     │
+│  ARCHI ──▶ (SEC || AUDIT) ──▶ merge(compare) ──▶ CRITIC    │
 │                                                              │
 └────────────┬────────────────────────────────────────────────┘
              │
@@ -682,7 +715,7 @@ Round 2:
 - **Merge Points:** Combine parallel outputs
 - **Error Handling:** Retry, fallback, timeout
 
-**Implementation:** [src/runtime/workflow.ts](../src/runtime/workflow.ts)
+**Implementation:** [src/runtime/workflow/executor.ts](../src/runtime/workflow/executor.ts)
 
 ---
 
@@ -727,9 +760,8 @@ Round 2:
    │ • Update statistics
    ▼
 8. MEMORY UPDATE
-   │ • Store in STM
-   │ • Extract facts → LTM
-   │ • Update context
+   │ • Update the declared `memory { }` view (see, dedupe, compress, store)
+   │ • Publish to `share { }` topics this persona publishes
    ▼
 9. TEAM MERGING (if team)
    │ • Collect all responses
@@ -741,20 +773,18 @@ Round 2:
 
 ### Data Structures
 
-**Message:**
+**Message** (`src/runtime/index.ts`, the exported `Message` and
+`MessageMetadata` interfaces — `timestamp` is a sibling of `metadata`, not
+nested inside it, and `metadata` has a closed, typed shape, not `[key: string]: any`):
 
 ```typescript
 interface Message {
   id: string;
-  from: string | null; // 'user' or persona ID
-  to: string | null; // persona ID or 'user'
+  from: string | null; // persona name, or null for the caller/host
+  to: string | null;
   content: string;
-  metadata: {
-    timestamp: Date;
-    model?: string;
-    tokens?: number;
-    [key: string]: any;
-  };
+  metadata: MessageMetadata; // topic?, priority?, replyTo?, tags?, context?
+  timestamp: Date;
 }
 ```
 
@@ -766,17 +796,8 @@ interface PersonaState {
   name: string;
   active: boolean;
   config: PersonaConfig;
-  memory: {
-    shortTerm: Message[];
-    context: Map<string, any>;
-    facts: Map<string, any>;
-  };
-  stats: {
-    messagesProcessed: number;
-    tokensUsed: number;
-    activationCount: number;
-    averageResponseTime: number;
-  };
+  memory: PersonaMemory; // shortTerm, context, facts, and an optional `overlay` (ADR-020 A1, `manage`)
+  stats: PersonaStats; // messagesProcessed, tokensUsed, activationCount, lastActive, averageResponseTime
 }
 ```
 
@@ -784,97 +805,52 @@ interface PersonaState {
 
 ## Under the Hood
 
-### Performance Optimizations
-
-#### 1. **Incremental Parsing**
-
-```typescript
-// Only re-parse changed sections
-const result = parser.parseIncremental(previousAST, changes);
-```
-
-#### 2. **Lazy Loading**
-
-```typescript
-// Don't load providers until needed
-const provider = lazy(() => import('./anthropic'));
-```
-
-#### 3. **Connection Pooling**
-
-```typescript
-// Reuse HTTP connections
-const pool = createConnectionPool({
-  maxConnections: 10,
-  keepAlive: true,
-});
-```
-
-#### 4. **Memory Pruning**
-
-```typescript
-// Automatically prune old messages
-persona.memory.autoPrune({
-  maxMessages: 100,
-  maxAge: '7d',
-});
-```
-
-#### 5. **Caching**
-
-```typescript
-// Cache compiled prompts
-const promptCache = new LRUCache({
-  max: 100,
-  ttl: 3600000, // 1 hour
-});
-```
+Connection pooling (`src/runtime/providers/connection-pool.ts`) and the
+response cache (`cache:`, `src/runtime/cache/`, see
+[MEMORY_CONTEXT.md](MEMORY_CONTEXT.md#cache)) are real. **There is no
+`parser.parseIncremental`, no `lazy(() => import(...))` loader, no
+`persona.memory.autoPrune` and no generic `LRUCache` export** — these never
+existed; removing them from this page rather than leaving an unverifiable
+claim is the point of this rewrite (2026-12-20).
 
 ---
 
 ### Error Handling
 
-**Error Hierarchy:**
+**There is no `PCLError`/`CompilationError`/`LexicalError`/`PersonaNotFoundError`/
+`ProviderError`/`RateLimitError`/`TimeoutError`/`APIError`/`MemoryError`/
+`ValidationError`/`ConstraintViolationError`/`TypeMismatchError` hierarchy.**
+None of these classes exist in this codebase (verified by searching every
+`export class …Error` in `src/`, 2026-12-20). PCL has two different error
+surfaces, and conflating them is the mistake this section used to make:
 
-```
-PCLError (base)
-├── CompilationError
-│   ├── LexicalError
-│   ├── SyntaxError
-│   └── SemanticError
-├── RuntimeError
-│   ├── PersonaNotFoundError
-│   ├── ProviderError
-│   │   ├── RateLimitError
-│   │   ├── TimeoutError
-│   │   └── APIError
-│   └── MemoryError
-└── ValidationError
-    ├── ConstraintViolationError
-    └── TypeMismatchError
-```
-
-**Error Recovery:**
+1. **Compile-time diagnostics** (lexer, parser, semantic) are never thrown.
+   `parse()` and `analyze()` return `Result<{ program, errors }, Error>`:
+   `ok: true` even when the file is invalid — the diagnostics are in
+   `value.errors`, each with a code (`E_SEMANTIC_021`, …), a message, a span
+   and often a fix suggestion. See
+   [reference/ERROR-CODES.md](reference/ERROR-CODES.md) for the closed
+   vocabulary, enforced by `tests/error-vocabulary.test.ts`.
+2. **Runtime failures** come back as `Result<T, Error>` too —
+   `Runtime.send`/`sendToTeam`/`runWorkflow` never throw for an expected
+   failure; `answer.ok === false` carries `answer.error`. A workflow's own
+   failures are a small, real hierarchy under `WorkflowError`
+   (`src/runtime/workflow/errors.ts`): `ProviderInvocationError`,
+   `WorkflowInputRefusedError`, `WorkflowOutputRefusedError`,
+   `WorkflowTimeoutError`, `WorkflowCancelledError`,
+   `WorkflowConfigurationError`, each with its own `code`. What a workflow
+   does with one of these is declared in the file (`retry:`, `fallback:`,
+   `on_failure:`), not written as a `try`/`catch` by the host — see
+   [guides/GOVERNED-EXECUTION.md](guides/GOVERNED-EXECUTION.md).
 
 ```typescript
-try {
-  const response = await persona.process(message);
-} catch (error) {
-  if (error instanceof RateLimitError) {
-    // Wait and retry
-    await sleep(error.retryAfter);
-    return persona.process(message);
-  } else if (error instanceof TimeoutError) {
-    // Use fallback provider
-    return fallbackProvider.process(message);
-  } else {
-    // Log and return graceful error
-    logger.error(error);
-    return {
-      content: 'I apologize, but I encountered an error.',
-      error: true,
-    };
-  }
+const answer = await runtime.send('HELPER', 'How do I install PCL?');
+if (!answer.ok) {
+  // answer.error is a plain Error (or a WorkflowError subclass for a
+  // workflow run) — never a custom PCLError to catch by name.
+  console.error(answer.error.message);
+} else {
+  console.log(answer.value.content);
 }
 ```
 
@@ -882,199 +858,174 @@ try {
 
 ### Security
 
-**Security Layers:**
+What is actually real here — **there is no API key rotation, no request
+signing and no anomaly monitoring** (verified: no match for any of the three
+anywhere in `src/`, 2026-12-20):
 
-1. **Input Validation**
-   - Sanitize user input
-   - Validate PCL syntax
-   - Check for injection attacks
+1. **Compile-time refusal.** A `.pcl` file has no `eval` and no syntax for
+   dynamic code execution (ADR-013); the grammar itself is the boundary, not
+   a sanitizer run over the input.
+2. **Persona boundaries, precisely scoped.** A string constraint reaches the
+   model as text and is **guidance, not a control** — it cannot stop a
+   request (see [CORE_CONCEPTS.md](CORE_CONCEPTS.md#bound-constraints--the-only-ones-that-are-controls)).
+   Only a constraint written with `-> <verifier>` is enforced, by code the
+   host registers, never by the model. Capabilities (`fn`/`capability`) are
+   invoked through a bounded loop (`max_capability_rounds`, a tool
+   allowlist, optional approvals) — see
+   [MEMORY_CONTEXT.md](MEMORY_CONTEXT.md#reshaping-its-own-view-manage) for
+   one worked example of that loop.
+3. **Signing.** A persona can be signed and verified against a manifest
+   digest; see
+   [guides/SIGNATURE-MIGRATION.md](guides/SIGNATURE-MIGRATION.md).
+4. **Rate limiting**, per IP and per route (login, search, downloads,
+   artifact creation each have their own limit) — see
+   [OBSERVABILITY.md](OBSERVABILITY.md#rate-limiting).
+5. **Audit logging.** A runtime configured with an audit log records one
+   entry per governed effect (a capability call, a memory-manage operation,
+   an agent creation/retirement) with keyed digests, never plaintext
+   arguments — see [guides/AUDIT-LOG.md](guides/AUDIT-LOG.md).
 
-2. **Persona Boundaries**
-   - Enforce constraints
-   - Limit capabilities
-   - Prevent escalation
-
-3. **Provider Security**
-   - API key rotation
-   - Rate limiting
-   - Request signing
-
-4. **Audit Logging**
-   - Log all interactions
-   - Track persona usage
-   - Monitor anomalies
-
-**Implementation:** See [SECURITY.md](../SECURITY.md)
+**Security policy and vulnerability reporting:** [SECURITY.md](../SECURITY.md)
 
 ---
 
 ## Examples
 
-### Example 1: Simple Persona Execution
+> **Rewritten 2026-10-16, and executed before being written down.** The four
+> examples here used to call an API that does not exist:
+> `runtime.loadPersona(source)`, `runtime.execute()`, `runtime.loadTeam()`,
+> `runtime.executeTeam()`, `runtime.registerProvider()`, `enableProfiling()`,
+> `runtime.getProfile()`, `runtime.createSnapshot()`.
+>
+> Two differences are not cosmetic. `load` takes a **parsed program**, not a
+> source string — compilation is a separate phase, and skipping it is what
+> `pcl build` used to do (A7). And providers are passed to `createRuntime`,
+> not registered afterwards: a persona resolves its provider at load, so a
+> provider registered later would arrive too late.
+
+### Example 1: one persona
 
 ```typescript
-import { createRuntime } from '@pcl/sdk';
+import { parse } from '@pcl/sdk/parser';
+import { createRuntime } from '@pcl/sdk/runtime';
 
-// Initialize runtime
-const runtime = createRuntime();
+const runtime = createRuntime({
+  // Providers are supplied up front: a persona resolves its own at load.
+  providers: new Map([['anthropic', myAnthropicClient]]),
+});
 
-// Load persona from PCL
-runtime.loadPersona(`
+const parsed = parse(`
   persona HELPER {
     intent: "Provide helpful assistance"
     tone: friendly
+    provider: anthropic
   }
 `);
+if (!parsed.ok) throw new Error('parse failed');
 
-// Execute
-const response = await runtime.execute('HELPER', {
-  content: 'How do I install PCL?',
-});
+runtime.load(parsed.value.program);
+runtime.activate('HELPER');
 
-console.log(response.content);
+const answer = await runtime.send('HELPER', 'How do I install PCL?');
+if (answer.ok) console.log(answer.value.content);
 ```
 
-### Example 2: Team Collaboration
+`send` returns a `Result`, like every fallible call in this API: there is no
+exception to forget to catch.
+
+### Example 2: a team
 
 ```typescript
-import { createRuntime } from '@pcl/sdk';
-
-const runtime = createRuntime();
-
-// Load team
-runtime.loadTeam(`
-  persona RESEARCHER {
-    intent: "Research topics thoroughly"
-  }
-
-  persona WRITER {
-    intent: "Write clear explanations"
-  }
+const parsed = parse(`
+  persona WRITER { intent: "draft an article" provider: anthropic }
+  persona EDITOR { intent: "tighten a draft"  provider: anthropic }
 
   team CONTENT_CREATORS {
-    members: [RESEARCHER, WRITER]
-    merge: Chain
+    members: [WRITER, EDITOR]
+    merge: chain          // each member transforms the previous output
   }
 `);
+if (!parsed.ok) throw new Error('parse failed');
 
-// Researcher gathers info, Writer produces content
-const response = await runtime.executeTeam('CONTENT_CREATORS', {
-  content: 'Explain quantum computing',
-});
+runtime.load(parsed.value.program);
+for (const name of ['WRITER', 'EDITOR']) runtime.activate(name);
+
+const answer = await runtime.sendToTeam('CONTENT_CREATORS', 'Write about PCL');
+if (answer.ok) console.log(answer.value.content);
 ```
 
-### Example 3: Custom Provider
+Members must be **activated**: `sendToTeam` consults only active members, so a
+team whose members were loaded and never activated merges nothing.
+
+### Example 3: watching execution
 
 ```typescript
-import { BaseProvider } from '@pcl/sdk/providers';
+const events: string[] = [];
+const unsubscribe = runtime.on((event) => events.push(event.type));
 
-class MyCustomProvider extends BaseProvider {
-  async complete(request) {
-    const response = await fetch('https://my-llm-api.com/complete', {
-      method: 'POST',
-      body: JSON.stringify({
-        prompt: request.system + '\n' + request.messages,
-        max_tokens: request.maxTokens,
-      }),
-    });
+runtime.load(
+  parse('persona HELPER { intent: "help" provider: anthropic }').value.program
+);
+runtime.activate('HELPER');
+await runtime.send('HELPER', 'test');
+unsubscribe();
 
-    return {
-      content: response.text,
-      model: 'my-custom-model',
-      usage: response.tokens,
-    };
-  }
-}
-
-// Register custom provider
-runtime.registerProvider('custom', new MyCustomProvider());
-
-// Use in persona
-runtime.loadPersona(`
-  persona CUSTOM {
-    intent: "Use custom LLM"
-    model: "custom"
-  }
-`);
+console.log(events.join(', '));
+// persona:activated, persona:message, persona:response
 ```
 
----
+`runtime.on` returns its own unsubscribe function. There is no
+`enableProfiling(runtime)` and no `runtime.getProfile()`: the event stream is
+the observability surface, and `src/observability` consumes it.
 
-## Debugging
-
-### Debug Mode
-
-```bash
-# Enable debug logging
-DEBUG=pcl:* npm start
-
-# Specific modules
-DEBUG=pcl:parser,pcl:runtime npm start
-```
-
-### Performance Profiling
+### Example 4: saving and restoring a persona
 
 ```typescript
-import { createRuntime, enableProfiling } from '@pcl/sdk';
+const persona = runtime.getPersona('HELPER');
+if (!persona) throw new Error('not loaded');
 
-const runtime = createRuntime();
-enableProfiling(runtime);
+await runtime.send('HELPER', 'first question');
 
-// Execute
-await runtime.execute('HELPER', { content: 'test' });
+const saved = {
+  state: persona.getState(),
+  shortTermMemory: [],
+  contextData: {},
+  factsData: {},
+};
 
-// View profile
-const profile = runtime.getProfile();
-console.log(profile);
-// {
-//   parsing: 12ms,
-//   compilation: 45ms,
-//   execution: 1234ms,
-//   llm_call: 1180ms,
-//   total: 1291ms
-// }
+await runtime.send('HELPER', 'second question');
+// stats.messagesProcessed === 2
+
+const restored = persona.restore(saved);
+if (!restored.ok) throw restored.error;
+// stats.messagesProcessed === 1 again
 ```
 
-### State Inspection
-
-```typescript
-// Inspect persona state
-const state = persona.getState();
-console.log(state.memory.shortTerm); // Recent messages
-console.log(state.stats); // Usage statistics
-
-// Create snapshot
-const snapshot = runtime.createSnapshot();
-// Restore later
-runtime.restore(snapshot);
-```
+There is no `runtime.createSnapshot()`. A whole-runtime snapshot goes through
+`createSnapshotManager()` (`src/runtime/snapshot.ts`), which takes the
+runtime's state maps; a single persona is saved and restored as above.
 
 ---
 
 ## Further Reading
 
-### Architecture Documents
+### The language
 
-- [Compiler Architecture](./architecture/COMPILER.md)
-- [Runtime Architecture](./architecture/RUNTIME.md)
-- [Provider System](./architecture/PROVIDERS.md)
+- [Language Reference](./reference/LANGUAGE.md) — every construct, its semantics and its diagnostics
+- [Error codes](./reference/ERROR-CODES.md)
 
-### API Reference
+### The compiler, as a library
 
 - [Parser API](./api/PARSER.md)
-- [Runtime API](./api/RUNTIME.md)
-- [Codegen API](./api/CODEGEN.md)
+- [Semantic Analyzer API](./api/SEMANTIC.md)
+- [Code Generator API](./api/CODEGEN.md)
 
-### Guides
+### The runtime
 
-- [Building Custom Providers](./guides/CUSTOM_PROVIDERS.md)
-- [Memory Management](./guides/MEMORY.md)
-- [Team Orchestration](./guides/TEAMS.md)
-
-### Testing
-
-- [Coverage Roadmap](./testing/COVERAGE_ROADMAP.md)
-- [Testing Status](./testing/TESTING_STATUS.md)
+- [Governed Execution](./guides/GOVERNED-EXECUTION.md) — loading a program in a host, gates, verifiers, failure policies
+- [Providers Guide](./providers/README.md) — the provider adapters the runtime mediates
+- [Memory & Context](./MEMORY_CONTEXT.md) — what a persona sees, keeps and shares
+- [Events API](./api/EVENTS.md) — the event stream
 
 ---
 
@@ -1084,11 +1035,5 @@ Want to contribute to PCL's internals?
 
 1. Read [CONTRIBUTING.md](../CONTRIBUTING.md)
 2. Review [CLAUDE.md](../.claude/CLAUDE.md) for architecture principles
-3. Check [GitHub Issues](https://github.com/pcl-lang/pcl/issues)
-4. Join our [Discord](https://discord.gg/pcl-lang)
-
----
-
-**Last Updated:** 2026-01-30
-**Version:** 1.0.0
-**Status:** Living Document
+3. Read [Project Structure](PROJECT-STRUCTURE.md) for where each module lives
+4. Check [GitHub Issues](https://github.com/personamanagmentlayer/pcl/issues)

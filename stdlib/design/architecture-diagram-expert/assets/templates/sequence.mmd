@@ -1,0 +1,32 @@
+---
+title: Checkout — place an order (runtime view)
+config:
+  look: classic
+  theme: default
+---
+sequenceDiagram
+    accTitle: Checkout sequence
+    accDescr: The customer submits an order; the API validates it, authorises payment, stores it and publishes an OrderPlaced event.
+    autonumber
+    actor C as Customer
+    participant W as Web App [Next.js]
+    participant A as Orders API [Go]
+    participant P as Payment Provider [external]
+    participant D@{ "type" : "database" } as Orders DB [PostgreSQL]
+    participant Q@{ "type" : "queue" } as Order events [Kafka]
+    C->>W: Submits cart [HTTPS]
+    W->>A: POST /orders [HTTPS/JSON]
+    A->>A: Validate cart, compute totals
+    A->>P: Authorise payment [HTTPS :443]
+    alt payment authorised
+        P-->>A: 201 Authorised
+        A->>D: INSERT order [SQL/TLS :5432]
+        A-)Q: Publish OrderPlaced [Kafka/TLS]
+        A-->>W: 201 Created
+        W-->>C: Confirmation page
+    else payment declined
+        P-->>A: 402 Declined
+        A-->>W: 402 Payment required
+        W-->>C: Ask for another card
+    end
+    Note over A,Q: Solid = synchronous call, dashed = reply, open head = async message

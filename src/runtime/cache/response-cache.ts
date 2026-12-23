@@ -1,311 +1,103 @@
 /**
- * Response cache with semantic matching
- * Part of Q2 2025 Adaptive Intelligence - Phase 5
+ * ═══════════════════════════════════════════════════════════════════════════════
+ * PCL — `cache: exact(ttl: …)`: replay a response only for the same request
+ * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * ADR-020 D9; decision D3 of 2026-10-16 (keep and repair, give it a consumer)
+ * and D15 of 2026-10-18 (exact only). The consumer is the one invocation path,
+ * `PersonaInstance.generateResponse`, for a persona that declares `cache:`.
+ *
+ * Repaired, each for a measured reason:
+ *
+ *   - **Exact only.** The key is the SHA-256 of the whole request in canonical
+ *     JSON — system prompt, history, prompt, model, sampling parameters,
+ *     tools. Similarity matching is **gone**: it scored "deploy staging to
+ *     production" and its inverse 1.0000 and would have replayed one as the
+ *     other.
+ *   - **A real hash.** The key was a 32-bit string hash, where two different
+ *     requests collide in about 77 000 entries.
+ *   - **Off by default.** It was `enabled: true` with no declaration.
+ *   - **A hit is announced**, never counted as a model call: the persona
+ *     emits `persona:cache-hit`, and no tokens are recorded.
+ *
+ * What is cached: a completed generation with no tool call. A response that
+ * asked for a capability is not replayed — replaying it would replay a side
+ * effect's request, and capability results are events, not answers
+ * (ADR-017 D4).
+ *
+ * @module @pcl/runtime/cache/response-cache
  */
 
-import { SemanticMatcher } from './semantic-matcher.js';
 import type { CacheConfig, CacheEntry, CacheStats } from './types.js';
 
-/**
- * Message for caching
- */
-export interface CacheMessage {
-  content: string;
-  metadata?: Record<string, unknown>;
-}
+export class ResponseCache<T> {
+  private readonly entries = new Map<string, CacheEntry<T>>();
+  private stats: CacheStats = { hits: 0, misses: 0, totalEntries: 0 };
+  /** Ordinal of the next entry stored: what a hit is reported by. */
+  private nextOrdinal = 1;
 
-/**
- * Response cache with intelligent matching
- */
-export class ResponseCache {
-  private cache: Map<string, CacheEntry>;
-  private config: CacheConfig;
-  private matcher: SemanticMatcher;
-  private stats: CacheStats;
-
-  constructor(config: CacheConfig) {
-    this.cache = new Map();
-    this.config = config;
-    this.matcher = new SemanticMatcher();
-    this.stats = {
-      hits: 0,
-      misses: 0,
-      hitRate: 0,
-      totalEntries: 0,
-      costSaved: 0,
-      latencySaved: 0,
-    };
+  constructor(
+    private readonly config: CacheConfig,
+    private readonly now: () => number = Date.now
+  ) {
+    if (!(config.ttl > 0) || !(config.maxEntries > 0)) {
+      throw new Error('A response cache needs a positive ttl and maxEntries');
+    }
   }
 
   /**
-   * Get cached response
+   * The cached value for this exact key, its age and its ordinal, or null.
+   * Expired entries are deleted.
    */
-  async get(message: CacheMessage, personaId: string): Promise<any | null> {
-    if (!this.config.enabled) {
+  get(key: string): {
+    readonly value: T;
+    readonly ageMs: number;
+    readonly ordinal: number;
+  } | null {
+    const entry = this.entries.get(key);
+    if (entry === undefined) {
+      this.stats.misses++;
       return null;
     }
-
-    const key = this.computeKey(message, personaId);
-
-    // Try exact match
-    const exact = this.cache.get(key);
-    if (exact && this.isValid(exact)) {
-      this.recordHit(exact);
-      return exact.response;
+    const age = this.now() - entry.storedAt;
+    if (age >= this.config.ttl) {
+      this.entries.delete(key);
+      this.stats.totalEntries = this.entries.size;
+      this.stats.misses++;
+      return null;
     }
-
-    // Try semantic similarity search
-    const similar = await this.findSimilar(message, personaId);
-    if (similar && this.isValid(similar)) {
-      this.recordHit(similar);
-      return similar.response;
-    }
-
-    this.recordMiss();
-    return null;
+    // Least recently used goes first: re-inserting moves the key to the end
+    // of the Map's insertion order.
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    this.stats.hits++;
+    return { value: entry.value, ageMs: age, ordinal: entry.ordinal };
   }
 
-  /**
-   * Store response in cache
-   */
-  set(
-    message: CacheMessage,
-    response: any,
-    metadata: {
-      personaId: string;
-      providerId: string;
-      modelId: string;
-      cost: number;
-      latency: number;
-      confidence: number;
-    }
-  ): void {
-    if (!this.config.enabled) {
-      return;
-    }
-
-    const key = this.computeKey(message, metadata.personaId);
-
-    const entry: CacheEntry = {
+  set(key: string, value: T): void {
+    this.entries.delete(key);
+    this.entries.set(key, {
       key,
-      message: {
-        content: message.content,
-        metadata: message.metadata,
-      },
-      response,
-      timestamp: Date.now(),
-      hits: 0,
-      metadata,
-    };
-
-    this.cache.set(key, entry);
-    this.stats.totalEntries = this.cache.size;
-
-    // Evict if over limit
-    if (this.cache.size > this.config.maxEntries) {
-      this.evict();
+      value,
+      storedAt: this.now(),
+      ordinal: this.nextOrdinal++,
+    });
+    while (this.entries.size > this.config.maxEntries) {
+      const oldest = this.entries.keys().next().value as string;
+      this.entries.delete(oldest);
     }
+    this.stats.totalEntries = this.entries.size;
   }
 
-  /**
-   * Get cache statistics
-   */
+  /** Erases every entry (GDPR art. 17: a cached answer is a stored answer). */
+  clear(): number {
+    const count = this.entries.size;
+    this.entries.clear();
+    this.stats.totalEntries = 0;
+    return count;
+  }
+
   getStats(): CacheStats {
     return { ...this.stats };
-  }
-
-  /**
-   * Clear cache
-   */
-  clear(): void {
-    this.cache.clear();
-    this.stats = {
-      hits: 0,
-      misses: 0,
-      hitRate: 0,
-      totalEntries: 0,
-      costSaved: 0,
-      latencySaved: 0,
-    };
-  }
-
-  /**
-   * Export cache data
-   */
-  export(): CacheEntry[] {
-    return Array.from(this.cache.values());
-  }
-
-  /**
-   * Import cache data
-   */
-  import(entries: CacheEntry[]): void {
-    this.cache.clear();
-    for (const entry of entries) {
-      this.cache.set(entry.key, entry);
-    }
-    this.stats.totalEntries = this.cache.size;
-  }
-
-  /**
-   * Compute cache key
-   */
-  private computeKey(message: CacheMessage, personaId: string): string {
-    const content = JSON.stringify({
-      content: message.content,
-      personaId,
-      metadata: message.metadata || {},
-    });
-
-    // Simple hash function
-    let hash = 0;
-    for (let i = 0; i < content.length; i++) {
-      const char = content.charCodeAt(i);
-      hash = (hash << 5) - hash + char;
-      hash = hash & hash; // Convert to 32bit integer
-    }
-
-    return hash.toString(36);
-  }
-
-  /**
-   * Find semantically similar entry
-   */
-  private async findSimilar(
-    message: CacheMessage,
-    personaId: string
-  ): Promise<CacheEntry | null> {
-    let bestMatch: CacheEntry | null = null;
-    let bestScore = 0;
-
-    for (const entry of this.cache.values()) {
-      // Only match within same persona
-      if (entry.metadata.personaId !== personaId) {
-        continue;
-      }
-
-      const similarity = this.matcher.computeSimilarity(
-        {
-          content: message.content,
-          metadata: { personaId, ...message.metadata },
-        },
-        {
-          content: entry.message.content,
-          metadata: {
-            personaId: entry.metadata.personaId,
-            ...entry.message.metadata,
-          },
-        }
-      );
-
-      if (
-        similarity >= this.config.similarityThreshold &&
-        similarity > bestScore
-      ) {
-        bestScore = similarity;
-        bestMatch = entry;
-      }
-    }
-
-    return bestMatch;
-  }
-
-  /**
-   * Check if entry is still valid (not expired)
-   */
-  private isValid(entry: CacheEntry): boolean {
-    const age = Date.now() - entry.timestamp;
-    return age < this.config.ttl;
-  }
-
-  /**
-   * Evict entries based on policy
-   */
-  private evict(): void {
-    switch (this.config.evictionPolicy) {
-      case 'lru':
-        this.evictLRU();
-        break;
-      case 'lfu':
-        this.evictLFU();
-        break;
-      case 'ttl':
-        this.evictTTL();
-        break;
-    }
-  }
-
-  /**
-   * Evict least recently used
-   */
-  private evictLRU(): void {
-    let oldest: CacheEntry | null = null;
-    let oldestKey: string | null = null;
-
-    for (const [key, entry] of this.cache) {
-      if (!oldest || entry.timestamp < oldest.timestamp) {
-        oldest = entry;
-        oldestKey = key;
-      }
-    }
-
-    if (oldestKey) {
-      this.cache.delete(oldestKey);
-      this.stats.totalEntries = this.cache.size;
-    }
-  }
-
-  /**
-   * Evict least frequently used
-   */
-  private evictLFU(): void {
-    let leastUsed: CacheEntry | null = null;
-    let leastUsedKey: string | null = null;
-
-    for (const [key, entry] of this.cache) {
-      if (!leastUsed || entry.hits < leastUsed.hits) {
-        leastUsed = entry;
-        leastUsedKey = key;
-      }
-    }
-
-    if (leastUsedKey) {
-      this.cache.delete(leastUsedKey);
-      this.stats.totalEntries = this.cache.size;
-    }
-  }
-
-  /**
-   * Evict expired entries
-   */
-  private evictTTL(): void {
-    const now = Date.now();
-    for (const [key, entry] of this.cache) {
-      if (now - entry.timestamp > this.config.ttl) {
-        this.cache.delete(key);
-      }
-    }
-    this.stats.totalEntries = this.cache.size;
-  }
-
-  /**
-   * Record cache hit
-   */
-  private recordHit(entry: CacheEntry): void {
-    entry.hits++;
-    this.stats.hits++;
-    this.stats.hitRate =
-      this.stats.hits / (this.stats.hits + this.stats.misses);
-    this.stats.costSaved += entry.metadata.cost;
-    this.stats.latencySaved += entry.metadata.latency;
-  }
-
-  /**
-   * Record cache miss
-   */
-  private recordMiss(): void {
-    this.stats.misses++;
-    this.stats.hitRate =
-      this.stats.hits / (this.stats.hits + this.stats.misses);
   }
 }

@@ -7,6 +7,7 @@ description: >-
   documentation, or when the task involves OpenAPI Specification, Webhooks, or
   Polymorphism.
 category: api
+license: Apache-2.0
 tags: [openapi, swagger, api-spec, rest, api-design, documentation]
 allowed-tools:
   - Read
@@ -169,6 +170,38 @@ docker run -p 8080:80 \
 - Tag operations logically
 - Validate specifications
 - Version your APIs
+
+## Anti-Patterns
+
+- **`additionalProperties` left open on a request body.** The default accepts any
+  extra property, so a misspelled field is taken and silently ignored. Set
+  `additionalProperties: false` on request schemas and list the fields you accept.
+- **`200` for errors.** A body carrying `{"error": "..."}` under a success status
+  forces every client to parse the payload to learn whether the call worked. Use
+  the status code, and describe each failure as its own response with a schema
+  (RFC 9457 `application/problem+json` is a good default).
+- **Examples that contradict the schema.** An `example` is not validated against
+  the schema it decorates unless you lint for it, and generated documentation
+  shows the example, not the schema. Keep examples in `examples:` and validate
+  them in CI.
+- **Unbounded strings and arrays.** `type: string` with no `maxLength`, `pattern`
+  or `format`, and `type: array` with no `maxItems`, publish an API with no input
+  limits. Bound them in the schema so the contract and the server agree.
+- **`nullable: true` in OpenAPI 3.1.** It was removed when 3.1 aligned with JSON
+  Schema 2020-12. Write `type: ["string", "null"]` instead; tooling that still
+  accepts `nullable` is reading your spec as 3.0.
+- **One inline schema per operation.** Duplicated shapes drift apart and
+  generated clients end up with a type per endpoint. Put them in
+  `components/schemas` and `$ref` them.
+- **Global `security` and nothing per operation.** Readers cannot tell which
+  operations are public, and an operation meant to be anonymous needs an explicit
+  `security: []` — omitting it inherits the global requirement instead.
+- **A spec generated from code and never linted.** Round-tripping annotations
+  produces a document that validates and still describes nothing. Run a linter
+  (Spectral) in CI and treat its findings as build failures.
+- **Breaking changes without a version change.** Removing a property, tightening
+  `required` or narrowing an enum breaks deployed clients. Add, do not remove,
+  and version the path or the media type when you must break.
 
 ## Reference Documentation
 

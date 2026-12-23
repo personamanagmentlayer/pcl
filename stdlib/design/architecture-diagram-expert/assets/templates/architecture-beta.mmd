@@ -1,0 +1,20 @@
+---
+title: Serverless API — icon overview (architecture-beta)
+config:
+  look: classic
+  theme: default
+---
+architecture-beta
+    title Serverless API
+    accTitle: Serverless API overview
+    accDescr: Internet users reach an API in the cloud group, which uses a function, a database and object storage. architecture-beta cannot label edges, so the intent of each edge is in the long description.
+    group cloud(cloud)[Cloud account]
+    service users(internet)[Users]
+    service api(server)[API gateway] in cloud
+    service fn(server)[Function] in cloud
+    service db(database)[Database] in cloud
+    service files(disk)[Object storage] in cloud
+    users:R --> L:api
+    api:R --> L:fn
+    fn:R --> L:db
+    fn:B --> T:files

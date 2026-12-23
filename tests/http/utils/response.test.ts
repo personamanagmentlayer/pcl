@@ -13,25 +13,62 @@ import {
 } from '../../../src/http/utils/response';
 import type { Response } from 'express';
 import type { APISuccess, APIError } from '../../../src/http/types/response';
+import { mockResponse } from '../../helpers/http';
 
 describe('Response Utils', () => {
-  let mockResponse: Partial<Response>;
+  let mockedResponse: Response;
   let statusMock: ReturnType<typeof vi.fn>;
   let jsonMock: ReturnType<typeof vi.fn>;
 
+  let typeMock: ReturnType<typeof vi.fn>;
+
   beforeEach(() => {
     jsonMock = vi.fn();
-    statusMock = vi.fn().mockReturnValue({ json: jsonMock });
-    mockResponse = {
+    typeMock = vi.fn();
+    const chain = { json: jsonMock, type: typeMock };
+    typeMock.mockReturnValue(chain);
+    statusMock = vi.fn().mockReturnValue(chain);
+    mockedResponse = {
       status: statusMock,
       json: jsonMock,
+      // The query is never echoed: it can carry a token.
+      req: { originalUrl: '/api/v1/things?token=secret' },
     } as unknown as Response;
   });
+
+  /** The problem document an error helper must send (RFC 9457). */
+  function problem(
+    status: number,
+    type: string,
+    title: string,
+    code: string,
+    message: string,
+    extra: Record<string, unknown> = {}
+  ) {
+    const members = {
+      type,
+      title,
+      status,
+      detail: message,
+      instance: '/api/v1/things',
+    };
+    return {
+      ...members,
+      success: false,
+      error: {
+        ...members,
+        code,
+        message,
+        ...extra,
+        timestamp: '2024-01-01T12:00:00.000Z',
+      },
+    };
+  }
 
   describe('sendSuccess', () => {
     it('should send success response with data', () => {
       const data = { id: '123', name: 'Test' };
-      sendSuccess(mockResponse as Response, data);
+      sendSuccess(mockedResponse, data);
 
       expect(statusMock).toHaveBeenCalledWith(200);
       expect(jsonMock).toHaveBeenCalledWith({
@@ -42,7 +79,7 @@ describe('Response Utils', () => {
 
     it('should support custom status code', () => {
       const data = { created: true };
-      sendSuccess(mockResponse as Response, data, 201);
+      sendSuccess(mockedResponse, data, 201);
 
       expect(statusMock).toHaveBeenCalledWith(201);
       expect(jsonMock).toHaveBeenCalledWith({
@@ -52,7 +89,7 @@ describe('Response Utils', () => {
     });
 
     it('should handle null data', () => {
-      sendSuccess(mockResponse as Response, null);
+      sendSuccess(mockedResponse, null);
 
       expect(statusMock).toHaveBeenCalledWith(200);
       expect(jsonMock).toHaveBeenCalledWith({
@@ -63,7 +100,7 @@ describe('Response Utils', () => {
 
     it('should handle array data', () => {
       const data = [{ id: 1 }, { id: 2 }];
-      sendSuccess(mockResponse as Response, data);
+      sendSuccess(mockedResponse, data);
 
       expect(jsonMock).toHaveBeenCalledWith({
         success: true,
@@ -73,7 +110,7 @@ describe('Response Utils', () => {
 
     it('should handle string data', () => {
       const data = 'Operation successful';
-      sendSuccess(mockResponse as Response, data);
+      sendSuccess(mockedResponse, data);
 
       expect(jsonMock).toHaveBeenCalledWith({
         success: true,
@@ -82,7 +119,7 @@ describe('Response Utils', () => {
     });
 
     it('should handle boolean data', () => {
-      sendSuccess(mockResponse as Response, true);
+      sendSuccess(mockedResponse, true);
 
       expect(jsonMock).toHaveBeenCalledWith({
         success: true,
@@ -91,7 +128,7 @@ describe('Response Utils', () => {
     });
 
     it('should use 200 as default status code', () => {
-      sendSuccess(mockResponse as Response, {});
+      sendSuccess(mockedResponse, {});
 
       expect(statusMock).toHaveBeenCalledWith(200);
     });
@@ -108,21 +145,23 @@ describe('Response Utils', () => {
     });
 
     it('should send error response with code and message', () => {
-      sendError(mockResponse as Response, 'TEST_ERROR', 'Something went wrong');
+      sendError(mockedResponse, 'TEST_ERROR', 'Something went wrong');
 
       expect(statusMock).toHaveBeenCalledWith(500);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: {
-          code: 'TEST_ERROR',
-          message: 'Something went wrong',
-          timestamp: '2024-01-01T12:00:00.000Z',
-        },
-      });
+      expect(typeMock).toHaveBeenCalledWith('application/problem+json');
+      expect(jsonMock).toHaveBeenCalledWith(
+        problem(
+          500,
+          '/errors/test-error',
+          'Internal Server Error',
+          'TEST_ERROR',
+          'Something went wrong'
+        )
+      );
     });
 
     it('should support custom status code', () => {
-      sendError(mockResponse as Response, 'CUSTOM_ERROR', 'Custom error', 418);
+      sendError(mockedResponse, 'CUSTOM_ERROR', 'Custom error', 418);
 
       expect(statusMock).toHaveBeenCalledWith(418);
     });
@@ -133,33 +172,27 @@ describe('Response Utils', () => {
         { field: 'password', message: 'Too short' },
       ];
 
-      sendError(
-        mockResponse as Response,
-        'VALIDATION',
-        'Invalid input',
-        400,
-        details
-      );
+      sendError(mockedResponse, 'VALIDATION', 'Invalid input', 400, details);
 
       const call = jsonMock.mock.calls[0][0] as APIError;
       expect(call.error.details).toEqual(details);
     });
 
     it('should use 500 as default status code', () => {
-      sendError(mockResponse as Response, 'ERROR', 'Error message');
+      sendError(mockedResponse, 'ERROR', 'Error message');
 
       expect(statusMock).toHaveBeenCalledWith(500);
     });
 
     it('should include timestamp in ISO format', () => {
-      sendError(mockResponse as Response, 'ERROR', 'Message');
+      sendError(mockedResponse, 'ERROR', 'Message');
 
       const call = jsonMock.mock.calls[0][0] as APIError;
       expect(call.error.timestamp).toBe('2024-01-01T12:00:00.000Z');
     });
 
     it('should handle empty details array', () => {
-      sendError(mockResponse as Response, 'ERROR', 'Message', 400, []);
+      sendError(mockedResponse, 'ERROR', 'Message', 400, []);
 
       const call = jsonMock.mock.calls[0][0] as APIError;
       expect(call.error.details).toEqual([]);
@@ -178,18 +211,19 @@ describe('Response Utils', () => {
 
     it('should send validation error with 400 status', () => {
       const errors = [{ field: 'email', message: 'Required' }];
-      sendValidationError(mockResponse as Response, errors);
+      sendValidationError(mockedResponse, errors);
 
       expect(statusMock).toHaveBeenCalledWith(400);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'Invalid request data',
-          details: errors,
-          timestamp: '2024-01-01T12:00:00.000Z',
-        },
-      });
+      expect(jsonMock).toHaveBeenCalledWith(
+        problem(
+          400,
+          '/errors/validation-error',
+          'Bad Request',
+          'VALIDATION_ERROR',
+          'Invalid request data',
+          { details: errors }
+        )
+      );
     });
 
     it('should handle multiple validation errors', () => {
@@ -199,7 +233,7 @@ describe('Response Utils', () => {
         { field: 'username', message: 'Already taken' },
       ];
 
-      sendValidationError(mockResponse as Response, errors);
+      sendValidationError(mockedResponse, errors);
 
       const call = jsonMock.mock.calls[0][0] as APIError;
       expect(call.error.details).toEqual(errors);
@@ -207,7 +241,7 @@ describe('Response Utils', () => {
 
     it('should handle errors without field names', () => {
       const errors = [{ message: 'General validation error' }];
-      sendValidationError(mockResponse as Response, errors);
+      sendValidationError(mockedResponse, errors);
 
       const call = jsonMock.mock.calls[0][0] as APIError;
       expect(call.error.details).toEqual(errors);
@@ -225,21 +259,22 @@ describe('Response Utils', () => {
     });
 
     it('should send 401 unauthorized error', () => {
-      sendUnauthorized(mockResponse as Response);
+      sendUnauthorized(mockedResponse);
 
       expect(statusMock).toHaveBeenCalledWith(401);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: {
-          code: 'UNAUTHORIZED',
-          message: 'Unauthorized',
-          timestamp: '2024-01-01T12:00:00.000Z',
-        },
-      });
+      expect(jsonMock).toHaveBeenCalledWith(
+        problem(
+          401,
+          '/errors/unauthorized',
+          'Unauthorized',
+          'UNAUTHORIZED',
+          'Unauthorized'
+        )
+      );
     });
 
     it('should support custom message', () => {
-      sendUnauthorized(mockResponse as Response, 'Invalid credentials');
+      sendUnauthorized(mockedResponse, 'Invalid credentials');
 
       const call = jsonMock.mock.calls[0][0] as APIError;
       expect(call.error.message).toBe('Invalid credentials');
@@ -257,21 +292,16 @@ describe('Response Utils', () => {
     });
 
     it('should send 403 forbidden error', () => {
-      sendForbidden(mockResponse as Response);
+      sendForbidden(mockedResponse);
 
       expect(statusMock).toHaveBeenCalledWith(403);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: {
-          code: 'FORBIDDEN',
-          message: 'Forbidden',
-          timestamp: '2024-01-01T12:00:00.000Z',
-        },
-      });
+      expect(jsonMock).toHaveBeenCalledWith(
+        problem(403, '/errors/forbidden', 'Forbidden', 'FORBIDDEN', 'Forbidden')
+      );
     });
 
     it('should support custom message', () => {
-      sendForbidden(mockResponse as Response, 'Insufficient permissions');
+      sendForbidden(mockedResponse, 'Insufficient permissions');
 
       const call = jsonMock.mock.calls[0][0] as APIError;
       expect(call.error.message).toBe('Insufficient permissions');
@@ -289,21 +319,22 @@ describe('Response Utils', () => {
     });
 
     it('should send 404 not found error', () => {
-      sendNotFound(mockResponse as Response);
+      sendNotFound(mockedResponse);
 
       expect(statusMock).toHaveBeenCalledWith(404);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Resource not found',
-          timestamp: '2024-01-01T12:00:00.000Z',
-        },
-      });
+      expect(jsonMock).toHaveBeenCalledWith(
+        problem(
+          404,
+          '/errors/not-found',
+          'Not Found',
+          'NOT_FOUND',
+          'Resource not found'
+        )
+      );
     });
 
     it('should support custom message', () => {
-      sendNotFound(mockResponse as Response, 'User not found');
+      sendNotFound(mockedResponse, 'User not found');
 
       const call = jsonMock.mock.calls[0][0] as APIError;
       expect(call.error.message).toBe('User not found');
@@ -321,21 +352,22 @@ describe('Response Utils', () => {
     });
 
     it('should send 409 conflict error', () => {
-      sendConflict(mockResponse as Response, 'Resource already exists');
+      sendConflict(mockedResponse, 'Resource already exists');
 
       expect(statusMock).toHaveBeenCalledWith(409);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: {
-          code: 'CONFLICT',
-          message: 'Resource already exists',
-          timestamp: '2024-01-01T12:00:00.000Z',
-        },
-      });
+      expect(jsonMock).toHaveBeenCalledWith(
+        problem(
+          409,
+          '/errors/conflict',
+          'Conflict',
+          'CONFLICT',
+          'Resource already exists'
+        )
+      );
     });
 
     it('should handle duplicate email scenario', () => {
-      sendConflict(mockResponse as Response, 'Email already registered');
+      sendConflict(mockedResponse, 'Email already registered');
 
       const call = jsonMock.mock.calls[0][0] as APIError;
       expect(call.error.message).toBe('Email already registered');
@@ -354,31 +386,31 @@ describe('Response Utils', () => {
 
     it('should handle typical REST API success flow', () => {
       // GET request
-      sendSuccess(mockResponse as Response, { users: [] });
+      sendSuccess(mockedResponse, { users: [] });
       expect(statusMock).toHaveBeenCalledWith(200);
 
       // POST request (created)
-      sendSuccess(mockResponse as Response, { id: 'new-id' }, 201);
+      sendSuccess(mockedResponse, { id: 'new-id' }, 201);
       expect(statusMock).toHaveBeenCalledWith(201);
 
       // DELETE request (no content)
-      sendSuccess(mockResponse as Response, null, 204);
+      sendSuccess(mockedResponse, null, 204);
       expect(statusMock).toHaveBeenCalledWith(204);
     });
 
     it('should handle typical error flow', () => {
       // Validation error
-      sendValidationError(mockResponse as Response, [
+      sendValidationError(mockedResponse, [
         { field: 'email', message: 'Required' },
       ]);
       expect(statusMock).toHaveBeenCalledWith(400);
 
       // Unauthorized
-      sendUnauthorized(mockResponse as Response);
+      sendUnauthorized(mockedResponse);
       expect(statusMock).toHaveBeenCalledWith(401);
 
       // Not found
-      sendNotFound(mockResponse as Response, 'User not found');
+      sendNotFound(mockedResponse, 'User not found');
       expect(statusMock).toHaveBeenCalledWith(404);
     });
 
@@ -386,13 +418,13 @@ describe('Response Utils', () => {
       // All error responses should have same structure
       const responses: APIError[] = [];
 
-      sendError(mockResponse as Response, 'ERR1', 'Message 1', 400);
+      sendError(mockedResponse, 'ERR1', 'Message 1', 400);
       responses.push(jsonMock.mock.calls[0][0]);
 
-      sendValidationError(mockResponse as Response, []);
+      sendValidationError(mockedResponse, []);
       responses.push(jsonMock.mock.calls[1][0]);
 
-      sendUnauthorized(mockResponse as Response);
+      sendUnauthorized(mockedResponse);
       responses.push(jsonMock.mock.calls[2][0]);
 
       // All should have success: false and error object

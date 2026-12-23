@@ -4,13 +4,20 @@
  * Type definitions for IntelliSense/auto-complete functionality
  */
 
-import { InsertTextFormat } from 'vscode-languageserver/node';
+import { InsertTextFormat } from 'vscode-languageserver/node.js';
 
 /**
  * PCL keyword categories
  */
 export enum PCLKeywordCategory {
   Declaration = 'declaration',
+  /**
+   * A clause in a declaration's header rather than a declaration of its own:
+   * `extends`, `implements`, `requires`. They are not declarations — nothing is
+   * defined — and they are not types, so they had no category and were missing
+   * from completion altogether until 2026-10-04.
+   */
+  Clause = 'clause',
   Visibility = 'visibility',
   Type = 'type',
   Workflow = 'workflow',
@@ -56,8 +63,10 @@ export interface CompletionContext {
   afterColon?: boolean;
   /** Is inside array */
   insideArray?: boolean;
-  /** Is inside string */
+  /** Is inside a string literal — no identifier position, so no completion */
   insideString?: boolean;
+  /** Is inside a `//` line comment — likewise */
+  insideComment?: boolean;
 }
 
 /**

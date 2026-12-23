@@ -1,22 +1,27 @@
 # PCL Semantic Analyzer API Documentation
 
-**Version:** 1.0.0
-**Last Updated:** 2026-01-16
-**Status:** ✅ Production-Ready (100% Complete)
+**Verified against:** `src/semantic/index.ts`, `src/types/index.ts` (2026-12-20)
 
 ---
 
 ## Overview
 
-The PCL semantic analyzer performs type checking, symbol resolution, and constraint validation on parsed AST. It ensures programs are semantically correct before code generation.
+The semantic analyzer walks the AST the parser produced and checks symbol
+resolution, type compatibility, constraint satisfiability and the workflow
+iteration bounds, so that a program `pcl check` accepts cannot reference an
+undeclared name, assign an incompatible type, declare a constraint no value
+can satisfy, or loop with no bound on the number of model calls.
 
-**Key Features:**
-- ✅ Complete type checking and inference
-- ✅ Symbol table with scoping
-- ✅ Type narrowing and flow analysis
-- ✅ Constraint validation
-- ✅ Comprehensive error diagnostics
-- ✅ Zero false positives/negatives
+**What it does not do:** PCL has no statement-level `if`, no function bodies
+and no loop a program can enter without a declared bound (ADR-025, the
+decidability boundary). There is nothing inside a `.pcl` file to narrow a type
+_within_ — no branch whose two arms a later statement could see differently.
+Flow-sensitive type narrowing, a constraint SAT solver and a thrown
+`SemanticError`/`SemanticWarning` class hierarchy were described in an earlier
+revision of this page and never existed in `src/semantic/index.ts`; what
+really narrows what a value can be is the type system's literal types and
+unions (below), checked once per declaration, not per control-flow path,
+because there is no control flow to be per.
 
 ---
 
@@ -26,264 +31,257 @@ The PCL semantic analyzer performs type checking, symbol resolution, and constra
 2. [Core API](#core-api)
 3. [Type System](#type-system)
 4. [Symbol Tables](#symbol-tables)
-5. [Type Narrowing](#type-narrowing)
-6. [Constraint Validation](#constraint-validation)
-7. [Error Diagnostics](#error-diagnostics)
-8. [Examples](#examples)
+5. [Constraint Validation](#constraint-validation)
+6. [Error Diagnostics](#error-diagnostics)
+7. [Examples](#examples)
+8. [Extending the analyzer](#extending-the-analyzer)
+9. [Performance](#performance)
 
 ---
 
 ## Quick Start
 
-### Basic Usage
+### Basic usage
 
 ```typescript
 import { parse, analyze } from '@pcl/sdk';
 
-// Parse source
 const parseResult = parse(`
   persona Assistant {
-    intent = "Help users"
-    maxTokens = 4096
+    intent: "Help users"
+    max_tokens: 4096
 
     constraints {
-      maxTokens <= 8000
-      maxTokens >= 1000
+      max_tokens <= 8000
+      max_tokens >= 1000
     }
   }
 `);
 
-// Semantic analysis
+if (!parseResult.ok) throw new Error('lexer failure');
 const analysisResult = analyze(parseResult.value.program);
 
-if (analysisResult.errors.length > 0) {
-  console.error('Semantic errors:', analysisResult.errors);
+// analyze() always returns `Ok` — it never throws and never answers `Err`;
+// a broken program is reported through `value.errors`, not through the
+// Result's own `ok` flag. Check `value.errors.length`, not `.ok`.
+if (!analysisResult.ok) throw new Error('unreachable: analyze() is always Ok');
+if (analysisResult.value.errors.length > 0) {
+  console.error('Semantic errors:', analysisResult.value.errors);
 } else {
-  console.log('✅ Program is semantically valid');
-  console.log('Symbol table:', analysisResult.symbolTable);
+  console.log('Program is semantically valid');
+  console.log('Symbol table:', analysisResult.value.symbols);
 }
 ```
 
-### Integrated Workflow
+Run on 2026-12-20 against `dist/index.js`, this example prints no errors and
+a `SymbolTable` with `Assistant` defined in its global scope.
+
+### Integrated workflow
 
 ```typescript
-import { compile } from '@pcl/sdk';
+import { compile, transpile } from '@pcl/sdk';
 
-// Parse + analyze in one step
+// Parse + analyze in one step. `Ok` means neither phase reported an error;
+// `Err` carries every diagnostic of the phase that refused.
 const result = compile(source);
 
-if (result.parseErrors.length > 0) {
-  console.error('Parse errors:', result.parseErrors);
+if (!result.ok) {
+  for (const error of result.error) {
+    console.error(`${error.code} ${error.message}`);
+  }
+} else {
+  console.log('AST:', result.value.program);
+  console.log('Warnings:', result.value.analysis.warnings);
 }
 
-if (result.semanticErrors.length > 0) {
-  console.error('Semantic errors:', result.semanticErrors);
-}
+// Emit a target only from what `pcl check` accepts: `transpile` compiles
+// first, and a program with any error answers `Err` — nothing is emitted.
+// `transpile` itself also returns a `Result<string, PCLError[]>`.
+const generated = transpile(source, { target: 'json' });
+if (generated.ok) console.log(generated.value);
+```
 
-if (result.success) {
-  console.log('✅ Compilation successful');
-  console.log('AST:', result.ast);
-  console.log('Types:', result.types);
-}
+`compile`, `transpile` and `execute` take the analyzer's options as their
+third argument. A library call has no project around the source: a `fn` has
+no implementation and an `import` has no file unless the host passes them,
+and absent they are refused, never assumed:
+
+```typescript
+const out = transpile(
+  source,
+  { target: 'json' },
+  {
+    capabilityImplementations: resolver, // what the project implements (ADR-026)
+  }
+);
 ```
 
 ---
 
 ## Core API
 
-### `analyze(program: AST.Program): AnalysisResult`
+### `analyze(program: AST.Program, options?: AnalyzerOptions): Result<AnalysisResult, PCLError[]>`
 
-Performs semantic analysis on a parsed program.
-
-**Parameters:**
-- `program: AST.Program` - The AST from the parser
-
-**Returns:** `AnalysisResult`
 ```typescript
-interface AnalysisResult {
-  errors: SemanticError[];          // All semantic errors found
-  warnings: SemanticWarning[];      // Non-fatal warnings
-  symbolTable: SymbolTable;         // Global symbol table
-  types: Map<AST.Node, Type>;       // Type information for each node
+// src/semantic/index.ts
+export interface AnalysisResult {
+  symbols: SymbolTable;
+  errors: PCLError[];
+  warnings: PCLError[];
 }
 ```
 
-### `SemanticError`
+There is no `symbolTable` field (it is `symbols`) and no `types: Map<AST.Node,
+Type>` field — an earlier revision of this page invented both. A node's
+inferred type is not retained outside the pass that computed it; there is no
+public map from AST node to `Type`.
 
-Detailed error with source location and suggested fixes.
+`analyze()`'s return type is `Result`, but every code path inside
+`SemanticAnalyzer.analyze()` returns `Ok` — there is no `return Err(...)` in
+the method. A caller still narrows on `.ok` because the type says `Result`,
+but in practice the branch that reads `.error` is unreachable; a broken
+program is reported as `value.errors`, not as the Result's own failure.
+
+**`AnalyzerOptions`** (all optional; each absence has a documented refusal,
+not an assumed default):
 
 ```typescript
-interface SemanticError {
-  message: string;                  // Human-readable error message
-  span: Span;                       // Source location
-  severity: 'error';
-  code: string;                     // Error code (e.g., 'E001')
-  suggestion?: string;              // How to fix the error
+export interface AnalyzerOptions {
+  source?: string; //  file path, carried on every diagnostic as `details.file`
+  strict?: boolean;
+  capabilityImplementations?: CapabilityImplementationResolver; // ADR-026 D5: absent → every `fn` is refused
+  hostResolverIds?: readonly string[]; // ADR-015 A17
+  approvalDefaultWithinMs?: number | null; // ADR-031 D29: absent → no default; null → declared none
+  imports?: ImportResolver; // ADR-037: absent → every `import` is refused
+  skillSources?: SkillSourceResolver; // ADR-053 D3: absent → `skill X from "…"` is refused
+  textSources?: TextSourceResolver; // ADR-066 D3: absent → `const X from "./x.md"` is refused
 }
 ```
+
+### `PCLError` (what `errors` and `warnings` actually hold)
+
+There is no `SemanticError`/`SemanticWarning` class. Both arrays hold the same
+`PCLError` shape the parser uses:
+
+```typescript
+// src/types/index.ts
+export interface PCLError {
+  readonly code: ErrorCodeType; // e.g. 'E_TYPE_001', 'E_SEMANTIC_013'
+  readonly message: string; // the suggestion, if any, is appended to this text
+  readonly span?: Span;
+  readonly cause?: PCLError | Error;
+  readonly details?: Record<string, unknown>;
+}
+```
+
+There is no `severity` field (every entry in `errors` is an error and every
+entry in `warnings` is a warning — the array it is in carries that fact) and
+no separate `suggestion` field — a fix, when one applies, is appended to
+`message` after a blank line (see the real examples below).
 
 ---
 
 ## Type System
 
-### Type Hierarchy
-
-PCL has a rich type system with the following types:
+### Type hierarchy
 
 ```typescript
-type Type =
-  | PrimitiveType                   // String, Int, Float, Bool, Void
-  | PersonaType                     // User-defined personas
-  | TeamType                        // User-defined teams
-  | WorkflowType                    // User-defined workflows
-  | ArrayType                       // Array<T>
-  | MapType                         // Map<K, V>
-  | UnionType                       // T | U
-  | FunctionType                    // (args) => return
-  | AnyType                         // Top type
-  | NeverType;                      // Bottom type
+// src/semantic/index.ts
+export type TypeKind =
+  | 'primitive'
+  | 'literal'
+  | 'array'
+  | 'tuple'
+  | 'object'
+  | 'function'
+  | 'union'
+  | 'intersection'
+  | 'type-variable'
+  | 'persona'
+  | 'team'
+  | 'workflow'
+  | 'skill'
+  | 'any'
+  | 'unknown'
+  | 'never'
+  | 'void'
+  | 'null';
 ```
 
-### PrimitiveType
-
-Built-in primitive types.
-
-```typescript
-class PrimitiveType {
-  readonly kind = 'Primitive';
-  readonly name: 'String' | 'Int' | 'Float' | 'Bool' | 'Void';
-
-  isNumeric(): boolean {
-    return this.name === 'Int' || this.name === 'Float';
-  }
-}
-```
-
-**Examples:**
-```pcl
-intent = "Hello"           // String
-maxTokens = 4096           // Int
-temperature = 0.7          // Float
-isEnabled = true           // Bool
-```
+Each kind is its own exported class implementing `Type` (`PrimitiveType`,
+`LiteralType`, `ArrayType`, `TupleType`, `ObjectType`, `FunctionType`,
+`UnionType`, `IntersectionType`, `TypeVariable`, `PersonaType`, `TeamType`,
+`WorkflowType`, `SkillType`, `AnyType`, `UnknownType`, `NeverType`,
+`VoidType`, `NullType`), plus `EnumType`, `OptionType`, `ResultType` (each
+`extends UnionType`) and `MapType`/`SetType` (`extends ObjectType`/`ArrayType`).
+None of these classes is constructed directly from a `.pcl` file's source
+text; they exist to give the checker a type to compare against.
 
 ### PersonaType
 
-Type representing a persona declaration.
-
 ```typescript
-class PersonaType {
-  readonly kind = 'Persona';
-  readonly name: string;              // Persona name
-  readonly intent: string;            // Persona intent
-  readonly skills: string[];          // Skill list
-  readonly constraints: string[];     // String constraints
-  readonly exprConstraints: ConstraintExpression[];  // Expression constraints
-  readonly methods: Map<string, FunctionType>;      // Methods
-  readonly parent?: PersonaType;      // Parent persona (inheritance)
+export class PersonaType implements Type {
+  readonly kind = 'persona' as const;
+  constructor(
+    readonly name: string,
+    readonly intent: string,
+    readonly skills: readonly string[],
+    readonly constraints: readonly string[],
+    readonly exprConstraints: readonly ConstraintExpression[],
+    readonly parent?: PersonaType
+  ) {}
 }
 ```
 
 **Example:**
+
 ```pcl
+persona Expert {
+  intent: "Provide expertise"
+}
+
 persona SecurityExpert extends Expert {
-  intent = "Security analysis"
+  intent: "Security analysis"
+  max_tokens: 4000
   skills { "Threat modeling" }
   constraints {
     "Always assume breach"
-    maxResponseTime <= 5
+    max_tokens <= 4000
   }
 }
 ```
 
-Creates a `PersonaType`:
+Verified 2026-12-20 (`parse()` then `analyze()`): this parses and analyzes
+with no errors, and `SecurityExpert`'s `PersonaType` carries `parent` as the
+`Expert` `PersonaType`.
+
+### ConstraintExpression
+
 ```typescript
-{
-  kind: 'Persona',
-  name: 'SecurityExpert',
-  intent: 'Security analysis',
-  skills: ['Threat modeling'],
-  constraints: ['Always assume breach'],
-  exprConstraints: [
-    { field: 'maxResponseTime', op: '<=', value: 5 }
-  ],
-  parent: ExpertPersonaType  // Reference to Expert
+export interface ConstraintExpression {
+  readonly field: string;
+  readonly operator: ComparisonOp; // <=, >=, ==, !=, <, >, matches, in
+  readonly valueExpr: AST.Expression; // the bound as written; folded where checked
+  readonly span: Span;
 }
 ```
 
-### ArrayType
+### UnionType and literal types
 
-Generic array type with element type.
-
-```typescript
-class ArrayType {
-  readonly kind = 'Array';
-  readonly elementType: Type;
-
-  constructor(elementType: Type) {
-    this.elementType = elementType;
-  }
-}
-```
-
-**Example:**
 ```pcl
-tags: Array<String>
-scores: Array<Float>
-```
+type Status = "success" | "failure" | "pending"
 
-### UnionType
-
-Union of multiple types (T | U).
-
-```typescript
-class UnionType {
-  readonly kind = 'Union';
-  readonly types: Type[];
-
-  constructor(types: Type[]) {
-    this.types = types;
-  }
-
-  includes(type: Type): boolean {
-    return this.types.some(t => t.equals(type));
-  }
+capability Report {
+  input { status: "success" | "failure" | "pending" }
+  output { accepted: Bool }
 }
 ```
 
-**Example:**
-```pcl
-result: String | Int
-status: "success" | "failure" | "pending"
-```
-
-### FunctionType
-
-Type for functions and methods.
-
-```typescript
-class FunctionType {
-  readonly kind = 'Function';
-  readonly params: { name: string; type: Type }[];
-  readonly returnType: Type;
-}
-```
-
-**Example:**
-```pcl
-function analyze(input: String): String {
-  // ...
-}
-```
-
-Creates:
-```typescript
-{
-  kind: 'Function',
-  params: [{ name: 'input', type: StringType }],
-  returnType: StringType
-}
-```
+A literal type (`"success"`, `404`, `true`) is a `LiteralType` whose base is
+`String`, `Int` or `Bool`. A literal is assignable to its base type, to itself
+and to a union that admits it; a `String` is never assignable to
+`"success" | "failure"`. Literals compare strictly: `"1"` and `1` are two
+literals.
 
 ---
 
@@ -291,628 +289,391 @@ Creates:
 
 ### SymbolTable
 
-Manages symbol resolution and scoping.
-
 ```typescript
-class SymbolTable {
-  // Look up symbol in current scope or parent scopes
+// src/semantic/index.ts
+export class SymbolTable {
+  getCurrentScope(): Scope;
+  getGlobalScope(): Scope;
+  enterScope(kind: string, declaration?: AST.ASTNode | null): Scope;
+  exitScope(): Scope;
+  define(symbol: Symbol): void;
+  defineType(name: string, type: Type): void;
   lookup(name: string): Symbol | undefined;
-
-  // Define symbol in current scope
-  define(name: string, symbol: Symbol): void;
-
-  // Enter new scope
-  enterScope(kind: ScopeKind): void;
-
-  // Exit current scope
-  exitScope(): void;
-
-  // Check if symbol exists in current scope only
+  lookupType(name: string): Type | undefined;
+  lookupLocal(name: string): Symbol | undefined;
   has(name: string): boolean;
+  hasLocal(name: string): boolean;
+  getAllSymbols(): Map<string, Symbol>;
+  getExportedSymbols(): Symbol[];
 }
 ```
 
+There is no `entries()` method — an earlier revision of this page invented
+one. To walk every symbol, use `getAllSymbols()`, which returns a `Map`.
+
 ### Symbol
 
-Represents a declared symbol with type information.
-
 ```typescript
-interface Symbol {
-  name: string;
-  type: Type;
-  kind: SymbolKind;
-  declaration: AST.Node;
-  scope: Scope;
+export interface Symbol {
+  readonly name: string;
+  readonly kind: SymbolKind;
+  readonly type: Type;
+  readonly declaration?: AST.ASTNode | null;
+  readonly span?: Span;
+  readonly scope?: Scope;
+  readonly flags?: number;
+  readonly exported?: boolean;
+  readonly mutable?: boolean;
 }
 
 type SymbolKind =
   | 'persona'
   | 'team'
   | 'workflow'
-  | 'function'
+  | 'skill'
+  | 'capability' // a `capability`, or a `fn` once rewritten into one
+  | 'type'
+  | 'interface'
+  | 'enum'
+  | 'module'
   | 'variable'
-  | 'parameter'
-  | 'type';
+  | 'function'
+  | 'parameter';
 ```
 
-### Scope Hierarchy
+`variable` is the kind the analyzer gives to enum members, imported names and
+routers. No definition in `src/semantic/index.ts` binds a `function` or a
+`parameter` symbol (checked 2026-12-20): a PCL file has no function bodies,
+and a `fn` signature is rewritten into a `capability` before it is bound.
+
+### Scope hierarchy
 
 ```
 Global Scope
   ├── Persona Scope (SecurityExpert)
-  │   ├── Method Scope (analyze)
-  │   │   └── Parameter Scope (input)
-  │   └── Method Scope (review)
   ├── Team Scope (ReviewTeam)
   └── Workflow Scope (CodeReview)
-```
-
-**Example:**
-```pcl
-persona Expert {
-  intent = "Provide expertise"
-}
-
-persona SecurityExpert extends Expert {
-  intent = "Security analysis"
-
-  method analyze(input: String): String {
-    let result = "Analysis: " + input
-    return result
-  }
-}
-```
-
-Symbol table contents:
-```typescript
-{
-  global: {
-    'Expert': { kind: 'persona', type: ExpertPersonaType },
-    'SecurityExpert': { kind: 'persona', type: SecurityExpertPersonaType }
-  },
-  SecurityExpert: {
-    'analyze': { kind: 'function', type: FunctionType }
-  },
-  analyze: {
-    'input': { kind: 'parameter', type: StringType },
-    'result': { kind: 'variable', type: StringType }
-  }
-}
-```
-
----
-
-## Type Narrowing
-
-### Flow-Sensitive Type Analysis
-
-The analyzer performs type narrowing based on control flow:
-
-```pcl
-function process(value: String | Int): String {
-  if (typeof value == "string") {
-    // value is narrowed to String here
-    return value.toUpperCase()
-  } else {
-    // value is narrowed to Int here
-    return value.toString()
-  }
-}
-```
-
-### Supported Narrowing Patterns
-
-#### 1. Type Guards (typeof)
-```pcl
-if (typeof x == "string") {
-  // x is String
-}
-```
-
-#### 2. Truthiness Checks
-```pcl
-if (x) {
-  // x is truthy (not null, not false, not 0, not "")
-}
-```
-
-#### 3. Equality Checks
-```pcl
-if (x == null) {
-  // x is null
-} else {
-  // x is non-null
-}
-```
-
-#### 4. Discriminated Unions
-```pcl
-type Result = { status: "success", value: String }
-            | { status: "error", error: String }
-
-function handle(result: Result): String {
-  if (result.status == "success") {
-    // result.value is accessible
-    return result.value
-  } else {
-    // result.error is accessible
-    return result.error
-  }
-}
-```
-
-### Type Narrowing API
-
-```typescript
-class TypeNarrower {
-  // Narrow type based on condition
-  narrow(
-    type: Type,
-    condition: AST.Expression,
-    truthiness: boolean
-  ): Type;
-
-  // Check if type can be narrowed
-  canNarrow(type: Type, condition: AST.Expression): boolean;
-}
 ```
 
 ---
 
 ## Constraint Validation
 
-### Expression Constraints
-
-The analyzer validates constraint expressions:
+### Expression constraints
 
 ```pcl
 persona Assistant {
-  maxTokens = 4096
-  temperature = 0.7
+  max_tokens: 4096
+  temperature: 0.7
 
   constraints {
-    "Be helpful"              // ✅ String constraint
-    maxTokens <= 8000          // ✅ Valid: 4096 <= 8000
-    maxTokens >= 1000          // ✅ Valid: 4096 >= 1000
-    temperature >= 0.0         // ✅ Valid: 0.7 >= 0.0
-    temperature <= 1.0         // ✅ Valid: 0.7 <= 1.0
+    "Be helpful"                // string constraint: not verified, sent as guidance
+    max_tokens <= 8000           // checked: 4096 <= 8000
+    max_tokens >= 1000           // checked: 4096 >= 1000
+    temperature >= 0.0           // checked: 0.7 >= 0.0
+    temperature <= 1.0           // checked: 0.7 <= 1.0
   }
 }
 ```
 
-### Constraint Validation Rules
+Verified 2026-12-20: `parse()` + `analyze()` on this persona produces no
+errors and no warnings.
 
-#### 1. Field Existence
-```pcl
-constraints {
-  unknownField <= 100        // ❌ Error: Field 'unknownField' not found
-}
-```
+### Compile-time verification and enforcement
 
-#### 2. Operator Compatibility
+The runtime never evaluates expression constraints: the semantic analyzer is
+the only component that checks them. Each expression constraint therefore
+ends in exactly one of these outcomes:
+
+| Situation                                                                                                               | Result                                  |
+| ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| Field has a literal value, bound is a literal, operator is `==`, `!=`, `<`, `<=`, `>` or `>=`, and the constraint holds | No diagnostic                           |
+| Same, but the constraint does not hold                                                                                  | Error `E_SEMANTIC_013`                  |
+| Field has no literal value, the bound is not a literal, or the operator is `matches` or `in`                            | Warning `E_SEMANTIC_014` (not enforced) |
+| Numeric bounds on one field leave no admissible value                                                                   | Warning `E_SEMANTIC_015`                |
+
+`matches` is deliberately never evaluated at compile time, so that an
+author-supplied regular expression cannot stall the compiler or the language
+server (ReDoS). String constraints (`"Always cite sources"`) are not
+verified at all: code generators and the runtime inject them into the system
+prompt as guidance for the model.
+
+**Verified** (`parse()` then `analyze()`, 2026-12-20):
+
 ```pcl
 persona Test {
-  name: String
-  count: Int
-
+  max_tokens: 4096 // ⛔ violates the constraint below, on purpose
   constraints {
-    name <= "test"           // ❌ Error: '<=' not valid for String
-    count matches "\\d+"     // ❌ Error: 'matches' not valid for Int
-    count <= 100             // ✅ Valid: Int with comparison operator
+    max_tokens <= 100
+    max_tokens >= 200
   }
 }
 ```
 
-#### 3. Type Checking
+produces exactly:
+
+```
+errors:   [{ code: 'E_SEMANTIC_013', message: "Constraint 'max_tokens <= 100' is violated: 'max_tokens' is declared as 4096\n\nSuggestion: Change 'max_tokens' to a value that satisfies the constraint, or relax the constraint" }]
+warnings: [{ code: 'E_SEMANTIC_015', message: "Contradictory constraints on 'max_tokens': no value satisfies both 'max_tokens >= 200' and 'max_tokens <= 100'\n\nSuggestion: Remove or relax one of the two constraints" }]
+```
+
+An unknown field in a constraint:
+
 ```pcl
-constraints {
-  maxTokens <= "invalid"     // ❌ Error: Expected Int, got String
-  temperature >= true        // ❌ Error: Expected Float, got Bool
+persona Test {
+  max_tokens: 4096
+  constraints {
+    unknownField <= 100 // ⛔ no such field on this persona, on purpose
+  }
 }
 ```
 
-#### 4. Simple Contradictions
-```pcl
-constraints {
-  maxTokens <= 100
-  maxTokens >= 200           // ⚠️ Warning: Contradictory constraints
-}
+produces `E_TYPE_004` (not `E004`, and not a code in the `E_SEMANTIC_*`
+family — field-existence in a constraint is classified as a type error):
+
+```
+{ code: 'E_TYPE_004', message: "Constraint references unknown field: unknownField\n\nSuggestion: Declare 'unknownField' on the persona, or constrain a field it declares" }
 ```
 
-### ConstraintExpression
+### Workflow iteration bounds
 
-Type representing an expression constraint:
+The analyzer walks every workflow operator (`->`, `||`, `|`, `~>`, `<->`,
+`>>>`, `::`, conditionals and loops) and checks:
 
-```typescript
-interface ConstraintExpression {
-  field: string;                    // Field name
-  operator: ComparisonOp;           // <=, >=, ==, !=, <, >, matches, in
-  value: any;                       // Evaluated value
-  valueExpr: AST.Expression;        // Original expression
-  span: Span;                       // Source location
-}
-```
+- every persona or team a step references exists (operands of `::` may also be
+  workflows);
+- every feedback loop declares a bound: `A <->(N) B` (`E_SEMANTIC_011`);
+- every bound and every `loop … times N` count is an integer between
+  `WORKFLOW_ITERATION_LIMITS.min` and `WORKFLOW_ITERATION_LIMITS.max`, exported
+  from `@pcl/sdk/types` (`E_SEMANTIC_012`).
 
-### Constraint Validation API
+### Where diagnostics surface
 
-```typescript
-class ConstraintValidator {
-  // Validate all constraints for a persona
-  validateConstraints(
-    persona: PersonaType,
-    decl: AST.PersonaDeclaration
-  ): SemanticError[];
-
-  // Validate single constraint
-  validateConstraint(
-    constraint: ConstraintExpression,
-    persona: PersonaType
-  ): SemanticError[];
-
-  // Check for contradictions
-  detectContradictions(
-    constraints: ConstraintExpression[]
-  ): SemanticWarning[];
-}
-```
+Constraint and workflow diagnostics are returned in
+`AnalysisResult.errors` and `AnalysisResult.warnings`, each with its `code`.
+`analyze()` always returns `Ok`: callers decide whether errors are fatal. The
+language server publishes both lists, and `pcl check` prints them and exits
+with a non-zero status when errors are present (or warnings, with `--strict`).
 
 ---
 
 ## Error Diagnostics
 
-### Error Codes
+### There is no `E001`–`E009` family
 
-| Code | Category | Description |
-|------|----------|-------------|
-| E001 | Type | Type mismatch |
-| E002 | Type | Undefined symbol |
-| E003 | Type | Invalid operation |
-| E004 | Constraint | Unknown field in constraint |
-| E005 | Constraint | Invalid operator for type |
-| E006 | Constraint | Constraint type mismatch |
-| E007 | Scope | Redeclaration of symbol |
-| E008 | Inheritance | Circular inheritance |
-| E009 | Inheritance | Parent not found |
+An earlier revision of this page invented a closed table of nine codes,
+`E001` through `E009`. None of them is produced by `src/types/index.ts`'s
+`ErrorCode` map, which is the only source of diagnostic codes the compiler
+ever emits (enforced by `tests/error-vocabulary.test.ts`: every code a
+diagnostic constructor can name is in the table, and every code in the table
+is reachable from some diagnostic). Real codes are prefixed by the phase that
+raises them: `E_PARSE_*`, `E_TYPE_*`, `E_SEMANTIC_*`. The full, closed
+vocabulary is [ERROR-CODES.md](../reference/ERROR-CODES.md); this section
+gives three verified examples from the families this page's examples touch.
 
-### Example Errors
+#### `E_TYPE_001` — a `const`'s value does not conform to its declared type
 
-#### E001: Type Mismatch
 ```pcl
-maxTokens = "not a number"
-```
-Error:
-```
-E001: Type mismatch: expected Int, got String
-  at line 2, column 13
-  Suggestion: Use a numeric value like: maxTokens = 4096
+const Limit: Int = "not a number"
 ```
 
-#### E002: Undefined Symbol
-```pcl
-persona Test {
-  intent = unknownVariable
-}
+Verified 2026-12-20 (`parse()` + `analyze()` against `dist/index.js`), this
+produces two diagnostics — the type mismatch, and a second one because the
+example above declares `Limit` and never reads it:
+
 ```
-Error:
-```
-E002: Undefined symbol 'unknownVariable'
-  at line 2, column 12
-  Suggestion: Define the variable before using it
+{ code: 'E_TYPE_001', message: "Constant 'Limit' is declared Int, and its value does not conform: \"Limit\" is string, expected Int\n\nSuggestion: Write a value of type Int, or change the declared type. PCL converts nothing: \"3\" is not 3, null is a value of Option<T> only, and a field the type does not declare is refused" }
+{ code: 'E_SEMANTIC_064', message: "Constant 'Limit' is never read: it is not exported, and nothing in its file reads it\n\nSuggestion: Read it — ${Limit} in a template, or Limit as a value — export it, or remove it" }
 ```
 
-#### E004: Unknown Constraint Field
-```pcl
-constraints {
-  unknownField <= 100
-}
-```
-Error:
-```
-E004: Constraint references unknown field: unknownField
-  at line 2, column 3
-  Suggestion: Check field name or add field declaration
-```
+Note what does **not** produce `E_TYPE_001`: assigning a string to a declared
+persona property such as `max_tokens` does not type-check as a generic
+assignment — `max_tokens` has its own property-specific check, below.
 
-#### E005: Invalid Operator
+#### `E_SEMANTIC_021` — a numeric persona property given a non-numeric value
+
 ```pcl
 persona Test {
-  name: String
-  constraints {
-    name <= "test"
-  }
+  max_tokens: "not a number" // ⛔ wrong type, on purpose
 }
 ```
-Error:
+
+Verified 2026-12-20, this produces:
+
 ```
-E005: Operator '<=' requires numeric type, got String
-  at line 4, column 10
-  Suggestion: Use '==' for string comparison or 'matches' for patterns
+{ code: 'E_SEMANTIC_021', message: "'max_tokens' is applied only when it is an integer — this value would be dropped and the default used\n\nSuggestion: Write an integer such as \"max_tokens: 4096\", or a constant that holds one (const N = 4096); arithmetic is not evaluated" }
+```
+
+This is the real behaviour behind what an earlier revision of this page
+called a generic "type mismatch": a wrongly typed persona property is not
+silently coerced, but it is reported through the property-applicability
+check (`E_SEMANTIC_021`), not through the `const`-declaration type checker
+(`E_TYPE_001`) — the two are different passes with different messages.
+
+#### `E_SEMANTIC_138` — an unknown persona property
+
+```pcl
+persona Wrong {
+  config: { model: "x" } // ⛔ not a real persona property, on purpose
+}
+```
+
+Verified 2026-12-20, this produces (truncated — the real suggestion names
+every applied property):
+
+```
+{ code: 'E_SEMANTIC_138', message: "Persona \"Wrong\" declares \"config\", which nothing reads\n\nSuggestion: A persona property is a setting the runtime applies (intent, tone, depth, verbosity, output_format, temperature, max_tokens, tier, prompt_cache, max_capability_rounds, context, provider, model, lock, autonomous), registry metadata (…), an ARAL section, or one an interface it implements declares. …" }
 ```
 
 ---
 
 ## Examples
 
-### Example 1: Type Checking
+### Example 1: a persona property typed wrong
 
 ```typescript
 import { parse, analyze } from '@pcl/sdk';
 
 const source = `
   persona Test {
-    maxTokens = "invalid"   // Type error: expected Int
+    max_tokens: "invalid"
   }
 `;
 
 const parseResult = parse(source);
+if (!parseResult.ok) throw new Error('lexer failure');
 const analysis = analyze(parseResult.value.program);
+if (!analysis.ok) throw new Error('unreachable');
 
-console.log('Errors:', analysis.errors);
-// Output:
-// [{
-//   message: 'Type mismatch: expected Int, got String',
-//   code: 'E001',
-//   span: { start: 32, end: 41 }
-// }]
+console.log('Errors:', analysis.value.errors);
+// [{ code: 'E_SEMANTIC_021', message: "'max_tokens' is applied only when it is an integer …" }]
 ```
 
-### Example 2: Symbol Resolution
+### Example 2: symbol resolution
 
 ```typescript
 const source = `
   persona Expert {
-    intent = "Provide expertise"
+    intent: "Provide expertise"
   }
 
   persona SecurityExpert extends Expert {
-    intent = "Security analysis"
+    intent: "Security analysis"
   }
 `;
 
 const parseResult = parse(source);
+if (!parseResult.ok) throw new Error('lexer failure');
 const analysis = analyze(parseResult.value.program);
+if (!analysis.ok) throw new Error('unreachable');
 
-// Look up SecurityExpert
-const symbol = analysis.symbolTable.lookup('SecurityExpert');
-console.log('Type:', symbol?.type);
-// Output: PersonaType { name: 'SecurityExpert', parent: ExpertPersonaType }
+const symbol = analysis.value.symbols.lookup('SecurityExpert');
+console.log('kind:', symbol?.kind); // 'persona'
+console.log('type:', symbol?.type.toString()); // 'persona SecurityExpert'
 ```
 
-### Example 3: Constraint Validation
+### Example 3: constraint validation
 
 ```typescript
 const source = `
   persona Assistant {
-    maxTokens = 4096
+    max_tokens: 4096
 
     constraints {
-      maxTokens <= 8000       // ✅ Valid
-      maxTokens >= 10000      // ⚠️ Contradiction warning
-      unknownField <= 100     // ❌ Error: unknown field
+      max_tokens <= 8000       // satisfied
+      max_tokens >= 10000      // contradiction with the one above (warning)
+      unknownField <= 100      // unknown field (error)
     }
   }
 `;
 
 const parseResult = parse(source);
+if (!parseResult.ok) throw new Error('lexer failure');
 const analysis = analyze(parseResult.value.program);
+if (!analysis.ok) throw new Error('unreachable');
 
-console.log('Errors:', analysis.errors.length);
-// Output: 1 (unknownField)
-
-console.log('Warnings:', analysis.warnings.length);
-// Output: 1 (contradiction)
+console.log('Errors:', analysis.value.errors.length);
+// 2: E_SEMANTIC_013 (4096 does not satisfy 'max_tokens >= 10000') and
+//    E_TYPE_004 (unknownField)
+console.log('Warnings:', analysis.value.warnings.length);
+// 1: E_SEMANTIC_015 (no value satisfies both 'max_tokens <= 8000' and
+//    'max_tokens >= 10000')
 ```
 
-### Example 4: Type Narrowing
+Verified 2026-12-20: `errors` is `['E_SEMANTIC_013', 'E_TYPE_004']` and
+`warnings` is `['E_SEMANTIC_015']`. `max_tokens <= 8000` on its own produces
+no diagnostic (4096 satisfies it); it only contributes to the contradiction
+warning once the second bound is added.
 
-```typescript
-const source = `
-  function process(value: String | Int): String {
-    if (typeof value == "string") {
-      return value            // value is String here
-    } else {
-      return value.toString()  // value is Int here
-    }
-  }
-`;
-
-const parseResult = parse(source);
-const analysis = analyze(parseResult.value.program);
-
-// Get narrowed types from analysis.types map
-const ifBranch = /* AST node for if branch */;
-const elseBranch = /* AST node for else branch */;
-
-console.log('If branch type:', analysis.types.get(ifBranch));
-// Output: StringType
-
-console.log('Else branch type:', analysis.types.get(elseBranch));
-// Output: IntType
-```
-
-### Example 5: Custom Type Extraction
+### Example 4: listing every persona symbol
 
 ```typescript
 import { parse, analyze } from '@pcl/sdk';
 
-function getAllPersonaTypes(analysis: AnalysisResult): PersonaType[] {
-  const types: PersonaType[] = [];
-
-  for (const [_, symbol] of analysis.symbolTable.entries()) {
-    if (symbol.type.kind === 'Persona') {
-      types.push(symbol.type as PersonaType);
-    }
-  }
-
-  return types;
-}
-
 const source = `
-  persona A { intent = "First" }
-  persona B { intent = "Second" }
-  persona C { intent = "Third" }
+  persona A { intent: "First" }
+  persona B { intent: "Second" }
+  persona C { intent: "Third" }
 `;
 
 const parseResult = parse(source);
+if (!parseResult.ok) throw new Error('lexer failure');
 const analysis = analyze(parseResult.value.program);
+if (!analysis.ok) throw new Error('unreachable');
 
-const personas = getAllPersonaTypes(analysis);
-console.log('Found personas:', personas.map(p => p.name));
-// Output: ['A', 'B', 'C']
+const personaNames = [...analysis.value.symbols.getAllSymbols().values()]
+  .filter((symbol) => symbol.kind === 'persona')
+  .map((symbol) => symbol.name);
+
+console.log('Found personas:', personaNames); // ['A', 'B', 'C']
 ```
+
+All four examples above were run through `parse()` + `analyze()` against this
+branch's `dist/index.js` on 2026-12-20.
 
 ---
 
-## Advanced Usage
+## Extending the analyzer
 
-### Custom Type Checkers
+**There is no supported subclassing extension point.** An earlier revision of
+this page showed a `class CustomAnalyzer extends SemanticAnalyzer` overriding
+a protected `checkPersona` method. `SemanticAnalyzer.checkPersona` (and every
+other `check*` method) is `private` in `src/semantic/index.ts`, not
+`protected`: TypeScript refuses to compile a subclass that references
+`super.checkPersona(...)`, because a private member is not visible outside
+its declaring class. This was never a working extension point.
 
-Extend the semantic analyzer with custom rules:
-
-```typescript
-import { SemanticAnalyzer, Type } from '@pcl/sdk';
-
-class CustomAnalyzer extends SemanticAnalyzer {
-  // Override checkPersona to add custom validation
-  protected checkPersona(decl: AST.PersonaDeclaration): void {
-    super.checkPersona(decl);
-
-    // Custom rule: intent must start with capital letter
-    const intent = this.getIntent(decl);
-    if (intent && !/^[A-Z]/.test(intent)) {
-      this.error(
-        'Persona intent should start with a capital letter',
-        decl.span
-      );
-    }
-  }
-
-  private getIntent(decl: AST.PersonaDeclaration): string | undefined {
-    for (const member of decl.members) {
-      if (
-        member.kind === 'AssignmentExpression' &&
-        member.left.name === 'intent' &&
-        member.right.kind === 'StringLiteral'
-      ) {
-        return member.right.value;
-      }
-    }
-    return undefined;
-  }
-}
-
-// Usage
-const analyzer = new CustomAnalyzer();
-const result = analyzer.analyze(program);
-```
+What is real: `analyze()` takes `AnalyzerOptions` (above) for the cases the
+analyzer itself needs injected input — capability implementations, import
+resolution, skill and text sources, resource-resolver ids. A custom rule that
+is not one of those is written as a second pass over `AnalysisResult`
+(`program`, `symbols`, `errors`, `warnings`) after `analyze()` returns, not as
+a subclass.
 
 ---
 
 ## Performance
 
-### Analysis Performance
+No committed performance budget or SLA exists for `analyze()`. The one-run
+numbers below were measured on 2026-12-20, on this development host
+(Windows, Node — see the environment this session ran in), analysing `n`
+independent single-statement personas (`persona P0 { intent: "p0" }`, …) with
+`analyze()` against the built `dist/index.js`; they are not a benchmark suite
+result and have not been averaged over multiple runs:
 
-| Program Size | Statements | Analysis Time | Memory |
-|--------------|-----------|---------------|---------|
-| Small | 10 | < 1ms | ~100 KB |
-| Medium | 100 | < 10ms | ~1 MB |
-| Large | 1000 | < 100ms | ~10 MB |
-| Very Large | 10000 | < 1s | ~100 MB |
+| `n` personas | `analyze()` wall time |
+| -----------: | --------------------: |
+|           10 |                 59 ms |
+|          100 |                 91 ms |
+|         1000 |                517 ms |
+|         5000 |               3262 ms |
 
-**Optimization Tips:**
-1. Reuse analysis results when possible
-2. Incremental analysis for large projects
-3. Cache symbol tables across files
-
----
-
-## Testing
-
-### Unit Tests
-
-The semantic analyzer has 100% test coverage:
-
-```bash
-npm run test:semantic
-```
-
-**Test Categories:**
-- ✅ Type checking
-- ✅ Symbol resolution
-- ✅ Type narrowing
-- ✅ Constraint validation
-- ✅ Error reporting
-- ✅ Inheritance
-- ✅ Flow analysis
-
-### Example Test
-
-```typescript
-import { parse, analyze } from '@pcl/sdk';
-import { describe, it, expect } from 'vitest';
-
-describe('Semantic Analyzer', () => {
-  it('detects type mismatches', () => {
-    const source = `
-      persona Test {
-        maxTokens = "not a number"
-      }
-    `;
-
-    const parseResult = parse(source);
-    const analysis = analyze(parseResult.value.program);
-
-    expect(analysis.errors).toHaveLength(1);
-    expect(analysis.errors[0].code).toBe('E001');
-    expect(analysis.errors[0].message).toContain('Type mismatch');
-  });
-
-  it('validates constraints', () => {
-    const source = `
-      persona Test {
-        maxTokens = 4096
-        constraints {
-          maxTokens <= 8000
-        }
-      }
-    `;
-
-    const parseResult = parse(source);
-    const analysis = analyze(parseResult.value.program);
-
-    expect(analysis.errors).toHaveLength(0);
-  });
-});
-```
-
----
-
-## Future Enhancements
-
-### Planned Features
-
-1. **Generic Type Parameters**
-   ```pcl
-   type Container<T> = {
-     value: T
-     get(): T
-   }
-   ```
-
-2. **Conditional Types**
-   ```pcl
-   type ResultType<T> = T extends String ? StringResult : IntResult
-   ```
-
-3. **Advanced Constraint Solving**
-   - Full SAT solver integration
-   - Cross-persona constraint validation
-   - Constraint inheritance
-
-4. **Incremental Analysis**
-   - File-level caching
-   - Dependency tracking
-   - Smart invalidation
+Analysis cost is linear in the number of personas analysed — this is a tested
+invariant, not just an observation from the table above:
+`tests/semantic/analysis-scaling.test.ts` asserts it directly (it exists
+because a prior version recomputed, for every persona, the set of personas
+that inherit from it, making a 1000-persona file take about 20 s; that
+recomputation is now an index built once per scope).
 
 ---
 
@@ -920,11 +681,5 @@ describe('Semantic Analyzer', () => {
 
 - [Parser API](./PARSER.md)
 - [Code Generator API](./CODEGEN.md)
-- [Type System Reference](../reference/TYPE-SYSTEM.md)
 - [Error Codes Reference](../reference/ERROR-CODES.md)
-
----
-
-**Last Updated:** 2026-01-16
-**Status:** ✅ Production-ready (100% complete)
-**Quality:** A+ with comprehensive test coverage
+- [PCL Language Reference](../reference/LANGUAGE.md)

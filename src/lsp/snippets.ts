@@ -4,6 +4,7 @@
  * Snippet templates for common PCL patterns
  */
 
+import { MERGE_MODES, PERSONA_TIERS } from '../types';
 import { SnippetDefinition } from './completion-types';
 
 /**
@@ -14,26 +15,18 @@ export const PCL_SNIPPETS: SnippetDefinition[] = [
   {
     label: 'persona',
     detail: 'Create a new persona',
-    documentation: 'Basic persona declaration with common properties',
+    documentation:
+      'Persona declaration with registry metadata, its intent and the settings the runtime applies',
     snippet: `persona \${1:PERSONA_NAME} {
   name: "\${2:Display Name}"
   version: "\${3:1.0.0}"
+  description: "\${4:Description of the persona}"
 
-  metadata: {
-    category: "\${4:general}"
-    description: "\${5:Description of the persona}"
-  }
-
-  config: {
-    model: "\${6:claude-sonnet-4}"
-    temperature: \${7:0.7}
-  }
-
-  prompts: {
-    system: """
-    \${8:System prompt describing the persona's role and behavior}
-    """
-  }
+  intent: """
+  \${5:What the persona does, and how}
+  """
+  tier: \${6|${PERSONA_TIERS.join(',')}|}
+  temperature: \${7:0.7}
 }`,
     contexts: ['global'],
     sortPriority: 1,
@@ -42,35 +35,23 @@ export const PCL_SNIPPETS: SnippetDefinition[] = [
   {
     label: 'persona-minimal',
     detail: 'Create a minimal persona',
-    documentation: 'Minimal persona with only required fields',
+    documentation: 'Minimal persona: an intent',
     snippet: `persona \${1:PERSONA_NAME} {
-  config: {
-    model: "\${2:claude-sonnet-4}"
-  }
-
-  prompts: {
-    system: """
-    \${3:System prompt}
-    """
-  }
+  intent: "\${2:What the persona does}"
 }`,
     contexts: ['global'],
     sortPriority: 2,
   },
 
-  // Team snippets
+  // Team snippets — a team is its clauses and has no property (E_SEMANTIC_139)
   {
     label: 'team',
     detail: 'Create a new team',
     documentation: 'Team declaration with multiple personas',
     snippet: `team \${1:TEAM_NAME} {
-  name: "\${2:Team Display Name}"
-  version: "\${3:1.0.0}"
-
-  members: [\${4:PERSONA1}, \${5:PERSONA2}]
-  primary: \${6:PERSONA1}
-
-  merge: \${7:Primary}
+  members: [\${2:PERSONA1}, \${3:PERSONA2}]
+  primary: \${4:PERSONA1}
+  merge: \${5|${MERGE_MODES.join(',')}|}
 }`,
     contexts: ['global'],
     sortPriority: 3,
@@ -81,24 +62,21 @@ export const PCL_SNIPPETS: SnippetDefinition[] = [
     detail: 'Create a consensus-based team',
     documentation: 'Team using consensus merge strategy',
     snippet: `team \${1:TEAM_NAME} {
-  name: "\${2:Team Display Name}"
-
-  members: [\${3:PERSONA1}, \${4:PERSONA2}, \${5:PERSONA3}]
-
-  merge: Consensus
-  quorum: \${6:2}/\${7:3}
+  members: [\${2:PERSONA1}, \${3:PERSONA2}, \${4:PERSONA3}]
+  merge: consensus
+  quorum: \${5:2}/\${6:3}
 }`,
     contexts: ['global'],
     sortPriority: 4,
   },
 
-  // Workflow snippets
+  // Workflow snippets — `name` is the identifier (E_SEMANTIC_105)
   {
     label: 'workflow',
     detail: 'Create a new workflow',
     documentation: 'Sequential workflow declaration',
     snippet: `workflow \${1:WORKFLOW_NAME} {
-  name: "\${2:Workflow Display Name}"
+  description: "\${2:What the workflow produces}"
   version: "\${3:1.0.0}"
 
   steps: \${4:PERSONA1} -> \${5:PERSONA2}
@@ -112,9 +90,7 @@ export const PCL_SNIPPETS: SnippetDefinition[] = [
     detail: 'Create a parallel workflow',
     documentation: 'Workflow with parallel execution',
     snippet: `workflow \${1:WORKFLOW_NAME} {
-  name: "\${2:Workflow Display Name}"
-
-  steps: \${3:PERSONA1} || \${4:PERSONA2} || \${5:PERSONA3}
+  steps: \${2:PERSONA1} || \${3:PERSONA2} || \${4:PERSONA3}
 }`,
     contexts: ['global'],
     sortPriority: 6,
@@ -125,24 +101,25 @@ export const PCL_SNIPPETS: SnippetDefinition[] = [
     detail: 'Create a conditional workflow',
     documentation: 'Workflow with conditional branching',
     snippet: `workflow \${1:WORKFLOW_NAME} {
-  name: "\${2:Workflow Display Name}"
-
-  steps: if \${3:condition} then \${4:PERSONA1} else \${5:PERSONA2}
+  steps: if \${2:input.urgent} then \${3:PERSONA1} else \${4:PERSONA2}
 }`,
     contexts: ['global'],
     sortPriority: 7,
   },
 
-  // Skill snippets
+  // Skill snippets — one property, description, and its members (E_SEMANTIC_140)
   {
     label: 'skill',
     detail: 'Create a new skill',
-    documentation: 'Skill declaration with items',
+    documentation:
+      'Skill declaration: a fragment a persona composes with requires(...)',
     snippet: `skill \${1:SKILL_NAME} {
-  category: "\${2:Technical}"
+  description: "\${2:What the skill adds}"
+  instructions: "\${3:What a persona composing it is told}"
+  category: "\${4:technical}"
   items: [
-    "\${3:skill-item-1}",
-    "\${4:skill-item-2}"
+    "\${5:skill-item-1}",
+    "\${6:skill-item-2}"
   ]
 }`,
     contexts: ['global'],
@@ -151,14 +128,13 @@ export const PCL_SNIPPETS: SnippetDefinition[] = [
 
   // Property snippets
   {
-    label: 'config',
-    detail: 'Add config block',
-    documentation: 'Configuration with model and parameters',
-    snippet: `config: {
-  model: "\${1:claude-sonnet-4}"
-  temperature: \${2:0.7}
-  max_tokens: \${3:2000}
-}`,
+    label: 'settings',
+    detail: 'Add model settings',
+    documentation:
+      'The model class and sampling settings the runtime applies. The host maps a tier to a model (createRuntime({ tierModels })); to pin the id itself, write `model: "…"` instead of `tier` — never both (E_SEMANTIC_162).',
+    snippet: `tier: \${1|${PERSONA_TIERS.join(',')}|}
+temperature: \${2:0.7}
+max_tokens: \${3:2000}`,
     contexts: ['persona'],
     sortPriority: 10,
   },
@@ -166,27 +142,42 @@ export const PCL_SNIPPETS: SnippetDefinition[] = [
   {
     label: 'metadata',
     detail: 'Add metadata block',
-    documentation: 'Metadata with category and description',
+    documentation:
+      'Free-form metadata every document export carries (the ARAL metadata section on a persona). A team has no metadata (E_SEMANTIC_139).',
     snippet: `metadata: {
-  category: "\${1:general}"
-  description: "\${2:Description}"
-  tags: [\${3:"tag1", "tag2"}]
+  id: "\${1:id}"
+  name: "\${2:Name}"
+  version: "\${3:1.0.0}"
 }`,
-    contexts: ['persona', 'team', 'workflow'],
+    contexts: ['persona', 'workflow'],
     sortPriority: 11,
   },
 
   {
-    label: 'prompts',
-    detail: 'Add prompts block',
-    documentation: 'System and user prompts',
-    snippet: `prompts: {
-  system: """
-  \${1:System prompt describing behavior}
-  """
-}`,
+    label: 'intent',
+    detail: 'Add a multi-line intent',
+    documentation: "The persona's purpose, stated to the model",
+    snippet: `intent: """
+\${1:What the persona does, and how}
+"""`,
     contexts: ['persona'],
     sortPriority: 12,
+  },
+
+  {
+    label: 'access',
+    detail: 'Add an access block (resource authorization)',
+    documentation:
+      "What the persona's capabilities may be called with, decided before the handler runs — default deny (ADR-015). A capability argument must be typed `Path`, `Url`, … to be governed.",
+    snippet: `access {
+  path {
+    platform: \${1|posix,windows|}
+    allow read under "\${2:/srv/project}"
+    deny under "\${3:/srv/project/.git}"
+  }
+}`,
+    contexts: ['persona'],
+    sortPriority: 13,
   },
 
   // Import/Export snippets

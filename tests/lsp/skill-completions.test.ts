@@ -11,6 +11,23 @@ import { mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+/**
+ * A completion item's documentation as the structured form.
+ *
+ * `documentation` is `string | MarkupContent`: reading `.kind` off the union
+ * compiled nowhere, and on a plain string it would have been `undefined`.
+ */
+function asMarkup(
+  documentation: string | { kind: string; value: string } | undefined
+): { kind: string; value: string } {
+  if (documentation === undefined || typeof documentation === 'string') {
+    throw new Error(
+      `Expected structured documentation, got ${JSON.stringify(documentation)}`
+    );
+  }
+  return documentation;
+}
+
 describe('SkillCompletionProvider', () => {
   let provider: SkillCompletionProvider;
   let testDir: string;
@@ -223,7 +240,7 @@ allowed-tools:
 
       const skill = completions.find((c) => c.label === 'documented-skill');
       expect(skill?.documentation).toBeDefined();
-      expect(skill?.documentation?.kind).toBe(MarkupKind.Markdown);
+      expect(asMarkup(skill?.documentation).kind).toBe(MarkupKind.Markdown);
 
       if (skill?.documentation && typeof skill.documentation !== 'string') {
         const doc = skill.documentation.value;
@@ -471,24 +488,30 @@ description: Initial skill
         await provider.getSkillIncludeCompletions(documentPath);
       expect(completions1.length).toBe(1);
 
-      // Wait for cache to expire (TTL is 5000ms)
-      await new Promise((resolve) => setTimeout(resolve, 5100));
+      // Let the cache expire (TTL is 5000 ms, measured with Date.now). Only
+      // the clock is faked: the file system calls stay real.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.advanceTimersByTime(5100);
 
-      // Add new skill
-      await writeFile(
-        join(skillsDir, 'updated.md'),
-        `---
+        // Add new skill
+        await writeFile(
+          join(skillsDir, 'updated.md'),
+          `---
 name: updated-skill
 description: Updated skill
 ---
 `,
-        'utf-8'
-      );
+          'utf-8'
+        );
 
-      // Second call after TTL - should refresh cache
-      const completions2 =
-        await provider.getSkillIncludeCompletions(documentPath);
-      expect(completions2.length).toBe(2);
+        // Second call after TTL - should refresh cache
+        const completions2 =
+          await provider.getSkillIncludeCompletions(documentPath);
+        expect(completions2.length).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('should clear cache for specific directory', async () => {

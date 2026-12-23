@@ -1,21 +1,15 @@
 # PCL Parser API Documentation
 
-**Version:** 1.0.0
-**Last Updated:** 2026-01-16
-**Status:** Production-Ready
+**Verified against:** `src/parser/index.ts`, `src/ast/index.ts`, `src/types/index.ts` (2026-12-18)
 
 ---
 
 ## Overview
 
-The PCL parser is a hand-written recursive descent parser that transforms PCL source code into an Abstract Syntax Tree (AST). It provides robust error recovery, detailed diagnostics, and complete type information.
-
-**Key Features:**
-- ✅ Full persona declaration support
-- ✅ Expression parsing with precedence
-- ✅ Error recovery and detailed diagnostics
-- ✅ Zero-copy tokenization
-- ⚠️ Limited team/workflow/skill support (parser enhancement in progress)
+The PCL parser is a hand-written recursive descent parser that transforms PCL
+source code into an Abstract Syntax Tree (AST). Error recovery is on by
+default, so a file with several unrelated mistakes is reported in one pass
+rather than one diagnostic at a time.
 
 ---
 
@@ -26,19 +20,16 @@ The PCL parser is a hand-written recursive descent parser that transforms PCL so
 3. [AST Node Types](#ast-node-types)
 4. [Error Handling](#error-handling)
 5. [Supported Language Features](#supported-language-features)
-6. [Limitations](#limitations)
-7. [Examples](#examples)
+6. [Examples](#examples)
+7. [See Also](#see-also)
 
 ---
 
 ## Quick Start
 
-### Basic Usage
-
 ```typescript
 import { parse } from '@pcl/sdk';
 
-// Parse PCL source code
 const result = parse(`
   persona Assistant {
     intent = "Help users with their tasks"
@@ -54,69 +45,103 @@ const result = parse(`
   }
 `);
 
-// Check for errors
-if (result.errors.length > 0) {
-  console.error('Parse errors:', result.errors);
+// parse() returns Result<ParseResult, PCLError[]> — check `ok` first, and
+// even when it is Ok, the parse may still have produced errors.
+if (!result.ok) {
+  // The lexer itself failed (e.g. an unterminated string); result.error is
+  // PCLError[]. This branch is rare — error recovery is on by default.
+  console.error('Lexer errors:', result.error);
+} else if (result.value.errors.length > 0) {
+  console.error('Parse errors:', result.value.errors);
 } else {
   console.log('AST:', result.value.program);
 }
 ```
 
-### With Options
-
-```typescript
-import { parse, type ParseOptions } from '@pcl/sdk';
-
-const options: ParseOptions = {
-  // Parser options (if any are added in future)
-};
-
-const result = parse(source, options);
-```
+**`result.ok` alone proves nothing about success.** `parse()` and `analyze()`
+both return `Result`, but a syntactically broken file can still come back
+`ok: true` with the problems listed in `value.errors` — error recovery keeps
+parsing after a bad statement so the rest of the file is still diagnosed.
+Always inspect `value.errors`.
 
 ---
 
 ## Core API
 
-### `parse(source: string, options?: ParseOptions): ParseResult`
+### `parse(source: string, options?: ParserOptions): Result<ParseResult, PCLError[]>`
 
-Parses PCL source code and returns a result containing either the AST or parse errors.
-
-**Parameters:**
-- `source: string` - The PCL source code to parse
-- `options?: ParseOptions` - Optional parser configuration (reserved for future use)
-
-**Returns:** `ParseResult`
 ```typescript
-interface ParseResult {
-  value: {
-    program: Program;
-    source: string;
-  };
-  errors: ParseError[];
+// src/parser/index.ts
+export interface ParserOptions {
+  /** Source file name for error reporting */
+  source?: string;
+  /** Preserve comments in AST */
+  preserveComments?: boolean;
+  /** Error recovery mode */
+  errorRecovery?: boolean;
+}
+
+export interface ParseResult {
+  program: AST.Program;
+  errors: PCLError[];
+  warnings: PCLError[];
 }
 ```
 
-**Example:**
-```typescript
-const result = parse('persona Helper { intent = "Help" }');
+The option is named `ParserOptions`, not `ParseOptions` — an older revision of
+this page used the wrong name and no such export exists.
 
-if (result.errors.length === 0) {
-  // Successfully parsed
-  const program = result.value.program;
-  for (const stmt of program.statements) {
-    console.log(`Statement kind: ${stmt.kind}`);
-  }
-}
+`errorRecovery` defaults to `true`. There is no `experimental` option: the
+grammar has no feature it gates, and an option nothing reads was removed
+rather than kept as a switch that does nothing.
+
+**Related exports:**
+
+```typescript
+export function parse(
+  source: string,
+  options?: ParserOptions
+): Result<ParseResult, PCLError[]>;
+export function parseProgram(
+  source: string,
+  options?: ParserOptions
+): Result<AST.Program, PCLError[]>;
+export function parseExpression(
+  source: string,
+  options?: ParserOptions
+): Result<AST.Expression, PCLError[]>;
+export function parseWorkflowSteps(
+  source: string,
+  options?: ParserOptions
+): Result<AST.WorkflowExpression, PCLError[]>;
+export function parseType(
+  source: string,
+  options?: ParserOptions
+): Result<AST.TypeAnnotation, PCLError[]>;
 ```
+
+`parseProgram` is the stricter helper: unlike `parse`, it returns `Err` if the
+parse produced any diagnostics at all, so a caller that only wants a clean
+program cannot accidentally read `value.program` from a file that failed to
+parse.
+
+### The `Result<T, E>` type
+
+```typescript
+// src/types/index.ts
+export type Result<T, E = PCLError> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: E };
+```
+
+There is no bare `.errors` or `.value.program` shortcut on the result itself —
+narrow on `ok` first, then read `.value` or `.error`.
 
 ---
 
 ## AST Node Types
 
 ### Program
-
-Root node of the AST containing all top-level declarations.
 
 ```typescript
 interface Program {
@@ -126,151 +151,122 @@ interface Program {
 }
 ```
 
-### Statement Types
-
-All possible top-level statements:
+### Span (source location)
 
 ```typescript
+// src/types/index.ts
+export interface Position {
+  readonly line: number; // 1-based
+  readonly column: number; // 1-based
+  readonly offset: number; // 0-based byte offset
+}
+
+export interface Span {
+  readonly start: Position;
+  readonly end: Position;
+  readonly source?: string;
+}
+```
+
+`Span` holds two `Position` objects, not two bare numbers.
+
+### Statement and Declaration
+
+```typescript
+// src/ast/index.ts
 type Statement =
+  | Declaration
+  | ExpressionStatement
+  | ControlStatement
+  | CommandStatement
+  | BlockStatement;
+
+type Declaration =
   | PersonaDeclaration
   | TeamDeclaration
   | WorkflowDeclaration
   | SkillDeclaration
   | TypeDeclaration
-  | FunctionDeclaration
-  | VariableDeclaration
-  | ExpressionStatement;
+  | InterfaceDeclaration
+  | EnumDeclaration
+  | FunctionDeclaration // `fn name(…) -> …`: a capability, as a signature
+  | VariableDeclaration // parsed so it can be refused: E_SEMANTIC_063
+  | ConstDeclaration // `const`: a named, compile-time-folded value (ADR-042)
+  | ImportDeclaration
+  | ExportDeclaration // wraps a declaration, or names some
+  | ModuleDeclaration
+  | CapabilityDeclaration
+  | RouterDeclaration
+  | StateMachineDeclaration;
 ```
 
-### PersonaDeclaration
+`VariableDeclaration` (`let`, `var`), `ExpressionStatement` and
+`ControlStatement` (`if`, `for`, `try`, `return`, …) are kept in the tree so
+the analyzer can refuse each with its exact span
+([E_SEMANTIC_063](../reference/ERROR-CODES.md#e_semantic_063-imperative-construct-refused)).
+No file that passes analysis contains one. A `FunctionDeclaration` that passes
+analysis is rewritten into a `CapabilityDeclaration` before the runtime and
+the codegen targets see it (`programAsLoaded`, `src/compose/loaded-program.ts`),
+which also unwraps `export`.
 
-Declares an AI persona with configuration, skills, and constraints.
+### PersonaDeclaration
 
 ```typescript
 interface PersonaDeclaration {
   kind: 'PersonaDeclaration';
-  id: Identifier;                    // Persona name
-  extends: TypeReference[];          // Parent personas (inheritance)
-  members: PersonaMember[];          // Configuration, skills, constraints
-  span: Span;
-}
-
-type PersonaMember =
-  | AssignmentExpression             // intent = "..."
-  | SkillBlock                       // skills { ... }
-  | ConstraintBlock                  // constraints { ... }
-  | MethodDeclaration;               // Custom methods (limited support)
-```
-
-**Example AST:**
-```typescript
-// persona SecurityExpert extends Expert {
-//   intent = "Security analysis"
-//   skills { "Threat modeling" }
-// }
-
-{
-  kind: 'PersonaDeclaration',
-  id: { kind: 'Identifier', name: 'SecurityExpert' },
-  extends: [{
-    kind: 'TypeReference',
-    typeName: {
-      kind: 'QualifiedName',
-      parts: [{ kind: 'Identifier', name: 'Expert' }]
-    }
-  }],
-  members: [
-    {
-      kind: 'AssignmentExpression',
-      left: { kind: 'Identifier', name: 'intent' },
-      operator: '=',
-      right: { kind: 'StringLiteral', value: 'Security analysis' }
-    },
-    {
-      kind: 'SkillBlock',
-      items: [{ kind: 'StringLiteral', value: 'Threat modeling' }]
-    }
-  ]
-}
-```
-
-### SkillBlock
-
-Container for persona skills (string list).
-
-```typescript
-interface SkillBlock {
-  kind: 'SkillBlock';
-  items: StringLiteral[];
-  span: Span;
-}
-```
-
-### ConstraintBlock
-
-Container for persona constraints (strings or expressions).
-
-```typescript
-interface ConstraintBlock {
-  kind: 'ConstraintBlock';
-  items: Constraint[];
-  span: Span;
-}
-
-type Constraint =
-  | StringConstraint                 // "Always assume breach"
-  | ExprConstraint;                  // maxResponseTime <= 5
-
-interface StringConstraint {
-  kind: 'StringConstraint';
-  value: string;
-  span: Span;
-}
-
-interface ExprConstraint {
-  kind: 'ExprConstraint';
-  field: Identifier;                 // Field name (e.g., maxResponseTime)
-  op: ComparisonOp;                  // Operator (<=, >=, ==, !=, <, >, matches, in)
-  value: Expression;                 // Constraint value
-  span: Span;
-}
-```
-
-### TeamDeclaration
-
-Declares a team of personas (⚠️ limited parser support).
-
-```typescript
-interface TeamDeclaration {
-  kind: 'TeamDeclaration';
   id: Identifier;
-  members: TeamMember[];
+  extends: TypeReference | null; // a SINGLE parent, never a list (ADR-010 D1)
+  implements: TypeReference[]; // several interfaces are allowed
+  members: PersonaMember[];
   span: Span;
 }
-
-// Note: Current parser has limited support for team declarations
-// Full support coming in parser enhancement phase
 ```
 
-### WorkflowDeclaration
+`extends` is one parent or `null` — never an array. Multiple inheritance is
+deliberately not offered (same-name member conflicts, unpredictable
+resolution order); `requires(...)` is the unordered many-sources mechanism
+for composing several fragments.
 
-Declares a workflow with expressions (⚠️ limited parser support).
+`PersonaMember` covers more than assignments, skills and constraints — tags,
+`verify`, `providers`, `capabilities`, `memory`, `share`, `hooks`, `risk` and
+method signatures are all members. The full union is in `src/ast/index.ts`;
+this page does not reproduce it to avoid drifting from it again. A persona
+declared as a member of another persona's body is refused at the semantic
+stage (`E_SEMANTIC_126`, ADR-039) — the parser accepts it so the analyzer can
+name the exact span.
+
+### WorkflowExpression
 
 ```typescript
-interface WorkflowDeclaration {
-  kind: 'WorkflowDeclaration';
-  id: Identifier;
-  expressions: WorkflowExpression[];
-  span: Span;
-}
-
-// Note: Current parser has limited support for workflow declarations
-// Full support coming in parser enhancement phase
+// src/ast/index.ts
+type WorkflowExpression =
+  | WorkflowPersonaRef
+  | WorkflowSequenceExpr
+  | WorkflowParallelExpr
+  | WorkflowChoiceExpr
+  | WorkflowTransformExpr
+  | WorkflowGroupExpr
+  | WorkflowConditionalExpr
+  | WorkflowLoopExpr
+  | WorkflowCallExpr
+  | WorkflowMergeExpr
+  | WorkflowAsyncPipeExpr // `~>`
+  | WorkflowBidirectionalExpr // `<->(N)`
+  | WorkflowAccumulateExpr
+  | WorkflowComposeExpr
+  | WorkflowBreakStmt
+  | WorkflowContinueStmt
+  | WorkflowGateExpr
+  | WorkflowRouteExpr
+  | WorkflowApprovalExpr;
 ```
+
+There are 19 workflow expression kinds, not a fixed "8 types" — this page
+previously understated the count. `~>` (async pipe) and `<->(N)` (bounded
+bidirectional loop) both parse; see `src/parser/index.ts` around
+`parseWorkflowAsyncPipe` and the bidirectional-loop parsing path.
 
 ### Expression Types
-
-PCL supports rich expressions with proper precedence:
 
 ```typescript
 type Expression =
@@ -287,332 +283,65 @@ type Expression =
   | AssignmentExpression;
 ```
 
-**Binary Operators (with precedence):**
-1. Logical OR: `||`
-2. Logical AND: `&&`
-3. Equality: `==`, `!=`
-4. Comparison: `<`, `>`, `<=`, `>=`
-5. Additive: `+`, `-`
-6. Multiplicative: `*`, `/`, `%`
-
-**Example:**
-```typescript
-// intent = "Help users" + " effectively"
-{
-  kind: 'AssignmentExpression',
-  left: { kind: 'Identifier', name: 'intent' },
-  operator: '=',
-  right: {
-    kind: 'BinaryExpression',
-    left: { kind: 'StringLiteral', value: 'Help users' },
-    operator: '+',
-    right: { kind: 'StringLiteral', value: ' effectively' }
-  }
-}
-```
-
-### Span (Source Location)
-
-Every AST node includes source location information for error reporting.
-
-```typescript
-interface Span {
-  start: number;    // Starting character offset
-  end: number;      // Ending character offset
-}
-```
+**Binary operator precedence (low to high):** logical OR (`||`) → logical AND
+(`&&`) → equality (`==`, `!=`) → comparison (`<`, `>`, `<=`, `>=`) → additive
+(`+`, `-`) → multiplicative (`*`, `/`, `%`).
 
 ---
 
 ## Error Handling
 
-### ParseError
+`PCLError` (not `ParseError` — that type name does not exist in the codebase)
+carries a `span: Span` and a human-readable message; see
+[ERROR-CODES.md](../reference/ERROR-CODES.md) for the full, closed vocabulary
+of diagnostic codes raised across lexer, parser, semantic and codegen.
 
-Parse errors include detailed diagnostic information:
-
-```typescript
-interface ParseError {
-  message: string;        // Human-readable error message
-  span: Span;            // Location of the error
-  severity: 'error' | 'warning';
-}
-```
-
-### Error Recovery
-
-The parser implements error recovery to continue parsing after syntax errors:
-
-```typescript
-const result = parse(`
-  persona A {
-    intent = "First"
-  }
-
-  persona B {
-    invalid syntax here!!!
-  }
-
-  persona C {
-    intent = "Third"
-  }
-`);
-
-// Result will contain:
-// - errors: [{ message: "Expected ...", span: {...} }]
-// - program with A and C (B may be skipped or partial)
-```
-
-**Recovery Strategies:**
-1. **Statement synchronization** - Skip to next statement on error
-2. **Block recovery** - Continue parsing sibling blocks
-3. **Expression recovery** - Use error tokens for invalid expressions
+**Recovery:** with `errorRecovery: true` (the default), the parser
+synchronizes to the next statement boundary after an error and keeps parsing
+siblings, so one bad declaration does not hide problems in the rest of the
+file.
 
 ---
 
 ## Supported Language Features
 
-### ✅ Fully Supported
+Persona declarations, inheritance (`extends`), interfaces (`implements`),
+skill and constraint blocks, expression constraints, team declarations
+(`members:`, `merge:`, `conflict:`), workflow declarations (`steps:`,
+`timeout:`, `on_failure:`, routing, gates, approvals), named constants
+(`const`), and `fn` capability signatures all parse. A `method` keyword with
+an executable body does not parse — PCL has no syntax for arbitrary code in a
+`.pcl` file (ADR-013, ADR-026); a declarative signature plus a project
+`capabilities/` implementation is the replacement. See
+[What PCL deliberately does not have](../reference/SYNTAX.md#what-pcl-deliberately-does-not-have).
 
-#### 1. Persona Declarations
 ```pcl
-persona Assistant {
-  intent = "Help users"
-
-  skills {
-    "Task management"
-    "Information retrieval"
-  }
-
-  constraints {
-    "Be concise"
-    maxResponseTime <= 5
-  }
-}
-```
-
-#### 2. Persona Inheritance
-```pcl
-persona SecurityExpert extends Expert {
-  intent = "Security analysis"
-}
-```
-
-#### 3. Expression Constraints
-```pcl
-constraints {
-  "String constraint"
-  maxTokens <= 4096
-  temperature >= 0.0
-  model == "gpt-4"
-}
-```
-
-#### 4. Complex Expressions
-```pcl
-intent = "Help " + userName + " with " + taskType
-maxRetries = 3 * retryMultiplier
-isEnabled = hasPermission && !isDisabled
-```
-
-#### 5. Type References
-```pcl
-persona TypedPersona {
-  response: String
-  confidence: Float
-  tags: Array<String>
-}
-```
-
-### ⚠️ Limited Support (Parser Enhancement Needed)
-
-The following features are **parsed but have limitations**:
-
-#### 1. Team Declarations
-```pcl
-// Partially supported - awaiting parser enhancement
 team ReviewTeam {
-  members {
-    Reviewer1
-    Reviewer2
-  }
+  members: [Reviewer1, Reviewer2]
+  merge: majority
+  conflict: Reviewer1 > Reviewer2
 }
-```
 
-#### 2. Workflow Declarations
-```pcl
-// Partially supported - awaiting parser enhancement
 workflow CodeReview {
-  Reviewer -> Approver -> Merger
+  steps: Reviewer -> Approver -> Merger
+  timeout: 60s
+  on_failure: fail
 }
 ```
-
-#### 3. Skill Declarations
-```pcl
-// Not yet supported - awaiting parser enhancement
-skill ThreatModeling {
-  description = "Identify security threats"
-}
-```
-
-#### 4. Method Declarations
-```pcl
-// Not yet supported - awaiting parser enhancement
-persona AdvancedPersona {
-  method analyze(input: String): String {
-    return "Analysis: " + input
-  }
-}
-```
-
-**Impact:** Code generators are ready for these features. Once parser is enhanced, all generators will work immediately with no rework needed.
-
----
-
-## Limitations
-
-### Current Parser Limitations
-
-| Feature | Support Level | Workaround | Timeline |
-|---------|--------------|------------|----------|
-| Personas | ✅ Full | - | Available |
-| Persona Inheritance | ✅ Full | - | Available |
-| Skills | ✅ Full | - | Available |
-| Constraints (String) | ✅ Full | - | Available |
-| Constraints (Expr) | ✅ Full | - | Available |
-| Teams | ⚠️ Partial | Use JSON/YAML config | Parser enhancement (HIGH priority) |
-| Workflows | ⚠️ Partial | Use JSON/YAML config | Parser enhancement (HIGH priority) |
-| Skill Declarations | ❌ None | Inline in personas | Parser enhancement |
-| Method Declarations | ❌ None | Extend classes manually | Parser enhancement |
-
-### Token Limitations
-
-The lexer currently does not support:
-- ❌ Duration literals (`5s`, `1m`, `1h`)
-- ❌ Regular expression literals (`/pattern/flags`)
-- ❌ Template strings (`` `Hello ${name}` ``)
-
-**Workaround:** Use string concatenation and numeric values.
 
 ---
 
 ## Examples
 
-### Example 1: Basic Persona
-
-```typescript
-import { parse } from '@pcl/sdk';
-
-const source = `
-  persona Assistant {
-    intent = "Help users with their tasks"
-
-    skills {
-      "Task management"
-      "Information retrieval"
-      "Communication"
-    }
-
-    constraints {
-      "Be concise and helpful"
-      "Respect user privacy"
-    }
-  }
-`;
-
-const result = parse(source);
-
-if (result.errors.length > 0) {
-  console.error('Errors:', result.errors);
-} else {
-  const program = result.value.program;
-  const persona = program.statements[0] as PersonaDeclaration;
-
-  console.log('Persona name:', persona.id.name);
-  console.log('Members:', persona.members.length);
-
-  // Find intent
-  const intent = persona.members.find(
-    m => m.kind === 'AssignmentExpression' &&
-         m.left.name === 'intent'
-  );
-
-  if (intent && intent.kind === 'AssignmentExpression') {
-    console.log('Intent:', intent.right);
-  }
-}
-```
-
-### Example 2: Persona with Inheritance
-
-```typescript
-const source = `
-  persona Expert {
-    intent = "Provide expert analysis"
-  }
-
-  persona SecurityExpert extends Expert {
-    intent = "Provide security-focused analysis"
-
-    skills {
-      "Threat modeling"
-      "Vulnerability assessment"
-    }
-
-    constraints {
-      "Always assume breach"
-      maxResponseTime <= 5
-    }
-  }
-`;
-
-const result = parse(source);
-
-const program = result.value.program;
-const securityExpert = program.statements[1] as PersonaDeclaration;
-
-console.log('Extends:', securityExpert.extends.length > 0);
-console.log('Parent:', securityExpert.extends[0]?.typeName.parts[0]?.name);
-```
-
-### Example 3: Error Handling
-
-```typescript
-const source = `
-  persona Invalid {
-    intent = "Test"
-    invalid syntax here!!!
-  }
-`;
-
-const result = parse(source);
-
-if (result.errors.length > 0) {
-  for (const error of result.errors) {
-    console.error(`Error at ${error.span.start}-${error.span.end}: ${error.message}`);
-  }
-}
-
-// Parser may still produce partial AST
-console.log('Statements parsed:', result.value.program.statements.length);
-```
-
-### Example 4: Traversing AST
+### Traversing the AST
 
 ```typescript
 import { parse, type AST } from '@pcl/sdk';
 
 function findAllPersonas(program: AST.Program): AST.PersonaDeclaration[] {
   return program.statements.filter(
-    stmt => stmt.kind === 'PersonaDeclaration'
-  ) as AST.PersonaDeclaration[];
-}
-
-function getSkills(persona: AST.PersonaDeclaration): string[] {
-  const skillBlock = persona.members.find(
-    m => m.kind === 'SkillBlock'
-  ) as AST.SkillBlock | undefined;
-
-  return skillBlock?.items.map(item => item.value) ?? [];
+    (stmt): stmt is AST.PersonaDeclaration => stmt.kind === 'PersonaDeclaration'
+  );
 }
 
 const source = `
@@ -621,221 +350,19 @@ const source = `
 `;
 
 const result = parse(source);
-const personas = findAllPersonas(result.value.program);
-
-for (const persona of personas) {
-  const skills = getSkills(persona);
-  console.log(`${persona.id.name}: ${skills.join(', ')}`);
-}
-// Output:
-// A: Skill1, Skill2
-// B: Skill3
-```
-
----
-
-## Advanced Usage
-
-### Custom AST Visitors
-
-Create reusable AST traversal utilities:
-
-```typescript
-type Visitor = {
-  visitProgram?(node: AST.Program): void;
-  visitPersona?(node: AST.PersonaDeclaration): void;
-  visitSkillBlock?(node: AST.SkillBlock): void;
-  // ... other visit methods
-};
-
-function traverse(node: any, visitor: Visitor): void {
-  switch (node.kind) {
-    case 'Program':
-      visitor.visitProgram?.(node);
-      for (const stmt of node.statements) {
-        traverse(stmt, visitor);
-      }
-      break;
-
-    case 'PersonaDeclaration':
-      visitor.visitPersona?.(node);
-      for (const member of node.members) {
-        traverse(member, visitor);
-      }
-      break;
-
-    case 'SkillBlock':
-      visitor.visitSkillBlock?.(node);
-      break;
-
-    // ... other cases
-  }
-}
-
-// Usage
-const result = parse(source);
-traverse(result.value.program, {
-  visitPersona(node) {
-    console.log(`Found persona: ${node.id.name}`);
-  },
-  visitSkillBlock(node) {
-    console.log(`Found ${node.items.length} skills`);
-  }
-});
-```
-
----
-
-## Performance
-
-### Parse Performance
-
-| File Size | Parse Time | Memory |
-|-----------|-----------|--------|
-| 1 KB | < 1ms | ~50 KB |
-| 10 KB | < 10ms | ~500 KB |
-| 100 KB | < 50ms | ~5 MB |
-| 1 MB | < 500ms | ~50 MB |
-
-**Optimization Tips:**
-1. Reuse parsed ASTs when possible
-2. Parse incrementally for large files
-3. Use streaming for very large corpora
-
-### AST Size
-
-Approximate AST node count vs source size:
-- **1 KB source** → ~50-100 nodes
-- **10 KB source** → ~500-1000 nodes
-- **100 KB source** → ~5000-10000 nodes
-
----
-
-## TypeScript Type Definitions
-
-The parser exports complete TypeScript definitions for all AST nodes:
-
-```typescript
-import type {
-  AST,
-  ParseResult,
-  ParseError,
-  Program,
-  PersonaDeclaration,
-  Expression,
-  Statement,
-  Span
-} from '@pcl/sdk';
-```
-
-All AST nodes are fully typed with discriminated unions:
-
-```typescript
-function processStatement(stmt: AST.Statement): void {
-  switch (stmt.kind) {
-    case 'PersonaDeclaration':
-      // TypeScript knows stmt is PersonaDeclaration
-      console.log(stmt.id.name);
-      break;
-
-    case 'TeamDeclaration':
-      // TypeScript knows stmt is TeamDeclaration
-      console.log(stmt.members.length);
-      break;
-
-    // ... exhaustive checking
+if (result.ok) {
+  for (const persona of findAllPersonas(result.value.program)) {
+    console.log(persona.id.name);
   }
 }
 ```
-
----
-
-## Testing
-
-### Unit Tests
-
-The parser has comprehensive test coverage:
-
-```bash
-npm run test:parser
-```
-
-**Coverage:**
-- ✅ Persona declarations
-- ✅ Expression parsing
-- ✅ Error recovery
-- ✅ Constraint validation
-- ✅ Inheritance
-- ⏳ Teams/workflows (limited)
-
-### Example Test
-
-```typescript
-import { parse } from '@pcl/sdk';
-import { describe, it, expect } from 'vitest';
-
-describe('Parser', () => {
-  it('parses persona with skills', () => {
-    const result = parse(`
-      persona Test {
-        skills { "Skill1" }
-      }
-    `);
-
-    expect(result.errors).toHaveLength(0);
-    expect(result.value.program.statements).toHaveLength(1);
-
-    const persona = result.value.program.statements[0];
-    expect(persona.kind).toBe('PersonaDeclaration');
-  });
-});
-```
-
----
-
-## Future Enhancements
-
-### Planned for Parser Enhancement Phase
-
-1. **Full team declaration support**
-   - Member lists
-   - Quorum configuration
-   - Merge strategies
-
-2. **Full workflow declaration support**
-   - All 8 workflow expression types
-   - Sequential, parallel, conditional flows
-   - Loop constructs
-
-3. **Skill declarations**
-   - Standalone skill definitions
-   - Skill inheritance
-   - Skill composition
-
-4. **Method declarations**
-   - Custom methods in personas
-   - Parameters and return types
-   - Method bodies with statements
-
-5. **Duration literals**
-   - `5s`, `1m`, `1h` syntax
-   - Automatic conversion to numeric values
-
-6. **Template strings**
-   - `` `Hello ${name}` `` syntax
-   - Expression interpolation
 
 ---
 
 ## See Also
 
 - [Semantic Analyzer API](./SEMANTIC.md)
-- [Code Generator API](./CODEGEN.md)
+- [Code Generator API](./CODEGEN.md) — 7 targets: prompt, typescript, javascript, json, yaml, markdown, python
 - [PCL Language Reference](../reference/LANGUAGE.md)
+- [Error Codes](../reference/ERROR-CODES.md)
 - [Getting Started Guide](../guides/GETTING-STARTED.md)
-
----
-
-**Last Updated:** 2026-01-16
-**Status:** Production-ready with documented limitations
-**Next:** Parser enhancement for full feature support

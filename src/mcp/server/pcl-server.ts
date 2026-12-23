@@ -1,48 +1,135 @@
 /**
  * PCL MCP Server
  *
- * Exposes PCL personas, teams, and workflows as MCP tools and resources
+ * Exposes the personas, teams and workflows of a loaded PCL program as MCP
+ * tools and resources. `pcl serve mcp <file>` builds one over stdio
+ * (ADR-033); a host can build one over any `McpTransport`.
+ *
+ * What a client can do here is what `pcl run` and `pcl repl` can do: send to a
+ * persona or a team, run a workflow, read what is loaded. Nothing more — no
+ * tool loads a file, changes a persona or reaches the host's disk. The
+ * execution tools are offered only when the host says a provider is attached;
+ * otherwise every call would be refused (`NO_PROVIDER`), and a tool that can
+ * only fail is better absent.
  */
 
-import { PclMcpServer, type McpServerConfig } from './server.js';
-import type {
-  McpToolCallParams,
-  McpToolCallResult,
-  McpResource,
-  McpResourceContent,
-} from '../types/mcp.js';
-import type {
-  Runtime,
-  PersonaInstance,
-  TeamInstance,
-} from '../../runtime/index.js';
+import { executeEntry } from '../../runtime/entry-execution.js';
+import {
+  IMAGE_LIMITS,
+  IMAGE_MEDIA_TYPES,
+  type ImageInput,
+} from '../../runtime/providers/images.js';
+import type { Runtime } from '../../runtime/index.js';
+import { describeTeamLead } from '../../runtime/team-lead.js';
+import type { McpResource, McpToolCallResult } from '../types/mcp.js';
+import {
+  PclMcpServer,
+  type McpServerConfig,
+  type ToolCallContext,
+} from './server.js';
 
 /**
  * PCL MCP Server Configuration
  */
 export interface PclServerConfig extends McpServerConfig {
   /**
-   * PCL Runtime instance
+   * PCL Runtime instance, with its program already loaded.
    */
   readonly runtime: Runtime;
+
+  /**
+   * Whether to offer the tools that invoke a model: `persona_execute`,
+   * `team_execute`, `workflow_run`. Pass `false` when no provider is attached
+   * — the tools are then absent rather than present and refusing every
+   * call. Defaults to `true`.
+   */
+  readonly execution?: boolean;
+
+  /** Directory handed to gate verifiers by `workflow_run`. */
+  readonly workspace?: string;
 }
 
-/**
- * Arguments for persona/execute tool
- */
-interface PersonaExecuteArgs {
-  persona: string;
-  input: string;
-  context?: Record<string, unknown>;
-}
+/** Longest persona, team or workflow name accepted. */
+const MAX_NAME = 256;
+
+/** Longest input accepted, in characters (1 MiB of ASCII). */
+const MAX_INPUT = 1_048_576;
+
+const nameProperty = (what: string) =>
+  ({
+    type: 'string',
+    description: `Name of the ${what}, as declared in the PCL file`,
+    minLength: 1,
+    maxLength: MAX_NAME,
+  }) as const;
+
+const inputProperty = (what: string) =>
+  ({
+    type: 'string',
+    description: `Message for the ${what}`,
+    minLength: 1,
+    maxLength: MAX_INPUT,
+  }) as const;
 
 /**
- * Arguments for team/execute tool
+ * A persona's arguments (ADR-043 D5): the member each parameter takes, by
+ * name. Checked by the runtime's one validator — exact member names, nothing
+ * unknown, nothing missing — before any model call.
  */
-interface TeamExecuteArgs {
-  team: string;
-  input: string;
-  context?: Record<string, unknown>;
+const argsProperty = {
+  type: 'object',
+  description:
+    'The member each persona parameter takes, by name, e.g. {"language": "Python"}: the exact name of a member of the enum the parameter is declared with',
+} as const;
+
+/**
+ * Images sent with the input (ADR-064), in the shape MCP gives an image
+ * everywhere it carries one — `ImageContent`, `{ type: "image", data,
+ * mimeType }` — rather than a shape of PCL's own. MCP defines no image
+ * *argument*: a tool's arguments are JSON its input schema describes, so
+ * the schema below is the contract, and `ImageContent`'s member names make
+ * a client's image block passable as it is. Its optional `annotations` and
+ * `_meta` are refused, not ignored: neither would be honoured.
+ *
+ * The bounds are ADR-063's, declared here so the server's own validator
+ * refuses an oversized list before the handler runs; the transport's
+ * message bound (4 MiB by default over stdio) caps a call before that.
+ */
+const imagesProperty = {
+  type: 'array',
+  description: `Images sent with the input, each MCP image content { "type": "image", "data": <base64>, "mimeType": ${IMAGE_MEDIA_TYPES.map((type) => `"${type}"`).join(' | ')} }: inline bytes (padded standard base64, never a URL), at most ${IMAGE_LIMITS.maxImages}, ${IMAGE_LIMITS.maxBytes} bytes decoded and ${IMAGE_LIMITS.maxEdge} px a side each. Refused when the target cannot be shown images.`,
+  maxItems: IMAGE_LIMITS.maxImages,
+  items: {
+    type: 'object',
+    properties: {
+      type: { type: 'string', enum: ['image'] },
+      data: {
+        type: 'string',
+        minLength: 4,
+        maxLength: Math.ceil(IMAGE_LIMITS.maxBytes / 3) * 4,
+      },
+      mimeType: { type: 'string', enum: [...IMAGE_MEDIA_TYPES] },
+    },
+    required: ['type', 'data', 'mimeType'],
+  },
+} as const;
+
+/** MCP image content, as the schema above admitted it. */
+interface McpImageArgument {
+  readonly type: 'image';
+  readonly data: string;
+  readonly mimeType: string;
+}
+
+/** The images of a call in the runtime's shape (ADR-063 D1), or none. */
+function imagesOf(value: unknown): readonly ImageInput[] | undefined {
+  if (value === undefined) return undefined;
+  return (value as readonly McpImageArgument[]).map((image) => ({
+    // Checked against the closed set by the schema, then by the runtime's
+    // one image validator, which `executeEntry` runs before anything else.
+    mediaType: image.mimeType as ImageInput['mediaType'],
+    data: image.data,
+  }));
 }
 
 /**
@@ -51,296 +138,358 @@ interface TeamExecuteArgs {
  * Registers PCL personas, teams, and workflows as MCP tools
  */
 export class PclServer extends PclMcpServer {
-  private runtime: Runtime;
+  private readonly runtime: Runtime;
+  private readonly workspace: string | undefined;
+  /** Where a failed execution's detail goes: never to the client. */
+  private readonly entryLog: (line: string) => void;
 
   constructor(config: PclServerConfig) {
     super({
       name: config.name,
       version: config.version,
-      description: config.description,
+      ...(config.title !== undefined ? { title: config.title } : {}),
+      instructions:
+        config.instructions ??
+        'Each persona, team and workflow of a PCL program is available here. List them with persona_list, team_list and workflow_list; read one as a resource (pcl://persona/{name}, pcl://team/{name}).',
+      ...(config.log !== undefined ? { log: config.log } : {}),
     });
 
     this.runtime = config.runtime;
+    this.workspace = config.workspace;
+    this.entryLog = config.log ?? (() => {});
 
-    // Register PCL-specific tools
-    this.registerPclTools();
-
-    // Register PCL-specific resources
+    this.registerDiscoveryTools();
+    if (config.execution !== false) this.registerExecutionTools();
     this.registerPclResources();
   }
 
   /**
-   * Register PCL personas, teams, and workflows as MCP tools
+   * Tools that read what is loaded and change nothing.
    */
-  private registerPclTools(): void {
-    // Tool: Execute a persona
+  private registerDiscoveryTools(): void {
+    const readOnly = { readOnlyHint: true, openWorldHint: false } as const;
+
     this.registerTool(
       {
-        name: 'persona/execute',
-        description: 'Execute a PCL persona with a given input',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            persona: {
-              type: 'string',
-              description: 'Name or ID of the persona to execute',
-            },
-            input: {
-              type: 'string',
-              description: 'Input message or prompt for the persona',
-            },
-            context: {
-              type: 'object',
-              description: 'Optional context variables',
-            },
-          },
-          required: ['persona', 'input'],
-        },
+        name: 'persona_list',
+        description: 'List the personas of the loaded PCL program',
+        inputSchema: { type: 'object', properties: {} },
+        annotations: readOnly,
       },
-      async (params: McpToolCallParams) => {
-        return this.executePersona(
-          params.arguments as unknown as PersonaExecuteArgs
-        );
-      }
+      async () => this.listPersonas()
     );
 
-    // Tool: List all available personas
     this.registerTool(
       {
-        name: 'persona/list',
-        description: 'List all available PCL personas',
+        name: 'persona_get',
+        description: 'Describe one persona of the loaded PCL program',
         inputSchema: {
           type: 'object',
-          properties: {},
-        },
-      },
-      async () => {
-        return this.listPersonas();
-      }
-    );
-
-    // Tool: Get persona information
-    this.registerTool(
-      {
-        name: 'persona/get',
-        description: 'Get detailed information about a persona',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            persona: {
-              type: 'string',
-              description: 'Name or ID of the persona',
-            },
-          },
+          properties: { persona: nameProperty('persona') },
           required: ['persona'],
         },
+        annotations: readOnly,
       },
-      async (params: McpToolCallParams) => {
-        return this.getPersonaInfo(
-          params.arguments as unknown as { persona: string }
-        );
-      }
+      async (args) => this.getPersonaInfo(args.persona as string)
     );
 
-    // Tool: Execute a team
     this.registerTool(
       {
-        name: 'team/execute',
-        description: 'Execute a PCL team workflow',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            team: {
-              type: 'string',
-              description: 'Name or ID of the team to execute',
-            },
-            input: {
-              type: 'string',
-              description: 'Input message or prompt for the team',
-            },
-            context: {
-              type: 'object',
-              description: 'Optional context variables',
-            },
-          },
-          required: ['team', 'input'],
-        },
+        name: 'team_list',
+        description: 'List the teams of the loaded PCL program',
+        inputSchema: { type: 'object', properties: {} },
+        annotations: readOnly,
       },
-      async (params: McpToolCallParams) => {
-        return this.executeTeam(params.arguments as unknown as TeamExecuteArgs);
-      }
+      async () => this.listTeams()
     );
 
-    // Tool: List all available teams
     this.registerTool(
       {
-        name: 'team/list',
-        description: 'List all available PCL teams',
+        name: 'team_get',
+        description: 'Describe one team of the loaded PCL program',
         inputSchema: {
           type: 'object',
-          properties: {},
-        },
-      },
-      async () => {
-        return this.listTeams();
-      }
-    );
-
-    // Tool: Get team information
-    this.registerTool(
-      {
-        name: 'team/get',
-        description: 'Get detailed information about a team',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            team: {
-              type: 'string',
-              description: 'Name or ID of the team',
-            },
-          },
+          properties: { team: nameProperty('team') },
           required: ['team'],
         },
+        annotations: readOnly,
       },
-      async (params: McpToolCallParams) => {
-        return this.getTeamInfo(
-          params.arguments as unknown as { team: string }
-        );
-      }
+      async (args) => this.getTeamInfo(args.team as string)
+    );
+
+    this.registerTool(
+      {
+        name: 'workflow_list',
+        description: 'List the workflows of the loaded PCL program',
+        inputSchema: { type: 'object', properties: {} },
+        annotations: readOnly,
+      },
+      async () => this.listWorkflows()
     );
   }
 
   /**
-   * Execute a persona
+   * Tools that invoke a model through the runtime, under every contract,
+   * budget and gate the program declares.
+   */
+  private registerExecutionTools(): void {
+    const invokes = { readOnlyHint: false, openWorldHint: true } as const;
+
+    this.registerTool(
+      {
+        name: 'persona_execute',
+        description:
+          'Send a message to a persona of the loaded PCL program and return its answer',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            persona: nameProperty('persona'),
+            input: inputProperty('persona'),
+            args: argsProperty,
+            images: imagesProperty,
+          },
+          required: ['persona', 'input'],
+        },
+        annotations: invokes,
+      },
+      async (args, context) =>
+        this.executePersona(
+          args.persona as string,
+          args.input as string,
+          args.args as Record<string, unknown> | undefined,
+          imagesOf(args.images),
+          context
+        )
+    );
+
+    this.registerTool(
+      {
+        name: 'team_execute',
+        description:
+          'Send a message to a team of the loaded PCL program and return its merged answer',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            team: nameProperty('team'),
+            input: inputProperty('team'),
+            images: imagesProperty,
+          },
+          required: ['team', 'input'],
+        },
+        annotations: invokes,
+      },
+      async (args, context) =>
+        this.executeTeam(
+          args.team as string,
+          args.input as string,
+          imagesOf(args.images),
+          context
+        )
+    );
+
+    this.registerTool(
+      {
+        name: 'workflow_run',
+        description:
+          'Run a workflow of the loaded PCL program on an input and return its output',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            workflow: nameProperty('workflow'),
+            input: inputProperty('workflow'),
+            input_json: {
+              type: 'string',
+              description:
+                'The input as a JSON document, for a workflow whose input: is not a string — checked whole against that type before step 1. Give input or input_json, not both',
+              minLength: 1,
+              maxLength: MAX_INPUT,
+            },
+            args: argsProperty,
+            images: imagesProperty,
+          },
+          required: ['workflow'],
+        },
+        annotations: invokes,
+      },
+      async (args, context) =>
+        this.runWorkflow(
+          args.workflow as string,
+          args.input as string | undefined,
+          args.input_json as string | undefined,
+          args.args as Record<string, unknown> | undefined,
+          imagesOf(args.images),
+          context
+        )
+    );
+  }
+
+  /**
+   * Execute a persona — through `executeEntry`, the one entry point every
+   * server shares: it activates only an inactive persona (a locked one is
+   * active and refuses activation), forwards the client's cancellation to
+   * the provider, refuses a persona without a provider, and answers a failure
+   * with a fixed sentence while the detail goes to this server's log.
    */
   private async executePersona(
-    args: PersonaExecuteArgs
+    name: string,
+    input: string,
+    args: Readonly<Record<string, unknown>> | undefined,
+    images: readonly ImageInput[] | undefined,
+    context: ToolCallContext
   ): Promise<McpToolCallResult> {
-    try {
-      // Activate persona if not already active
-      const activateResult = this.runtime.activate(args.persona);
-      if (!activateResult.ok) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `Persona not found: ${args.persona}`,
-            },
-          ],
-          isError: true,
-        };
-      }
+    return this.answer(
+      await executeEntry(
+        this.runtime,
+        {
+          kind: 'persona',
+          name,
+          input,
+          ...(args !== undefined && { args }),
+          ...(images !== undefined && { images }),
+        },
+        { signal: context.signal, log: this.entryLog }
+      )
+    );
+  }
 
-      // Send message to persona
-      const result = await this.runtime.send(
-        args.persona,
-        args.input,
-        args.context || {}
-      );
+  /**
+   * Execute a team — the same entry point: a member without a provider is
+   * refused before any member is called, so no member that has one spends
+   * on an answer the team cannot give.
+   */
+  private async executeTeam(
+    name: string,
+    input: string,
+    images: readonly ImageInput[] | undefined,
+    context: ToolCallContext
+  ): Promise<McpToolCallResult> {
+    return this.answer(
+      await executeEntry(
+        this.runtime,
+        { kind: 'team', name, input, ...(images !== undefined && { images }) },
+        { signal: context.signal, log: this.entryLog }
+      )
+    );
+  }
 
-      if (!result.ok) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `Error: ${result.error.message}`,
-            },
-          ],
-          isError: true,
-        };
-      }
-
-      return {
-        content: [
-          {
-            type: 'text',
-            text: result.value.content,
-          },
-        ],
-      };
-    } catch (error) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Error executing persona: ${error instanceof Error ? error.message : String(error)}`,
-          },
-        ],
-        isError: true,
-      };
+  /**
+   * Run a workflow, cancelled when the client cancels the call
+   */
+  private async runWorkflow(
+    name: string,
+    input: string | undefined,
+    inputJson: string | undefined,
+    args: Readonly<Record<string, unknown>> | undefined,
+    images: readonly ImageInput[] | undefined,
+    context: ToolCallContext
+  ): Promise<McpToolCallResult> {
+    if (this.runtime.getWorkflow(name) === undefined) {
+      // Answered before the input is read, as it always was.
+      return failure(`Workflow not found: ${name}`);
     }
+    if ((input === undefined) === (inputJson === undefined)) {
+      return failure(
+        `workflow_run takes input (a string) or input_json (a JSON document), exactly one`
+      );
+    }
+    let value: unknown = input;
+    if (inputJson !== undefined) {
+      try {
+        value = JSON.parse(inputJson);
+      } catch {
+        // The document is the caller's data: it is never echoed.
+        return failure('input_json is not a JSON document');
+      }
+    }
+    return this.answer(
+      await executeEntry(
+        this.runtime,
+        {
+          kind: 'workflow',
+          name,
+          input: value,
+          ...(args !== undefined && { args }),
+          ...(images !== undefined && { images }),
+        },
+        {
+          signal: context.signal,
+          log: this.entryLog,
+          ...(this.workspace !== undefined && { workspace: this.workspace }),
+        }
+      )
+    );
+  }
+
+  /** An entry's outcome as a tool result: its output, or its fixed sentence. */
+  private answer(
+    result: Awaited<ReturnType<typeof executeEntry>>
+  ): McpToolCallResult {
+    if (!result.ok) return failure(result.error.message);
+    const output = result.value.output;
+    return text(
+      typeof output === 'string' ? output : JSON.stringify(output, null, 2)
+    );
   }
 
   /**
    * List all available personas
    */
-  private async listPersonas(): Promise<McpToolCallResult> {
-    try {
-      const personas = this.runtime.getAllPersonas();
+  /**
+   * An agent a host instantiated from a template (ADR-044): its prompt
+   * holds the host's value, so no MCP tool or resource lists, reads or runs
+   * it — this server serves the program's personas.
+   */
+  private isAgent(name: string): boolean {
+    // An agent's own name too: one with identity parameters runs only as
+    // `name[p=M]`, and its bare name selects a variant (ADR-043).
+    return this.runtime.agentTemplate(name) !== null;
+  }
 
-      if (personas.length === 0) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: 'No personas available. Load a PCL program first.',
-            },
-          ],
-        };
-      }
-
-      const personaList = personas
+  private listPersonas(): McpToolCallResult {
+    const agents = this.runtime.agentInstanceNames();
+    const personas = this.runtime
+      .getAllPersonas()
+      .filter((persona) => !agents.has(persona.getState().name));
+    if (personas.length === 0) {
+      return text('The loaded program declares no persona.');
+    }
+    return text(
+      `Available Personas:\n${personas
         .map((p) => {
           const state = p.getState();
           return `- ${state.name} (${state.active ? 'active' : 'inactive'})`;
         })
-        .join('\n');
-
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Available Personas:\n${personaList}`,
-          },
-        ],
-      };
-    } catch (error) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Error listing personas: ${error instanceof Error ? error.message : String(error)}`,
-          },
-        ],
-        isError: true,
-      };
-    }
+        .join('\n')}`
+    );
   }
 
   /**
    * Get detailed persona information
    */
-  private async getPersonaInfo(args: {
-    persona: string;
-  }): Promise<McpToolCallResult> {
-    try {
-      const persona = this.runtime.getPersona(args.persona);
+  private getPersonaInfo(name: string): McpToolCallResult {
+    const persona =
+      this.runtime.getPersona(name) ??
+      this.runtime.getPersonaInstances(name)[0];
+    if (!persona || this.isAgent(persona.getState().name)) {
+      return failure(`Persona not found: ${name}`);
+    }
 
-      if (!persona) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `Persona not found: ${args.persona}`,
-            },
-          ],
-          isError: true,
-        };
-      }
-
-      const state = persona.getState();
-      const info = [
+    const state = persona.getState();
+    const params = this.runtime.getPersonaParameters(
+      persona.getParams()?.persona ?? name
+    );
+    return text(
+      [
         `**Persona**: ${state.name}`,
+        ...(params === null
+          ? []
+          : [
+              ...params.parameters.map(
+                (spec) =>
+                  `**Parameter**: ${spec.name}: ${spec.type} (${spec.class}) — ${[...spec.members.keys()].join(' | ')}${spec.default === null ? ', required' : `, default ${spec.default}`}`
+              ),
+              `**Variants**: ${params.instances.join(', ')}`,
+            ]),
         `**Status**: ${state.active ? 'Active' : 'Inactive'}`,
         `**Intent**: ${state.config.intent || 'N/A'}`,
         `**Tone**: ${state.config.tone}`,
@@ -351,265 +500,161 @@ export class PclServer extends PclMcpServer {
         `**Tags**: ${state.config.tags.join(', ') || 'None'}`,
         `**Messages Processed**: ${state.stats.messagesProcessed}`,
         `**Tokens Used**: ${state.stats.tokensUsed}`,
-      ].join('\n');
-
-      return {
-        content: [
-          {
-            type: 'text',
-            text: info,
-          },
-        ],
-      };
-    } catch (error) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Error getting persona info: ${error instanceof Error ? error.message : String(error)}`,
-          },
-        ],
-        isError: true,
-      };
-    }
-  }
-
-  /**
-   * Execute a team
-   */
-  private async executeTeam(args: TeamExecuteArgs): Promise<McpToolCallResult> {
-    try {
-      // Activate team
-      const activateResult = this.runtime.activateTeam(args.team);
-      if (!activateResult.ok) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `Team not found: ${args.team}`,
-            },
-          ],
-          isError: true,
-        };
-      }
-
-      // Send message to team
-      const result = await this.runtime.sendToTeam(
-        args.team,
-        args.input,
-        args.context || {}
-      );
-
-      if (!result.ok) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `Error: ${result.error.message}`,
-            },
-          ],
-          isError: true,
-        };
-      }
-
-      return {
-        content: [
-          {
-            type: 'text',
-            text: result.value.content,
-          },
-        ],
-      };
-    } catch (error) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Error executing team: ${error instanceof Error ? error.message : String(error)}`,
-          },
-        ],
-        isError: true,
-      };
-    }
+      ].join('\n')
+    );
   }
 
   /**
    * List all available teams
    */
-  private async listTeams(): Promise<McpToolCallResult> {
-    try {
-      const teams = this.runtime.getAllTeams();
-
-      if (teams.length === 0) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: 'No teams available. Load a PCL program first.',
-            },
-          ],
-        };
-      }
-
-      const teamList = teams
+  private listTeams(): McpToolCallResult {
+    const teams = this.runtime.getAllTeams();
+    if (teams.length === 0) {
+      return text('The loaded program declares no team.');
+    }
+    return text(
+      `Available Teams:\n${teams
         .map((t) => {
           const state = t.getState();
-          return `- ${state.name} (${state.members.length} members, merge: ${state.config.mergeMode})`;
+          return `- ${state.name} (${state.members.length} members, merge: ${state.config.mergeMode}${state.config.mergeStrategy ? `(${state.config.mergeStrategy})` : ''})`;
         })
-        .join('\n');
-
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Available Teams:\n${teamList}`,
-          },
-        ],
-      };
-    } catch (error) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Error listing teams: ${error instanceof Error ? error.message : String(error)}`,
-          },
-        ],
-        isError: true,
-      };
-    }
+        .join('\n')}`
+    );
   }
 
   /**
    * Get detailed team information
    */
-  private async getTeamInfo(args: {
-    team: string;
-  }): Promise<McpToolCallResult> {
-    try {
-      const team = this.runtime.getTeam(args.team);
+  private getTeamInfo(name: string): McpToolCallResult {
+    const team = this.runtime.getTeam(name);
+    if (!team) return failure(`Team not found: ${name}`);
 
-      if (!team) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `Team not found: ${args.team}`,
-            },
-          ],
-          isError: true,
-        };
-      }
-
-      const state = team.getState();
-      const memberNames = state.members.map((m) => m.name).join(', ');
-      const info = [
+    const state = team.getState();
+    return text(
+      [
         `**Team**: ${state.name}`,
-        `**Members**: ${memberNames}`,
-        `**Merge Mode**: ${state.config.mergeMode}`,
-        `**Primary**: ${state.primary?.name || 'None'}`,
+        `**Members**: ${state.members.map((m) => m.name).join(', ')}`,
+        `**Merge Mode**: ${state.config.mergeMode}${state.config.mergeStrategy ? `(${state.config.mergeStrategy})` : ''}`,
+        // Where the lead comes from (ADR-050 D1): a derived lead is never
+        // shown as if it had been declared.
+        `**Primary**: ${describeTeamLead({ name: state.primary?.name ?? null, source: state.primarySource }) ?? 'None'}`,
         `**Requests Processed**: ${state.stats.requestsProcessed}`,
         `**Consensus Reached**: ${state.stats.consensusReached}`,
         `**Conflicts Resolved**: ${state.stats.conflictsResolved}`,
-      ].join('\n');
-
-      return {
-        content: [
-          {
-            type: 'text',
-            text: info,
-          },
-        ],
-      };
-    } catch (error) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Error getting team info: ${error instanceof Error ? error.message : String(error)}`,
-          },
-        ],
-        isError: true,
-      };
-    }
+      ].join('\n')
+    );
   }
 
   /**
-   * Register PCL resources (persona definitions, team definitions, etc.)
+   * List all available workflows
+   */
+  private listWorkflows(): McpToolCallResult {
+    const names = this.runtime.getWorkflowNames();
+    if (names.length === 0) {
+      return text('The loaded program declares no workflow.');
+    }
+    return text(
+      `Available Workflows:\n${names.map((name) => `- ${name}`).join('\n')}`
+    );
+  }
+
+  /**
+   * Personas and teams as resources: one concrete URI per loaded declaration,
+   * listed by `resources/list`, and a template per kind for
+   * `resources/templates/list`.
    */
   private registerPclResources(): void {
-    // Resource: Persona definitions
-    this.registerResource(
+    this.registerResourceTemplate(
       {
-        uri: 'pcl://persona/{id}',
+        uriTemplate: 'pcl://persona/{name}',
         name: 'Persona Definition',
-        description: 'PCL persona definition',
+        description: 'The configuration and statistics of a loaded persona',
         mimeType: 'application/json',
       },
-      async (uri: string) => {
-        const match = uri.match(/^pcl:\/\/persona\/(.+)$/);
-        if (!match) {
-          throw new Error('Invalid persona URI');
-        }
-
-        const personaId = match[1];
-        const persona = this.runtime.getPersona(personaId);
-
-        if (!persona) {
-          throw new Error(`Persona not found: ${personaId}`);
-        }
-
-        const state = persona.getState();
-
-        return {
-          uri,
-          mimeType: 'application/json',
-          json: {
-            id: state.id,
-            name: state.name,
-            active: state.active,
-            config: state.config,
-            stats: state.stats,
-          },
-        };
+      {
+        list: () =>
+          this.runtime
+            .getAllPersonas()
+            .filter((persona) => !this.isAgent(persona.getState().name))
+            .map(
+              (persona): McpResource => ({
+                uri: `pcl://persona/${encodeURIComponent(persona.getState().name)}`,
+                name: persona.getState().name,
+                description: 'PCL persona',
+                mimeType: 'application/json',
+              })
+            ),
+        read: async (uri, { name }) => {
+          const persona = this.runtime.getPersona(name);
+          if (!persona || this.isAgent(name)) return null;
+          const state = persona.getState();
+          return {
+            uri,
+            mimeType: 'application/json',
+            text: JSON.stringify(
+              {
+                id: state.id,
+                name: state.name,
+                active: state.active,
+                config: state.config,
+                stats: state.stats,
+              },
+              null,
+              2
+            ),
+          };
+        },
       }
     );
 
-    // Resource: Team definitions
-    this.registerResource(
+    this.registerResourceTemplate(
       {
-        uri: 'pcl://team/{id}',
+        uriTemplate: 'pcl://team/{name}',
         name: 'Team Definition',
-        description: 'PCL team definition',
+        description: 'The members, merge mode and statistics of a loaded team',
         mimeType: 'application/json',
       },
-      async (uri: string) => {
-        const match = uri.match(/^pcl:\/\/team\/(.+)$/);
-        if (!match) {
-          throw new Error('Invalid team URI');
-        }
-
-        const teamId = match[1];
-        const team = this.runtime.getTeam(teamId);
-
-        if (!team) {
-          throw new Error(`Team not found: ${teamId}`);
-        }
-
-        const state = team.getState();
-
-        return {
-          uri,
-          mimeType: 'application/json',
-          json: {
-            id: state.id,
-            name: state.name,
-            members: state.members.map((m) => m.name),
-            primary: state.primary?.name,
-            config: state.config,
-            stats: state.stats,
-          },
-        };
+      {
+        list: () =>
+          this.runtime.getAllTeams().map(
+            (team): McpResource => ({
+              uri: `pcl://team/${encodeURIComponent(team.getState().name)}`,
+              name: team.getState().name,
+              description: 'PCL team',
+              mimeType: 'application/json',
+            })
+          ),
+        read: async (uri, { name }) => {
+          const team = this.runtime.getTeam(name);
+          if (!team) return null;
+          const state = team.getState();
+          return {
+            uri,
+            mimeType: 'application/json',
+            text: JSON.stringify(
+              {
+                id: state.id,
+                name: state.name,
+                members: state.members.map((m) => m.name),
+                primary: state.primary?.name,
+                primarySource: state.primarySource,
+                config: state.config,
+                stats: state.stats,
+              },
+              null,
+              2
+            ),
+          };
+        },
       }
     );
   }
+}
+
+function text(value: string): McpToolCallResult {
+  return { content: [{ type: 'text', text: value }] };
+}
+
+function failure(message: string): McpToolCallResult {
+  return { content: [{ type: 'text', text: message }], isError: true };
 }

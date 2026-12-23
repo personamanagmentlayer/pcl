@@ -1,386 +1,199 @@
 /**
  * ═══════════════════════════════════════════════════════════════════════════════
  * PCL Registry - Multi-Layer Cache Implementation
- * Phase 1.2C: L1 (Memory) → L2 (Redis) → L3 (Database) Cascade
+ * Cascading L1 → L2 → L3 cache implementing `ICache` over `ICache` layers
+ * (ADR-047)
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import type { CacheBackend, CacheStats } from '../interfaces';
+import type { PCLError, Result } from '../../types';
+import { Err, Ok } from '../../types';
+import type { CacheStats, ICache } from '../interfaces';
 
 export interface MultiLayerCacheConfig {
   /** L1 cache (fastest, smallest) */
-  l1?: CacheBackend;
+  l1?: ICache;
   /** L2 cache (medium speed, medium size) */
-  l2?: CacheBackend;
-  /** L3 cache (slowest, largest) - typically database */
-  l3?: CacheBackend;
-  /** Whether to populate upper layers on cache miss */
+  l2?: ICache;
+  /** L3 cache (slowest, largest) */
+  l3?: ICache;
+  /** Whether a hit in a lower layer is copied into the layers above it */
   populateOnMiss?: boolean;
-  /** Whether to propagate sets to all layers */
+  /** Whether `set` writes every layer, or L1 only */
   propagateSets?: boolean;
-  /** Whether to propagate deletes to all layers */
-  propagateDeletes?: boolean;
+}
+
+function emptyStats(): CacheStats {
+  return {
+    hits: 0,
+    misses: 0,
+    sets: 0,
+    deletes: 0,
+    errors: 0,
+    avgLatency: 0,
+    l1Hits: 0,
+    l2Hits: 0,
+    l3Hits: 0,
+  };
 }
 
 /**
- * Multi-layer cache with cascading lookups and automatic population
+ * Multi-layer cache with cascading lookups.
  *
- * Cache hierarchy:
- * - L1: In-memory (MemoryCache) - microsecond access
- * - L2: Distributed (RedisCache) - millisecond access
- * - L3: Database (PostgreSQL/SQLite) - tens of milliseconds
- *
- * Strategy:
- * - Reads: Try L1 → L2 → L3, populate upper layers on miss
- * - Writes: Propagate to all layers (configurable)
- * - Deletes: Invalidate all layers (configurable)
+ * - Reads try L1 → L2 → L3. A layer that fails is passed over; if a lower
+ *   layer then answers, its value is returned, but if none does the read is
+ *   an `Err`, not a miss — a failed layer may have held the key.
+ * - `delete`, `invalidate` and `clear` always reach every layer, and are an
+ *   `Err` if any layer failed: dropping from L1 only would let the next L1
+ *   miss serve the copy still held below.
+ * - Copying a lower hit upwards is best effort: a failure there costs a
+ *   later miss, never a wrong value, and is counted in `errors`.
  */
-export class MultiLayerCache implements CacheBackend {
-  private readonly config: Required<MultiLayerCacheConfig>;
-  private readonly layers: CacheBackend[];
-  private stats: CacheStats;
+export class MultiLayerCache implements ICache {
+  private readonly layers: ICache[];
+  private readonly populateOnMiss: boolean;
+  private readonly propagateSets: boolean;
+  private counters: CacheStats = emptyStats();
+  private reads = 0;
 
   constructor(config: MultiLayerCacheConfig) {
-    this.config = {
-      l1: config.l1 || null!,
-      l2: config.l2 || null!,
-      l3: config.l3 || null!,
-      populateOnMiss: config.populateOnMiss ?? true,
-      propagateSets: config.propagateSets ?? true,
-      propagateDeletes: config.propagateDeletes ?? true,
-    };
-
-    // Build active layers list (filter out nulls)
-    this.layers = [this.config.l1, this.config.l2, this.config.l3].filter(
-      (layer): layer is CacheBackend => layer !== null && layer !== undefined
+    this.layers = [config.l1, config.l2, config.l3].filter(
+      (layer): layer is ICache => layer !== undefined && layer !== null
     );
-
     if (this.layers.length === 0) {
       throw new Error('MultiLayerCache requires at least one cache layer');
     }
-
-    this.stats = {
-      hits: 0,
-      misses: 0,
-      sets: 0,
-      deletes: 0,
-      errors: 0,
-      avgLatency: 0,
-      l1Hits: 0,
-      l2Hits: 0,
-      l3Hits: 0,
-    };
+    this.populateOnMiss = config.populateOnMiss ?? true;
+    this.propagateSets = config.propagateSets ?? true;
   }
 
-  /**
-   * Get value with cascading lookup
-   * Try L1 → L2 → L3, populate upper layers on miss
-   */
-  async get<T>(key: string): Promise<T | null> {
+  async get<T>(key: string): Promise<Result<T | null>> {
     const start = Date.now();
+    let failure: PCLError | undefined;
 
-    try {
-      // Try each layer in order
-      for (let i = 0; i < this.layers.length; i++) {
-        const layer = this.layers[i];
-        const value = await layer.get<T>(key);
-
-        if (value !== null) {
-          // Cache hit - record which layer
-          this.stats.hits++;
-          this.recordLayerHit(i);
-          this.updateLatency(Date.now() - start);
-
-          // Populate upper layers if enabled
-          if (this.config.populateOnMiss && i > 0) {
-            await this.populateUpperLayers(key, value, i);
-          }
-
-          return value;
+    for (let i = 0; i < this.layers.length; i++) {
+      const read = await this.layers[i].get<T>(key);
+      if (!read.ok) {
+        failure ??= read.error;
+        continue;
+      }
+      if (read.value !== null) {
+        this.counters.hits++;
+        this.recordLayerHit(i);
+        this.updateLatency(Date.now() - start);
+        if (this.populateOnMiss && i > 0) {
+          await this.populateUpperLayers(key, read.value, i);
         }
-      }
-
-      // Complete miss across all layers
-      this.stats.misses++;
-      this.updateLatency(Date.now() - start);
-      return null;
-    } catch (error) {
-      this.stats.errors++;
-      console.error(`Multi-layer cache get error for key "${key}":`, error);
-      return null;
-    }
-  }
-
-  /**
-   * Set value in cache layers
-   */
-  async set<T>(key: string, value: T, ttl?: number): Promise<void> {
-    const start = Date.now();
-
-    try {
-      if (this.config.propagateSets) {
-        // Propagate to all layers
-        await Promise.all(
-          this.layers.map((layer) => layer.set(key, value, ttl))
-        );
-      } else {
-        // Only set in L1 (fastest layer)
-        await this.layers[0].set(key, value, ttl);
-      }
-
-      this.stats.sets++;
-      this.updateLatency(Date.now() - start);
-    } catch (error) {
-      this.stats.errors++;
-      console.error(`Multi-layer cache set error for key "${key}":`, error);
-      throw error;
-    }
-  }
-
-  /**
-   * Delete value from cache layers
-   */
-  async delete(key: string): Promise<void> {
-    try {
-      if (this.config.propagateDeletes) {
-        // Propagate to all layers
-        await Promise.all(this.layers.map((layer) => layer.delete(key)));
-      } else {
-        // Only delete from L1
-        await this.layers[0].delete(key);
-      }
-
-      this.stats.deletes++;
-    } catch (error) {
-      this.stats.errors++;
-      console.error(`Multi-layer cache delete error for key "${key}":`, error);
-      throw error;
-    }
-  }
-
-  /**
-   * Clear all cache layers
-   */
-  async clear(): Promise<void> {
-    try {
-      await Promise.all(this.layers.map((layer) => layer.clear()));
-      const layerCount = this.layers.length;
-      this.stats.deletes += layerCount; // Approximate
-    } catch (error) {
-      this.stats.errors++;
-      console.error('Multi-layer cache clear error:', error);
-      throw error;
-    }
-  }
-
-  /**
-   * Check if key exists in any layer
-   */
-  async has(key: string): Promise<boolean> {
-    for (const layer of this.layers) {
-      if (await layer.has(key)) {
-        return true;
+        return Ok(read.value);
       }
     }
-    return false;
-  }
 
-  /**
-   * Get TTL from first layer that has the key
-   */
-  async ttl(key: string): Promise<number> {
-    for (const layer of this.layers) {
-      const ttlValue = await layer.ttl(key);
-      if (ttlValue !== -2) {
-        // Key exists in this layer
-        return ttlValue;
-      }
+    this.updateLatency(Date.now() - start);
+    if (failure) {
+      this.counters.errors++;
+      return Err(failure);
     }
-    return -2; // Key not found in any layer
+    this.counters.misses++;
+    return Ok(null);
   }
 
-  /**
-   * Get aggregated statistics from all layers
-   */
-  getStats(): CacheStats {
-    const layerStats = this.layers.map((layer) => layer.getStats());
-
-    return {
-      ...this.stats,
-      hitRate: this.calculateHitRate(),
-      layers: layerStats,
-      l1HitRate: ((this.stats.l1Hits || 0) / (this.stats.hits || 1)) * 100,
-      l2HitRate: ((this.stats.l2Hits || 0) / (this.stats.hits || 1)) * 100,
-      l3HitRate: ((this.stats.l3Hits || 0) / (this.stats.hits || 1)) * 100,
-    };
-  }
-
-  /**
-   * Reset statistics for all layers
-   */
-  resetStats(): void {
-    this.stats = {
-      hits: 0,
-      misses: 0,
-      sets: 0,
-      deletes: 0,
-      errors: 0,
-      avgLatency: 0,
-      l1Hits: 0,
-      l2Hits: 0,
-      l3Hits: 0,
-    };
-
-    for (const layer of this.layers) {
-      layer.resetStats();
-    }
-  }
-
-  /**
-   * Get total size across all layers
-   */
-  async size(): Promise<number> {
-    const sizes = await Promise.all(this.layers.map((layer) => layer.size()));
-    // Return size of L1 (most restrictive layer)
-    return sizes[0] || 0;
-  }
-
-  /**
-   * Get keys matching pattern from all layers
-   */
-  async keys(pattern: string): Promise<string[]> {
-    const keySets = await Promise.all(
-      this.layers.map((layer) => layer.keys(pattern))
+  async set<T>(key: string, value: T, ttl?: number): Promise<Result<void>> {
+    const targets = this.propagateSets ? this.layers : [this.layers[0]];
+    const failed = await this.everyLayer(targets, (layer) =>
+      layer.set(key, value, ttl)
     );
-
-    // Merge and deduplicate keys from all layers
-    const allKeys = new Set<string>();
-    for (const keys of keySets) {
-      for (const key of keys) {
-        allKeys.add(key);
-      }
-    }
-
-    return Array.from(allKeys);
+    if (failed) return Err(failed);
+    this.counters.sets++;
+    return Ok(undefined);
   }
 
-  /**
-   * Invalidate pattern across all layers
-   */
-  async invalidatePattern(pattern: string): Promise<number> {
-    const counts = await Promise.all(
-      this.layers.map((layer) => layer.invalidatePattern(pattern))
+  async delete(key: string): Promise<Result<void>> {
+    const failed = await this.everyLayer(this.layers, (layer) =>
+      layer.delete(key)
     );
-
-    // Return max count (most comprehensive layer)
-    return Math.max(...counts);
+    if (failed) return Err(failed);
+    this.counters.deletes++;
+    return Ok(undefined);
   }
 
-  /**
-   * Get multiple values with cascading lookup
-   */
-  async mget<T>(keys: string[]): Promise<Map<string, T>> {
-    const result = new Map<string, T>();
-    const missingKeys = new Set(keys);
+  /** Answers the largest count a layer dropped. */
+  async invalidate(pattern: string): Promise<Result<number>> {
+    let dropped = 0;
+    const failed = await this.everyLayer(this.layers, async (layer) => {
+      const result = await layer.invalidate(pattern);
+      if (result.ok) dropped = Math.max(dropped, result.value);
+      return result;
+    });
+    if (failed) return Err(failed);
+    this.counters.deletes += dropped;
+    return Ok(dropped);
+  }
 
-    // Try each layer in order
+  async clear(): Promise<Result<void>> {
+    const failed = await this.everyLayer(this.layers, (layer) => layer.clear());
+    return failed ? Err(failed) : Ok(undefined);
+  }
+
+  async stats(): Promise<Result<CacheStats>> {
+    const layers: CacheStats[] = [];
     for (const layer of this.layers) {
-      if (missingKeys.size === 0) break;
-
-      const layerResults = await layer.mget<T>(Array.from(missingKeys));
-
-      for (const [key, value] of layerResults.entries()) {
-        result.set(key, value);
-        missingKeys.delete(key);
-      }
+      const stats = await layer.stats();
+      if (!stats.ok) return stats;
+      layers.push(stats.value);
     }
-
-    return result;
+    const total = this.counters.hits + this.counters.misses;
+    const hits = this.counters.hits || 1;
+    return Ok({
+      ...this.counters,
+      hitRate: total === 0 ? 0 : (this.counters.hits / total) * 100,
+      layers,
+      l1HitRate: ((this.counters.l1Hits ?? 0) / hits) * 100,
+      l2HitRate: ((this.counters.l2Hits ?? 0) / hits) * 100,
+      l3HitRate: ((this.counters.l3Hits ?? 0) / hits) * 100,
+    });
   }
 
   /**
-   * Set multiple values
+   * Runs `operation` on every target, all of them even when one fails, and
+   * answers the first failure. Counted once per failed call.
    */
-  async mset<T>(entries: Map<string, T>, ttl?: number): Promise<void> {
-    if (this.config.propagateSets) {
-      await Promise.all(this.layers.map((layer) => layer.mset(entries, ttl)));
-    } else {
-      await this.layers[0].mset(entries, ttl);
+  private async everyLayer(
+    targets: ICache[],
+    operation: (layer: ICache) => Promise<Result<unknown>>
+  ): Promise<PCLError | undefined> {
+    const results = await Promise.all(targets.map(operation));
+    const failure = results.find((result) => !result.ok);
+    if (failure && !failure.ok) {
+      this.counters.errors++;
+      return failure.error;
     }
-
-    this.stats.sets += entries.size;
+    return undefined;
   }
 
-  /**
-   * Populate upper cache layers when value found in lower layer
-   */
   private async populateUpperLayers<T>(
     key: string,
     value: T,
-    foundAtLayer: number
+    foundAt: number
   ): Promise<void> {
-    try {
-      // Populate all layers above the one where we found the value
-      const promises: Promise<void>[] = [];
-      for (let i = 0; i < foundAtLayer; i++) {
-        promises.push(this.layers[i].set(key, value));
-      }
-      await Promise.all(promises);
-    } catch (error) {
-      // Non-critical error - log but don't throw
-      console.warn(
-        `Failed to populate upper cache layers for key "${key}":`,
-        error
-      );
-    }
+    const writes = await Promise.all(
+      this.layers.slice(0, foundAt).map((layer) => layer.set(key, value))
+    );
+    this.counters.errors += writes.filter((write) => !write.ok).length;
   }
 
-  /**
-   * Record cache hit by layer
-   */
   private recordLayerHit(layerIndex: number): void {
-    if (layerIndex === 0) {
-      this.stats.l1Hits = (this.stats.l1Hits || 0) + 1;
-    } else if (layerIndex === 1) {
-      this.stats.l2Hits = (this.stats.l2Hits || 0) + 1;
-    } else if (layerIndex === 2) {
-      this.stats.l3Hits = (this.stats.l3Hits || 0) + 1;
-    }
+    if (layerIndex === 0)
+      this.counters.l1Hits = (this.counters.l1Hits ?? 0) + 1;
+    else if (layerIndex === 1)
+      this.counters.l2Hits = (this.counters.l2Hits ?? 0) + 1;
+    else if (layerIndex === 2)
+      this.counters.l3Hits = (this.counters.l3Hits ?? 0) + 1;
   }
 
-  /**
-   * Calculate overall hit rate
-   */
-  private calculateHitRate(): number {
-    const total = this.stats.hits + this.stats.misses;
-    if (total === 0) return 0;
-    return (this.stats.hits / total) * 100;
-  }
-
-  /**
-   * Update average latency
-   */
+  /** Running mean over every `get`, whatever it answered. */
   private updateLatency(latency: number): void {
-    const total = this.stats.hits + this.stats.misses;
-    if (total === 0) {
-      this.stats.avgLatency = latency;
-    } else {
-      this.stats.avgLatency =
-        (this.stats.avgLatency * (total - 1) + latency) / total;
-    }
-  }
-
-  /**
-   * Get individual layer references
-   */
-  getLayer(index: number): CacheBackend | undefined {
-    return this.layers[index];
-  }
-
-  /**
-   * Get number of active layers
-   */
-  getLayerCount(): number {
-    return this.layers.length;
+    this.reads++;
+    this.counters.avgLatency +=
+      (latency - this.counters.avgLatency) / this.reads;
   }
 }

@@ -1,24 +1,49 @@
 # Multi-Language Integration Guide
 
-**Use PCL with Python, Go, Rust, Shell, and more!**
+**Call a PCL-defined persona from Python, Go, Rust, Shell or any language —
+either by generating a document for your own glue code to read, or by
+calling PCL's own HTTP execution route.**
 
 ---
 
 ## Overview
 
-PCL is a **language-agnostic** persona definition system. While it's written in TypeScript, you can use PCL-defined personas in any programming language through:
+There is one PCL engine, in TypeScript (`@pcl/sdk`, ADR-021/022), and no second
+implementation in any other language. What exists, verified against the code
+on 2026-12-20, is three paths a program in another language can use:
 
-1. **Universal formats** - JSON, YAML outputs work everywhere
-2. **Provider-specific prompts** - Optimized for each LLM
-3. **Runtime libraries** - Native TypeScript, adapters for others
+1. **Static output, read by hand-written glue.** `pcl gen -t json|yaml` emits
+   a document any language can parse, and `pcl gen -t prompt` emits the exact
+   system-prompt bytes the PCL runtime would send (ADR-045; no per-provider
+   style, no `--prompt-style`, no `--provider` flag on `gen`). The language's
+   own HTTP client then calls whichever model provider it wants. **PCL does
+   not run anything in this path** — the other language's code is the one
+   calling the model, outside PCL's governance, budgets and audit trail.
+   There is no official adapter library for Python, Go, Rust or any other
+   language; the snippets below are illustrative code you write and own,
+   not a package you install.
+2. **A live HTTP execution route**, `pcl serve http` (ADR-049,
+   [guide](./EXECUTE-ROUTE.md)). This is the one path where PCL itself still
+   runs the persona/team/workflow — with its token budgets, audit log and
+   failure policy — and a caller in any language reaches it with a plain
+   authenticated JSON POST. This is the path to prefer when the other
+   language needs PCL's own execution guarantees rather than just its text.
+3. **Python only: the Python SDK** (`sdk/python/`, ADR-073,
+   [guide](./PYTHON-SDK.md)). The same engine runs as a private subprocess of
+   your Python program, which supplies providers, capabilities, verifiers and
+   approvers as Python objects; `pcl gen -t python` writes the program's
+   types. It builds from source and is **not published on PyPI**, and
+   ADR-073 is still _Proposed_.
 
-**Supported Languages:**
-- ✅ **TypeScript** - Native, first-class support
-- ✅ **Python** - Via YAML/JSON + runtime
-- ✅ **Go** - Via JSON + runtime
-- ✅ **Rust** - Via JSON + runtime
-- ✅ **Shell** - Via YAML/JSON + CLI tools
-- ✅ **Any language** - Via universal formats
+**What each language gets, today:**
+
+- **TypeScript** — native: the compiler emits an executable class
+  (`pcl gen -t typescript`), imported directly.
+- **Python** — path 3 (the SDK, built from source), or paths 1 and 2.
+- **Go / Rust / Shell / anything with an HTTP client** — either path 1 (read
+  the generated JSON/YAML/prompt, call a provider yourself) or path 2 (call
+  `POST /api/v1/execute` on a running `pcl serve http` instance). Neither
+  path requires a package in that language, and none is published.
 
 ---
 
@@ -41,8 +66,12 @@ TypeScript has **full native support** with executable classes.
 ### Installation
 
 ```bash
-npm install @pcl/sdk @pcl/runtime
+npm install @pcl/sdk
 ```
+
+There is no separate `@pcl/runtime` package — the project is a single package,
+`@pcl/sdk`, by design (ADR-021). The TypeScript the compiler generates imports
+`createPersona` from `@pcl/sdk`, not from a runtime package.
 
 ### Define Persona
 
@@ -68,7 +97,7 @@ persona Assistant {
 ### Generate TypeScript
 
 ```bash
-npx pcl compile personas.pcl --format typescript --output personas.ts
+npx pcl gen personas.pcl -t typescript -o personas.ts
 ```
 
 ### Use in TypeScript
@@ -76,11 +105,12 @@ npx pcl compile personas.pcl --format typescript --output personas.ts
 ```typescript
 import { createAssistant } from './personas';
 
-const assistant = createAssistant();
+// The provider it sends to: without one, process() is refused.
+const assistant = createAssistant(myProvider);
 assistant.activate();
 
 // Process messages
-const response = await assistant.process("Help me organize my tasks");
+const response = await assistant.process('Help me organize my tasks');
 console.log(response);
 
 // Context management
@@ -109,33 +139,44 @@ const unsubscribe = assistant.on((event) => {
 
 ## Python Integration
 
-Python integration uses **YAML/JSON configs** + Python runtime adapter.
+This section is path 1: a **YAML/JSON document** read by an adapter you write.
+For PCL's own execution in Python, see the [Python SDK](./PYTHON-SDK.md).
 
 ### Step 1: Generate YAML
 
 ```bash
-npx pcl compile personas.pcl --format yaml --output personas.yaml
+npx pcl gen personas.pcl -t yaml -o personas.yaml
 ```
 
-Output `personas.yaml`:
+Output `personas.yaml` (verified against `pcl gen -t yaml`, 2026-12-20 — there
+is no `id` field; the map key under `personas` is the persona's name):
+
 ```yaml
-version: "1.0.0"
+# Generated by PCL Compiler
+# https://pcl-lang.org
+
+version: '1.0.0'
+$schema: 'https://pcl-lang.org/schema/v1.yaml'
 
 personas:
   Assistant:
-    id: Assistant
-    intent: "Help users with their daily tasks"
+    intent: Help users with their daily tasks
     skills:
-      - "Task management"
-      - "Information retrieval"
+      - Task management
+      - Information retrieval
     constraints:
-      - "Be concise and helpful"
+      - Be concise and helpful
 ```
 
-### Step 2: Install Python Runtime
+### Step 2: Install dependencies
+
+This path needs no PCL package: you read the document and call the model
+yourself, outside PCL's governance. (To keep that governance in Python, use the
+[Python SDK](./PYTHON-SDK.md) instead: built from source, not yet on PyPI.)
+Only the model SDK is needed:
 
 ```bash
-pip install pcl-runtime anthropic
+pip install anthropic pyyaml
 ```
 
 ### Step 3: Create Python Adapter
@@ -149,7 +190,8 @@ from dataclasses import dataclass
 
 @dataclass
 class PersonaConfig:
-    id: str
+    name: str  # the map key under `personas`, not a field inside it — the
+               # generated YAML/JSON carries no "id" property
     intent: str
     skills: List[str]
     constraints: List[str]
@@ -165,7 +207,7 @@ class PersonaLoader:
         """Load a persona by name"""
         persona_data = self.config['personas'][name]
         return PersonaConfig(
-            id=persona_data['id'],
+            name=name,
             intent=persona_data['intent'],
             skills=persona_data.get('skills', []),
             constraints=persona_data.get('constraints', [])
@@ -176,7 +218,7 @@ class PersonaLoader:
         persona = self.load_persona(name)
 
         prompt_parts = [
-            f"# {persona.id}",
+            f"# {persona.name}",
             "",
             f"**Purpose:** {persona.intent}",
             ""
@@ -226,12 +268,16 @@ response = client.messages.create(
 print(response.content[0].text)
 ```
 
-### Alternative: Use Provider-Specific Prompts
+### Alternative: Use the Pre-Generated Prompt
 
 ```bash
-# Generate Claude-optimized prompt
-npx pcl compile personas.pcl --format prompt --provider claude --output claude_prompt.txt
+# The system prompt the PCL runtime would send for this persona
+npx pcl gen personas.pcl -t prompt --persona Assistant -o claude_prompt.txt
 ```
+
+There is one prompt, whichever provider receives it: `-t prompt` writes the
+text the PCL runtime sends, byte for byte (ADR-045). The provider-specific
+styles and `--prompt-style` were removed; `--prompt-style` now exits 2.
 
 Then in Python:
 
@@ -286,7 +332,7 @@ Go integration uses **JSON configs** + Go runtime adapter.
 ### Step 1: Generate JSON
 
 ```bash
-npx pcl compile personas.pcl --format json --output personas.json
+npx pcl gen personas.pcl -t json -o personas.json
 ```
 
 ### Step 2: Create Go Adapter
@@ -303,8 +349,9 @@ import (
     "strings"
 )
 
+// The generated JSON carries no "id" field: a persona's name is the map key
+// under "personas", so the loader passes it in rather than reading it back.
 type PersonaConfig struct {
-    ID          string   `json:"id"`
     Intent      string   `json:"intent"`
     Skills      []string `json:"skills"`
     Constraints []string `json:"constraints"`
@@ -351,7 +398,7 @@ func (l *PersonaLoader) GetSystemPrompt(name string) (string, error) {
     }
 
     var parts []string
-    parts = append(parts, fmt.Sprintf("# %s", persona.ID))
+    parts = append(parts, fmt.Sprintf("# %s", name))
     parts = append(parts, "")
     parts = append(parts, fmt.Sprintf("**Purpose:** %s", persona.Intent))
     parts = append(parts, "")
@@ -427,7 +474,7 @@ func main() {
 ### Alternative: Use Pre-Generated Prompts
 
 ```bash
-npx pcl compile personas.pcl --format prompt --provider claude --output claude_prompt.txt
+npx pcl gen personas.pcl -t prompt --persona Assistant -o claude_prompt.txt
 ```
 
 ```go
@@ -475,7 +522,7 @@ Rust integration uses **JSON configs** + Rust runtime adapter.
 ### Step 1: Generate JSON
 
 ```bash
-npx pcl compile personas.pcl --format json --output personas.json
+npx pcl gen personas.pcl -t json -o personas.json
 ```
 
 ### Step 2: Add Dependencies
@@ -497,9 +544,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 
+// The generated JSON carries no "id" field — a persona's name is the map key
+// under "personas", so `get_system_prompt` takes it as a parameter below.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PersonaConfig {
-    pub id: String,
     pub intent: String,
     #[serde(default)]
     pub skills: Vec<String>,
@@ -535,7 +583,7 @@ impl PersonaLoader {
         let persona = self.load_persona(name)?;
 
         let mut parts = vec![
-            format!("# {}", persona.id),
+            format!("# {}", name),
             String::new(),
             format!("**Purpose:** {}", persona.intent),
             String::new(),
@@ -591,7 +639,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### Alternative: Use Pre-Generated Prompts
 
 ```bash
-npx pcl compile personas.pcl --format prompt --provider claude --output claude_prompt.txt
+npx pcl gen personas.pcl -t prompt --persona Assistant -o claude_prompt.txt
 ```
 
 ```rust
@@ -617,7 +665,7 @@ Shell integration uses **YAML/JSON** + command-line tools.
 ### Step 1: Generate YAML
 
 ```bash
-pcl compile personas.pcl --format yaml --output personas.yaml
+pcl gen personas.pcl -t yaml -o personas.yaml
 ```
 
 ### Step 2: Extract Persona with yq
@@ -677,7 +725,7 @@ curl https://api.anthropic.com/v1/messages \
 
 ```bash
 # Generate prompt
-pcl compile personas.pcl --format prompt --provider claude --output prompt.txt
+pcl gen personas.pcl -t prompt -o prompt.txt
 
 # Use directly
 SYSTEM_PROMPT=$(cat prompt.txt)
@@ -701,13 +749,15 @@ For languages without adapters, use raw JSON/YAML parsing.
 
 ### JSON Schema
 
+Verified against `pcl gen -t json`, 2026-12-20 — there is no `id` field; a
+persona's identity is its key under `personas`.
+
 ```json
 {
-  "version": "1.0.0",
   "$schema": "https://pcl-lang.org/schema/v1.json",
+  "version": "1.0.0",
   "personas": {
     "<PersonaName>": {
-      "id": "string",
       "intent": "string",
       "skills": ["string"],
       "constraints": ["string"]
@@ -719,12 +769,11 @@ For languages without adapters, use raw JSON/YAML parsing.
 ### YAML Schema
 
 ```yaml
-version: "1.0.0"
-$schema: "https://pcl-lang.org/schema/v1.yaml"
+version: '1.0.0'
+$schema: 'https://pcl-lang.org/schema/v1.yaml'
 
 personas:
   <PersonaName>:
-    id: string
     intent: string
     skills:
       - string
@@ -745,28 +794,25 @@ personas:
 
 ### 1. Choose the Right Format
 
-| Language | Recommended Format | Why |
-|----------|-------------------|-----|
-| TypeScript | TypeScript | Native support, type safety |
-| Python | YAML + Adapter | Human-readable, easy parsing |
-| Go | JSON + Adapter | Native JSON support |
-| Rust | JSON + Adapter | serde integration |
-| Shell | YAML + yq | Easy querying |
+| Language   | Recommended Format | Why                          |
+| ---------- | ------------------ | ---------------------------- |
+| TypeScript | TypeScript         | Native support, type safety  |
+| Python     | YAML + Adapter     | Human-readable, easy parsing |
+| Go         | JSON + Adapter     | Native JSON support          |
+| Rust       | JSON + Adapter     | serde integration            |
+| Shell      | YAML + yq          | Easy querying                |
 
-### 2. Use Provider-Specific Prompts
+### 2. Use the Compiled Prompt
 
-Generate optimized prompts for each LLM:
+Write the system prompt once; it is the one the PCL runtime sends, whichever
+provider receives it:
 
 ```bash
-# For Claude deployments
-pcl compile personas.pcl --format prompt --provider claude -o claude.txt
-
-# For OpenAI deployments
-pcl compile personas.pcl --format prompt --provider openai -o openai.txt
-
-# For Gemini deployments
-pcl compile personas.pcl --format prompt --provider gemini -o gemini.txt
+pcl gen personas.pcl -t prompt --persona Assistant -o assistant.txt
 ```
+
+A persona with identity parameters has one prompt per variant; `pcl build -t
+prompt` writes one file per instance, with exact bytes.
 
 ### 3. Version Control Configs
 
@@ -784,9 +830,9 @@ Add to `package.json`:
 ```json
 {
   "scripts": {
-    "build": "pcl compile personas.pcl --format typescript --output personas.ts",
-    "build:python": "pcl compile personas.pcl --format yaml --output personas.yaml",
-    "build:go": "pcl compile personas.pcl --format json --output personas.json",
+    "build": "pcl gen personas.pcl -t typescript -o personas.ts",
+    "build:python": "pcl gen personas.pcl -t yaml -o personas.yaml",
+    "build:go": "pcl gen personas.pcl -t json -o personas.json",
     "build:all": "npm run build && npm run build:python && npm run build:go"
   }
 }
@@ -800,13 +846,13 @@ Or use Makefile:
 build-all: personas.ts personas.yaml personas.json
 
 personas.ts: personas.pcl
-	pcl compile personas.pcl --format typescript --output personas.ts
+	pcl gen personas.pcl -t typescript -o personas.ts
 
 personas.yaml: personas.pcl
-	pcl compile personas.pcl --format yaml --output personas.yaml
+	pcl gen personas.pcl -t yaml -o personas.yaml
 
 personas.json: personas.pcl
-	pcl compile personas.pcl --format json --output personas.json
+	pcl gen personas.pcl -t json -o personas.json
 ```
 
 ### 5. Share Personas Across Projects
@@ -827,9 +873,9 @@ Generate for all languages:
 #!/bin/bash
 for file in personas/*.pcl; do
   base=$(basename "$file" .pcl)
-  pcl compile "$file" --format typescript --output "dist/ts/$base.ts"
-  pcl compile "$file" --format yaml --output "dist/yaml/$base.yaml"
-  pcl compile "$file" --format json --output "dist/json/$base.json"
+  pcl gen "$file" -t typescript -o "dist/ts/$base.ts"
+  pcl gen "$file" -t yaml -o "dist/yaml/$base.yaml"
+  pcl gen "$file" -t json -o "dist/json/$base.json"
 done
 ```
 
@@ -867,16 +913,16 @@ my-ai-project/
 echo "Generating PCL outputs..."
 
 # TypeScript
-pcl compile personas/assistant.pcl --format typescript --output typescript/personas.ts
+pcl gen personas/assistant.pcl -t typescript -o typescript/personas.ts
 
 # Python
-pcl compile personas/assistant.pcl --format yaml --output python/personas.yaml
+pcl gen personas/assistant.pcl -t yaml -o python/personas.yaml
 
 # Go
-pcl compile personas/assistant.pcl --format json --output go/personas.json
+pcl gen personas/assistant.pcl -t json -o go/personas.json
 
 # Rust
-pcl compile personas/assistant.pcl --format json --output rust/personas.json
+pcl gen personas/assistant.pcl -t json -o rust/personas.json
 
 echo "✅ All formats generated successfully"
 ```
@@ -885,19 +931,20 @@ echo "✅ All formats generated successfully"
 
 ## Summary
 
-| Language | Format | Adapter Needed | Complexity | Type Safety |
-|----------|--------|----------------|------------|-------------|
-| TypeScript | TypeScript | ❌ No | Low | ✅ Full |
-| Python | YAML | ✅ Yes | Medium | ⚠️ Runtime |
-| Go | JSON | ✅ Yes | Medium | ✅ structs |
-| Rust | JSON | ✅ Yes | Medium | ✅ Full |
-| Shell | YAML/JSON | ✅ Yes (yq/jq) | High | ❌ None |
+| Language   | Format     | Adapter Needed | Complexity | Type Safety |
+| ---------- | ---------- | -------------- | ---------- | ----------- |
+| TypeScript | TypeScript | ❌ No          | Low        | ✅ Full     |
+| Python     | YAML       | ✅ Yes         | Medium     | ⚠️ Runtime  |
+| Go         | JSON       | ✅ Yes         | Medium     | ✅ structs  |
+| Rust       | JSON       | ✅ Yes         | Medium     | ✅ Full     |
+| Shell      | YAML/JSON  | ✅ Yes (yq/jq) | High       | ❌ None     |
 
 **Recommendation:**
+
 - Use **TypeScript** for new projects (best experience)
 - Use **YAML** for Python (human-readable)
 - Use **JSON** for Go/Rust (native support)
-- Use **provider-specific prompts** for direct LLM integration
+- Use the **compiled prompt** (`pcl gen -t prompt`) for direct LLM integration
 
 ---
 
@@ -905,9 +952,11 @@ echo "✅ All formats generated successfully"
 
 - [Getting Started Guide](./GETTING-STARTED.md)
 - [Code Generator API](../api/CODEGEN.md)
+- [`POST /api/v1/execute` — running personas over HTTP](./EXECUTE-ROUTE.md),
+  the one path where PCL itself still runs the persona from another language
 - [Example Projects](../../examples/)
 
 ---
 
-**Last Updated:** 2026-01-16
-**Version:** 1.0.0
+**Last Updated:** 2026-12-20 (content verified against `pcl gen` output and
+`src/cli/surface.ts` on this date)

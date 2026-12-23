@@ -1,0 +1,400 @@
+# =============================================================================
+# ci-pipeline.reference.yml — the six-stage pipeline contract, as GitHub Actions
+# =============================================================================
+#
+# Copy to `.github/workflows/pipeline.yml` and replace every `acme/invoice-service`.
+# This is the reference implementation of `references/build-pipeline.md` §3 and §9:
+# six stages, in order, with the gates each one owns.
+#
+#   1 fast feedback   lint · format · types · unit tests · secret scan   < 3 min
+#   2 build           produce the artefact ONCE (L3)                     < 5 min
+#   3 verify          integration · contract · SAST · SCA · licence      < 10 min
+#   4-6 package       image + digest · SBOM · provenance · signature      < 7 min
+#       attest
+#       publish
+#
+#   Budget: PR to mergeable under 15 minutes at p90. A pipeline slower than the
+#   developer's patience will be worked around, and every workaround — batching
+#   changes, [skip ci], a bypass actor, merging with checks pending — is worse
+#   than the slow pipeline.
+#
+# ACTION VERSIONS. Every major below was verified September 2026 against the
+# action's own releases page, and the exact release is recorded in the trailing
+# comment. Keep that comment: a major tag is mutable, and the comment is what
+# lets anyone say what actually ran. `scripts/audit_sdlc.py` check `SC006`
+# enforces exactly this — a floating `@main` is an error, and a bare `@vN` with
+# no recorded version is a warning.
+#
+# WHAT THIS FILE DOES NOT OWN. Test levels, coverage thresholds and flaky-test
+# policy belong to `tdd-expert`; the gate NUMBERS are cited here and defined
+# there. Deploy strategy, rollback and the change record belong to
+# `references/release-deploy.md`. SBOM, provenance and admission belong to
+# `references/supply-chain.md`. Do not restate any of them here — a second copy
+# is a second copy to forget.
+# =============================================================================
+
+name: pipeline
+
+on:
+  pull_request:
+  merge_group:                 # REQUIRED once a merge queue is on (build-pipeline.md §2).
+                               # Every required workflow must also trigger on merge_group,
+                               # or queued entries have no checks and the queue stalls.
+                               # This is the commonest merge-queue rollout failure.
+  push:
+    branches: [main]
+
+concurrency:
+  # Supersede a PR's earlier runs; never cancel a trunk run, because its artefact
+  # and its attestations are what production will promote.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read               # Least privilege at the top; widen per job, never here.
+
+env:
+  IMAGE: ghcr.io/acme/invoice-service
+  REGISTRY: ghcr.io
+
+jobs:
+
+  # ---------------------------------------------------------------------------
+  # Stage 1 — fast feedback. Budget < 3 minutes. One job, so the common failure
+  # is known in three. If this job grows past its budget, split the slow thing
+  # out to `verify`; do not let stage 1 drift, because it is the only stage
+  # whose latency everyone feels on every push.
+  # ---------------------------------------------------------------------------
+  fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7          # v7.0.0, verified September 2026
+        with:
+          fetch-depth: 0                   # diff-based steps need a base; the secret
+                                           # scan needs the full history (L11)
+
+      - uses: actions/setup-python@v7      # v7.0.0, verified September 2026
+        with:
+          python-version-file: .python-version
+        # Swap in setup-node@v7, setup-go@v6, or setup-java@v5 (`distribution`
+        # is mandatory for Java). All verified September 2026.
+
+      - uses: actions/cache@v6             # v6.1.0, verified September 2026
+        with:
+          path: ~/.cache/uv
+          # Key from the LOCKFILE HASH, never a branch name and never `latest`
+          # (build-pipeline.md §6). A cache must never change the output, only
+          # make the same output arrive sooner. Caches written on a branch are
+          # readable by workflows on branches descended from it, so a key an
+          # untrusted run can write is a build input — and your provenance is
+          # then wrong. Harness check: BP011.
+          key: uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-
+
+      - name: Install from the lockfile, frozen
+        run: uv sync --frozen              # The lockfile is authoritative (§4.2). An
+                                           # unlocked build cannot be attested (L4).
+
+      - name: Lint, format and types
+        run: |
+          ruff check .
+          ruff format --check .
+          mypy billing/
+
+      - name: Unit tests
+        run: pytest -m "not integration" -q
+        # Thresholds and level policy: tdd-expert. Do not restate them here.
+
+      - uses: gitleaks/gitleaks-action@v3  # v3.0.0, verified September 2026
+        # BLOCKS AT EVERY RISK CLASS (L11, §7). A committed credential is
+        # compromised the instant it is pushed, and a false positive costs a
+        # minute. Never add continue-on-error to this step. Harness: BP010, SEC002.
+
+  # ---------------------------------------------------------------------------
+  # Stage 3 — verify. Budget < 10 minutes. Fans out by level. This is the job
+  # that grows; keep it parallel and keep its slowest shard honest.
+  # ---------------------------------------------------------------------------
+  verify:
+    needs: fast
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write             # CodeQL uploads SARIF
+    services:
+      postgres:
+        # Pin service images by digest too: a test run against a different
+        # Postgres minor is a different test run (L10).
+        image: postgres:18@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        env:
+          POSTGRES_PASSWORD: ${{ secrets.TEST_DB_PASSWORD }}
+        options: >-
+          --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v7          # v7.0.0, verified September 2026
+        with:
+          fetch-depth: 0                   # changed-lines coverage needs the base
+
+      - uses: actions/setup-python@v7      # v7.0.0, verified September 2026
+        with:
+          python-version-file: .python-version
+
+      - uses: actions/cache@v6             # v6.1.0, verified September 2026
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+
+      - run: uv sync --frozen
+
+      - name: Integration and contract tests
+        run: pytest -m integration --cov --cov-report=xml
+
+      - name: Changed-lines coverage gate
+        # The NUMBER lives here, the METHOD lives in tdd-expert. R2 ≥ 80%, R3-R4 ≥ 85%.
+        run: diff-cover coverage.xml --compare-branch=origin/main --fail-under=85
+
+      - name: SCA — vulnerable dependencies, from the lockfile
+        run: osv-scanner --lockfile=uv.lock --format=sarif --output=sca.sarif
+        # Triage by reachability, not CVSS alone (supply-chain.md §6). Block on KEV
+        # and on new critical-with-a-path. Harness: SEC004.
+
+      - name: Licence allowlist
+        run: uv run scripts/check_licences.py --allow policy/licences.allow
+        # An ALLOWLIST, with an exceptions file naming an owner and an expiry.
+        # A denylist silently admits everything nobody thought of. Harness: SC008, BP010.
+
+      - name: IaC scan — a defined critical rule set, blocking
+        run: checkov --directory k8s --compact --hard-fail-on HIGH
+        # Harness: SEC008.
+
+      - uses: github/codeql-action/init@v4   # v4.0.1, verified September 2026
+        with:
+          languages: python
+      - uses: github/codeql-action/analyze@v4  # v4.0.1, verified September 2026
+        # SAST WARNS by default, except a small hand-picked rule set that blocks
+        # (security.md §6). A scanner whose findings nobody triages is worse than
+        # no scanner: it produces a compliance artefact, an ignored queue, and a
+        # reflex to treat security output as background radiation.
+
+      - name: Object-level authorisation tests
+        run: pytest tests/security/test_object_authz.py -q
+        # At least one test per protected resource, asserting that THIS principal
+        # may read THAT object. Harness: SEC007.
+
+  # ---------------------------------------------------------------------------
+  # Stages 2, 4, 5, 6 — build once, package, attest, publish. TRUNK ONLY (L3).
+  # Deploy is a separate decision (release-deploy.md §1).
+  #
+  # THE RULE THIS JOB EXISTS TO ENFORCE: one commit produces one artefact,
+  # identified by its digest, and that digest travels through every environment
+  # unchanged (L3, L10). If you find yourself adding a second build step
+  # parameterised by environment, stop: what you tested in staging is then not
+  # what runs in production, and no amount of coverage recovers that.
+  # Harness: BP007, RD001.
+  # ---------------------------------------------------------------------------
+  package:
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write                    # Sigstore keyless signing
+      attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7          # v7.0.0, verified September 2026
+
+      - name: Pin the build clock to the commit
+        # SOURCE_DATE_EPOCH is a Unix timestamp consumed for embedded dates and
+        # archive metadata, falling back to the current time when unset. Rung 4
+        # of the reproducibility ladder (build-pipeline.md §4).
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v4  # v4.2.0, verified September 2026
+
+      - uses: docker/login-action@v4       # v4.2.0, verified September 2026
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+        # `docker/metadata-action` generates tag sets if you want them. Tags are a
+        # convenience; the digest is the identity.
+
+      - id: build
+        uses: docker/build-push-action@v7  # v7.3.0, verified September 2026
+        with:
+          push: true
+          sbom: true                       # BuildKit SBOM attestation, taken from the
+                                           # graph the build actually resolved (L5).
+                                           # Build-time beats post-build, and it is not
+                                           # close (supply-chain.md §4.2). Harness: SC001.
+          provenance: mode=max             # BuildKit provenance attestation (L4)
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+
+      - name: Container image scan — block on critical and fixable
+        run: trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}"
+
+      - uses: actions/attest-build-provenance@v4   # v4.1.1, verified September 2026
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+        # Binds the subject digest to a SLSA provenance predicate in in-toto
+        # format and signs it with a short-lived Sigstore certificate. As of v4
+        # this wraps `actions/attest@v4`, and its README says new implementations
+        # should use `actions/attest` directly (verified September 2026). Private
+        # and internal repositories need GitHub Enterprise Cloud.
+        # Harness: SC002, SC003.
+
+      - name: Emit a VEX document from this release's triage
+        run: |
+          vexctl create \
+            --product "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}" \
+            --file vex/invoice-service.openvex.json
+        # A triage decision living in a ticket comment is not reusable. The same
+        # CVE will be asked about by four customers and two scanners. Harness: SC009.
+
+  # ---------------------------------------------------------------------------
+  # Deploy — a SEPARATE decision from release (L7). The gate that makes every
+  # other supply-chain control mean something is the first step below: the deploy
+  # path refuses an artefact it cannot verify, and it fails closed.
+  #
+  # In a cluster this check belongs in admission control (Kyverno/Gatekeeper,
+  # supply-chain.md §7) so the deploying human cannot skip it. Keep it here as
+  # well: defence in depth costs one step.
+  # ---------------------------------------------------------------------------
+  deploy-staging:
+    needs: package
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: staging
+    concurrency:
+      group: deploy-staging              # serialise: two pipelines must not touch
+      cancel-in-progress: false          # one environment at once
+    permissions:
+      contents: read
+      id-token: write
+      deployments: write
+    steps:
+      - uses: actions/checkout@v7          # v7.0.0, verified September 2026
+
+      - name: Verify provenance before anything runs
+        run: |
+          gh attestation verify "oci://${{ env.IMAGE }}@${{ needs.package.outputs.digest }}" \
+            --repo acme/invoice-service \
+            --signer-workflow acme/invoice-service/.github/workflows/pipeline.yml
+        # Verifying means asserting ALL FOUR of: the subject digest equals the
+        # digest you are about to run; the signer identity is the expected
+        # workflow, on the expected ref, of the expected repository; the
+        # builder.id is a platform you trust at the level you claim; and the
+        # externalParameters match expectation. Skip the last and anyone who can
+        # open a pull request can produce provenance that passes the other three.
+        # Harness: SC004, RD002.
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Promote the digest — no build step here, by design
+        run: |
+          kubectl set image deploy/invoice-service \
+            app="${{ env.IMAGE }}@${{ needs.package.outputs.digest }}"
+        # The test of L3 and L10: can you promote the digest now in staging to
+        # production with no build step? If not, you have build-per-environment
+        # with extra YAML. Configuration is injected at deploy time — env vars,
+        # a config map, a config service — and secrets come from the secret
+        # manager, never from the image and never from the log (L11).
+
+      - name: Emit the change record
+        run: |
+          scripts/emit_change_record.py \
+            --digest-before "$(kubectl get deploy/invoice-service -o jsonpath='{.metadata.annotations.digest}')" \
+            --digest-after  "${{ needs.package.outputs.digest }}" \
+            --commit-range  "${{ github.event.before }}..${{ github.sha }}" \
+            --environment   staging \
+            --risk-class    "${RISK_CLASS:-R1}" \
+            --actor         "${{ github.actor }}" \
+            --authorship    "${AUTHORSHIP_CLASS:-human}"
+        # Generated by the pipeline, never typed by a human (L9). This is the SAME
+        # artefact as compliance evidence (L13) — generated once, read by two
+        # audiences. Never build a second, parallel record for auditors.
+        # assets/CHANGE-RECORD.template.md carries the JSON shape. Harness: RD012.
+
+  deploy-production:
+    needs: [package, deploy-staging]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production              # required reviewers live on the environment,
+                                         # so the approval is platform-enforced
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+      deployments: write
+    steps:
+      - uses: actions/checkout@v7          # v7.0.0, verified September 2026
+
+      - name: Verify provenance again, against production's policy
+        run: |
+          gh attestation verify "oci://${{ env.IMAGE }}@${{ needs.package.outputs.digest }}" \
+            --repo acme/invoice-service \
+            --signer-workflow acme/invoice-service/.github/workflows/pipeline.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Canary the same digest
+        run: |
+          kubectl argo rollouts set image invoice-service \
+            app="${{ env.IMAGE }}@${{ needs.package.outputs.digest }}"
+          kubectl argo rollouts status invoice-service --timeout 30m
+        # Argo Rollouts v1.9.1 stable (verified September 2026). The analysis
+        # template names the metric, the threshold and the bake window BEFORE the
+        # first canary, or the decision becomes "it looks fine to me", which is
+        # not a gate. A canary needs a metric that MOVES within the window.
+        # Harness: RD005.
+
+      - name: Emit the change record
+        run: |
+          scripts/emit_change_record.py \
+            --digest-before "$(kubectl get deploy/invoice-service -o jsonpath='{.metadata.annotations.digest}')" \
+            --digest-after  "${{ needs.package.outputs.digest }}" \
+            --commit-range  "${{ github.event.before }}..${{ github.sha }}" \
+            --environment   production \
+            --risk-class    "${RISK_CLASS:-R1}" \
+            --actor         "${{ github.actor }}" \
+            --authorship    "${AUTHORSHIP_CLASS:-human}" \
+            --strategy      canary
+
+      - name: Generate release notes from the change record
+        run: scripts/release_notes.py --from-change-record --out RELEASE-NOTES.md
+        # Notes assembled by hand the morning after are wrong in the direction
+        # that matters: they omit exactly the change that broke someone, because
+        # the author did not know it was in the batch. Automate the VERSION too —
+        # `release-please-action@v5` (v5.0.0, April 2026, verified September 2026)
+        # or `semantic-release` (25.0.9, published August 2026). A hand-typed
+        # version is a typo waiting for a release night. Harness: RD004.
+
+# =============================================================================
+# What is deliberately NOT in this file
+#
+#   * A nightly rebuild-and-compare job. Rung 5 of the reproducibility ladder is
+#     the only rung that is L4 in full, and most teams should stop at rung 3 and
+#     say so honestly. Add `.github/workflows/reproducibility.yml` when you mean
+#     to claim rung 4 or 5, and set `supply_chain.reproducibility_rung` to match.
+#     Harness: BP009.
+#   * A `workflow_dispatch` input that takes an image or tag. That input is the
+#     break-glass path — the one way production can run something the pipeline
+#     did not build. If you need one, name it in the charter as
+#     `pipeline.break_glass_path`, give it a tested date, and verify provenance
+#     inside it too. Harness: BP012.
+#   * `continue-on-error` on any of: secret scan, licence, SBOM, provenance,
+#     signature. A check that neither blocks nor is read is cost with no control.
+#   * A retry wrapper around a flaky test. A retry in a committed CI config is a
+#     silenced gate; quarantine with an expiry instead (tdd-expert).
+# =============================================================================

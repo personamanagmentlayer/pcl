@@ -14,11 +14,27 @@
  * All three shapes are recognised so that older layouts keep resolving.
  */
 
-import { readdir, stat } from 'fs/promises';
+import { lstat, readdir, stat } from 'fs/promises';
 import { join } from 'path';
 
 /** How deep to look for `<dir>/.../SKILL.md` entry points. */
 const MAX_DEPTH = 2;
+
+/**
+ * How deep `--recursive` looks. A tree deeper than this is refused rather
+ * than walked: the walk is bounded, and a symbolic link to a directory is not
+ * followed, so a link back up the tree cannot make it endless.
+ */
+export const MAX_RECURSIVE_DEPTH = 64;
+
+export interface FindSkillFilesOptions {
+  /**
+   * Every depth, not the two the skill layouts use. Symbolic links to
+   * directories are not followed; a tree deeper than
+   * `MAX_RECURSIVE_DEPTH` is an error.
+   */
+  readonly recursive?: boolean;
+}
 
 /** Directory names that never contain a skill entry point. */
 const IGNORED = new Set([
@@ -36,17 +52,26 @@ const IGNORED = new Set([
  * @param dir - Directory to scan
  * @returns Absolute paths of skill files, sorted for deterministic results
  */
-export async function findSkillFiles(dir: string): Promise<string[]> {
+export async function findSkillFiles(
+  dir: string,
+  options: FindSkillFilesOptions = {}
+): Promise<string[]> {
   const found: string[] = [];
-  await collect(dir, 0, found);
+  await collect(dir, 0, found, options.recursive === true);
   return found.sort();
 }
 
 async function collect(
   dir: string,
   depth: number,
-  found: string[]
+  found: string[],
+  recursive: boolean
 ): Promise<void> {
+  if (recursive && depth > MAX_RECURSIVE_DEPTH) {
+    throw new Error(
+      `${dir} is more than ${MAX_RECURSIVE_DEPTH} directories deep: --recursive stops there`
+    );
+  }
   let entries: string[];
   try {
     entries = await readdir(dir);
@@ -68,12 +93,17 @@ async function collect(
       continue;
     }
 
-    if (depth >= MAX_DEPTH || IGNORED.has(entry) || entry.startsWith('.')) {
+    if (
+      (!recursive && depth >= MAX_DEPTH) ||
+      IGNORED.has(entry) ||
+      entry.startsWith('.')
+    ) {
       continue;
     }
 
     try {
-      if ((await stat(full)).isDirectory()) {
+      const entryStat = recursive ? await lstat(full) : await stat(full);
+      if (entryStat.isDirectory()) {
         subdirectories.push(full);
       }
     } catch {
@@ -82,6 +112,6 @@ async function collect(
   }
 
   await Promise.all(
-    subdirectories.map((sub) => collect(sub, depth + 1, found))
+    subdirectories.map((sub) => collect(sub, depth + 1, found, recursive))
   );
 }

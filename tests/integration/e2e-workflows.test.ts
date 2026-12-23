@@ -130,7 +130,11 @@ describe('End-to-End: Persona Workflows', () => {
     expect(response).toBeDefined();
     expect(response.content).toBeTruthy();
     expect(response.personaId).toBe('developer');
-    expect(response.confidence).toBeGreaterThan(0);
+    // MockProvider measures nothing: its declared estimate, labelled (ADR-052).
+    expect(response.confidence).toMatchObject({
+      value: 0.5,
+      source: 'estimate',
+    });
 
     // Deactivate
     persona.deactivate();
@@ -144,7 +148,20 @@ describe('End-to-End: Persona Workflows', () => {
       {
         intent: 'Analyze data',
         skills: ['statistics', 'data-visualization', 'python'],
-        constraints: ['Use only public data', 'Validate all inputs'],
+        constraints: [
+          {
+            text: 'Use only public data',
+            contract: null,
+            from: null,
+            kind: 'rule',
+          },
+          {
+            text: 'Validate all inputs',
+            contract: null,
+            from: null,
+            kind: 'rule',
+          },
+        ],
       },
       provider
     );
@@ -168,9 +185,18 @@ describe('End-to-End: Persona Workflows', () => {
     // Second message
     await persona.process(createMessage('What is my name?'));
 
+    // Both sides of the conversation, in order (ADR-017): two questions and
+    // the two answers they got. Asserted as a sequence of roles rather than a
+    // count, because the count alone passed while only the questions were
+    // kept — which is the defect this now pins.
     const memory = persona.getState().memory;
-    expect(memory.shortTerm.length).toBe(2);
+    expect(
+      memory.shortTerm.map((entry) =>
+        entry.from === 'Assistant' ? 'assistant' : 'user'
+      )
+    ).toEqual(['user', 'assistant', 'user', 'assistant']);
     expect(memory.shortTerm[0].content).toContain('Alice');
+    expect(memory.shortTerm[1].content).toBeTruthy();
   });
 
   it('should handle persona context and facts', () => {
@@ -249,16 +275,21 @@ describe('End-to-End: Persona Workflows', () => {
     const chunks: string[] = [];
     const message = createMessage('Stream me a story');
 
+    // `processStream` is an async generator: `for await` both type-checks
+    // (tsconfig.tests.json) and drives it at run time.
+    let final: { done: boolean; content?: string } = { done: false };
     for await (const { chunk, done, response } of persona.processStream(
       message
     )) {
       chunks.push(chunk);
-      if (done && response) {
-        expect(response.content).toBeTruthy();
-      }
+      final = { done, content: response?.content };
     }
 
     expect(chunks.length).toBeGreaterThan(0);
+    // The loop ran to the generator's end: the last piece closes the stream
+    // and carries the full response.
+    expect(final.done).toBe(true);
+    expect(final.content).toBeTruthy();
   });
 
   it('should handle persona event subscriptions', async () => {
@@ -725,9 +756,13 @@ describe('End-to-End: Provider Integration', () => {
     persona.activate();
 
     let chunks = 0;
-    for await (const { done } of persona.processStream(
-      createMessage('stream')
-    )) {
+    const stream = persona.processStream(createMessage('stream'));
+    for (
+      let next = await stream.next();
+      next.done !== true;
+      next = await stream.next()
+    ) {
+      const { done } = next.value;
       chunks++;
       if (done) break;
     }

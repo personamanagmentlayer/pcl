@@ -6,6 +6,7 @@ description: >-
   the user mentions ISO standards, quality management, compliance, or certification, or
   when the task involves Compliance & Certification, Auditing, or Continuous Improvement.
 category: professional
+license: Apache-2.0
 tags: [iso, standards, quality-management, compliance, certification]
 allowed-tools:
   - Read

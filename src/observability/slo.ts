@@ -199,6 +199,9 @@ export class SLOTracker {
     this.cleanupInterval = setInterval(() => {
       this.cleanup();
     }, 60000);
+    // Housekeeping never keeps a process alive: a script that registered an
+    // SLO and finished would otherwise hang until destroy().
+    this.cleanupInterval.unref?.();
   }
 
   /**

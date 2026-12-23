@@ -1,5 +1,8 @@
 /**
  * Artifact controller
+ *
+ * Built over the artifact service of one server (ADR-056): the service, not
+ * the controller, holds the registry and decides per object.
  */
 
 import type { NextFunction, Request, Response } from 'express';
@@ -9,274 +12,161 @@ import {
   ListArtifactsQuerySchema,
   UpdateArtifactSchema,
 } from '../schemas/artifact.schema.js';
+import type { ArtifactService } from '../services/artifact.service.js';
 import {
-  createArtifact,
-  deleteArtifact,
-  getArtifactById,
-  listArtifacts,
-  starArtifact,
-  trackDownload,
-  unstarArtifact,
-  updateArtifact,
-} from '../services/artifact.service.js';
-import { sendSuccess, sendValidationError } from '../utils/response.js';
+  sendSuccess,
+  sendUnauthorized,
+  sendValidationError,
+} from '../utils/response.js';
+import { getStringParam } from '../utils/params.js';
 
-/**
- * Create a new artifact
- * POST /artifacts
- */
-export async function create(
+type Handler = (
   req: Request,
   res: Response,
   next: NextFunction
-): Promise<void> {
-  try {
-    if (!req.user) {
-      res
-        .status(401)
-        .json({ success: false, error: 'Authentication required' });
-      return;
-    }
+) => Promise<void>;
 
-    // Validate request body
-    const input = CreateArtifactSchema.parse(req.body);
-
-    // Create artifact
-    const artifact = await createArtifact(
-      input,
-      req.user.sub,
-      req.user.username
-    );
-
-    // Send success response
-    sendSuccess(res, artifact, 201);
-  } catch (error) {
-    if (error instanceof ZodError) {
-      sendValidationError(
-        res,
-        error.issues.map((err) => ({
-          field: err.path.join('.'),
-          message: err.message,
-        }))
-      );
-      return;
-    }
-    next(error);
-  }
+export interface ArtifactController {
+  readonly create: Handler;
+  readonly getById: Handler;
+  readonly update: Handler;
+  readonly deleteById: Handler;
+  readonly list: Handler;
+  readonly star: Handler;
+  readonly unstar: Handler;
+  readonly download: Handler;
 }
 
-/**
- * Get artifact by ID
- * GET /artifacts/:id
- */
-export async function getById(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    const { id } = req.params;
-    const artifactId = Array.isArray(id) ? id[0] : id;
-
-    // Get artifact
-    const artifact = await getArtifactById(artifactId, req.user?.sub);
-
-    // Send success response
-    sendSuccess(res, artifact, 200);
-  } catch (error) {
-    next(error);
-  }
+function validationFailed(res: Response, error: ZodError): void {
+  sendValidationError(
+    res,
+    error.issues.map((err) => ({
+      field: err.path.join('.'),
+      message: err.message,
+    }))
+  );
 }
 
-/**
- * Update artifact
- * PUT /artifacts/:id
- */
-export async function update(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    if (!req.user) {
-      res
-        .status(401)
-        .json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const { id } = req.params;
-    const artifactId = Array.isArray(id) ? id[0] : id;
-
-    // Validate request body
-    const validatedData = UpdateArtifactSchema.parse(req.body);
-
-    // Update artifact
-    const artifact = await updateArtifact(
-      artifactId,
-      validatedData,
-      req.user.sub
-    );
-
-    // Send success response
-    sendSuccess(res, artifact, 200);
-  } catch (error) {
-    if (error instanceof ZodError) {
-      sendValidationError(
-        res,
-        error.issues.map((err) => ({
-          field: err.path.join('.'),
-          message: err.message,
-        }))
-      );
-      return;
-    }
-    next(error);
-  }
+function authenticationRequired(res: Response): void {
+  sendUnauthorized(res, 'Authentication required');
 }
 
-/**
- * Delete artifact
- * DELETE /artifacts/:id
- */
-export async function deleteById(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    if (!req.user) {
-      res
-        .status(401)
-        .json({ success: false, error: 'Authentication required' });
-      return;
-    }
+export function createArtifactController(
+  service: ArtifactService
+): ArtifactController {
+  return {
+    /** POST /artifacts */
+    async create(req, res, next) {
+      try {
+        if (!req.user) return authenticationRequired(res);
+        const input = CreateArtifactSchema.parse(req.body);
+        const artifact = await service.createArtifact(
+          input,
+          req.user.sub,
+          req.user.username
+        );
+        sendSuccess(res, artifact, 201);
+      } catch (error) {
+        if (error instanceof ZodError) return validationFailed(res, error);
+        next(error);
+      }
+    },
 
-    const { id } = req.params;
-    const artifactId = Array.isArray(id) ? id[0] : id;
+    /** GET /artifacts/:id — published, or readable by the caller */
+    async getById(req, res, next) {
+      try {
+        const artifact = await service.getArtifactById(
+          getStringParam(req.params.id),
+          req.user?.sub
+        );
+        sendSuccess(res, artifact, 200);
+      } catch (error) {
+        next(error);
+      }
+    },
 
-    // Delete artifact
-    await deleteArtifact(artifactId, req.user.sub);
+    /** PUT /artifacts/:id */
+    async update(req, res, next) {
+      try {
+        if (!req.user) return authenticationRequired(res);
+        const input = UpdateArtifactSchema.parse(req.body);
+        const artifact = await service.updateArtifact(
+          getStringParam(req.params.id),
+          input,
+          req.user.sub
+        );
+        sendSuccess(res, artifact, 200);
+      } catch (error) {
+        if (error instanceof ZodError) return validationFailed(res, error);
+        next(error);
+      }
+    },
 
-    // Send success response
-    sendSuccess(res, { message: 'Artifact deleted successfully' }, 200);
-  } catch (error) {
-    next(error);
-  }
-}
+    /** DELETE /artifacts/:id */
+    async deleteById(req, res, next) {
+      try {
+        if (!req.user) return authenticationRequired(res);
+        await service.deleteArtifact(
+          getStringParam(req.params.id),
+          req.user.sub
+        );
+        sendSuccess(res, { message: 'Artifact deleted successfully' }, 200);
+      } catch (error) {
+        next(error);
+      }
+    },
 
-/**
- * List artifacts
- * GET /artifacts
- */
-export async function list(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    // Validate query parameters
-    const query = ListArtifactsQuerySchema.parse(req.query);
+    /** GET /artifacts — what the caller may read */
+    async list(req, res, next) {
+      try {
+        const query = ListArtifactsQuerySchema.parse(req.query);
+        const result = await service.listArtifacts(query, req.user?.sub);
+        sendSuccess(res, result, 200);
+      } catch (error) {
+        if (error instanceof ZodError) return validationFailed(res, error);
+        next(error);
+      }
+    },
 
-    // List artifacts
-    const result = await listArtifacts(query);
+    /** POST /artifacts/:id/star */
+    async star(req, res, next) {
+      try {
+        if (!req.user) return authenticationRequired(res);
+        const result = await service.starArtifact(
+          getStringParam(req.params.id),
+          req.user.sub
+        );
+        sendSuccess(res, result, 200);
+      } catch (error) {
+        next(error);
+      }
+    },
 
-    // Send success response
-    sendSuccess(res, result, 200);
-  } catch (error) {
-    if (error instanceof ZodError) {
-      sendValidationError(
-        res,
-        error.issues.map((err) => ({
-          field: err.path.join('.'),
-          message: err.message,
-        }))
-      );
-      return;
-    }
-    next(error);
-  }
-}
+    /** DELETE /artifacts/:id/star */
+    async unstar(req, res, next) {
+      try {
+        if (!req.user) return authenticationRequired(res);
+        const result = await service.unstarArtifact(
+          getStringParam(req.params.id),
+          req.user.sub
+        );
+        sendSuccess(res, result, 200);
+      } catch (error) {
+        next(error);
+      }
+    },
 
-/**
- * Star an artifact
- * POST /artifacts/:id/star
- */
-export async function star(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    if (!req.user) {
-      res
-        .status(401)
-        .json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const { id } = req.params;
-    const artifactId = Array.isArray(id) ? id[0] : id;
-
-    // Star artifact
-    const result = await starArtifact(artifactId, req.user.sub);
-
-    // Send success response
-    sendSuccess(res, result, 200);
-  } catch (error) {
-    next(error);
-  }
-}
-
-/**
- * Unstar an artifact
- * DELETE /artifacts/:id/star
- */
-export async function unstar(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    if (!req.user) {
-      res
-        .status(401)
-        .json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const { id } = req.params;
-    const artifactId = Array.isArray(id) ? id[0] : id;
-
-    // Unstar artifact
-    const result = await unstarArtifact(artifactId, req.user.sub);
-
-    // Send success response
-    sendSuccess(res, result, 200);
-  } catch (error) {
-    next(error);
-  }
-}
-
-/**
- * Track download
- * POST /artifacts/:id/download
- */
-export async function download(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    const { id } = req.params;
-    const artifactId = Array.isArray(id) ? id[0] : id;
-
-    // Track download
-    await trackDownload(artifactId);
-
-    // Send success response
-    sendSuccess(res, { message: 'Download tracked' }, 200);
-  } catch (error) {
-    next(error);
-  }
+    /** POST /artifacts/:id/download */
+    async download(req, res, next) {
+      try {
+        await service.trackDownload(
+          getStringParam(req.params.id),
+          req.user?.sub
+        );
+        sendSuccess(res, { message: 'Download tracked' }, 200);
+      } catch (error) {
+        next(error);
+      }
+    },
+  };
 }

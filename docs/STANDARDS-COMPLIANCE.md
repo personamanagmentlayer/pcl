@@ -1,367 +1,161 @@
-# PCL Standards Compliance Guide
+# PCL and the standards it follows
 
-**Version:** 1.0.0
-**Last Updated:** 2026-01-23
-**Compliance Score:** 100% ✅
+**Last reviewed against the code:** 2026-12-20
 
----
+This page is for an assessor. For each engineering standard the codebase
+follows, it says what is implemented, the file that implements it, the test
+that exercises it, and where it stops. How to _use_ each signal — configuring
+telemetry, registering an SLO, scraping metrics — is in the
+[Observability guide](OBSERVABILITY.md). The governance mechanisms PCL offers
+an assessor (access rules, the lock, contracts, gates, the event stream) are
+listed in [Standards and compliance](FEATURES.md#standards-and-compliance).
 
-## Overview
+**Nothing here is certified**, and no conformance suite from any of the
+standards bodies named here is run against PCL. This page used to open with
+"Compliance Score: 100%"; that claim is withdrawn — no tool computed it, so
+nothing could refute it.
 
-PCL implements industry-standard practices for error handling, observability, and API design. This document details PCL's compliance with major standards and best practices.
+The HTTP surface (problem documents, `/metrics`, the SLO routes, the health
+probes) lives in `src/http` and is started by `pcl serve http` (ADR-033;
+default bind `127.0.0.1:3000`, `JWT_SECRET` required unless
+`NODE_ENV=development`). The SLO, cost and profiler routes need the
+`operator` role; the health probes and `/metrics` stay anonymous.
 
----
+## Contents
 
-## Table of Contents
-
-- [PCL Standards Compliance Guide](#pcl-standards-compliance-guide)
-  - [Overview](#overview)
-  - [Table of Contents](#table-of-contents)
-  - [RFC 7807 - Problem Details for HTTP APIs](#rfc-7807---problem-details-for-http-apis)
-    - [Response Format](#response-format)
-    - [Field Mapping](#field-mapping)
-    - [Error Types](#error-types)
-    - [Example: Validation Error](#example-validation-error)
-  - [OpenTelemetry Semantic Conventions](#opentelemetry-semantic-conventions)
-    - [Metric Names](#metric-names)
-    - [Attributes](#attributes)
-    - [Usage Example](#usage-example)
-    - [Span Names](#span-names)
-  - [SLO \& Error Budget Tracking](#slo--error-budget-tracking)
-    - [SLO Configuration](#slo-configuration)
-    - [Common SLOs](#common-slos)
-    - [Recording Results](#recording-results)
-    - [SLO Status](#slo-status)
-    - [HTTP API Endpoints](#http-api-endpoints)
-    - [Response Example](#response-example)
-  - [Result Type Pattern](#result-type-pattern)
-  - [Circuit Breaker Pattern](#circuit-breaker-pattern)
-  - [Kubernetes Health Checks](#kubernetes-health-checks)
-  - [Prometheus Metrics](#prometheus-metrics)
-  - [W3C Trace Context](#w3c-trace-context)
-  - [Compliance Summary](#compliance-summary)
-  - [Validation](#validation)
-    - [Automated Compliance Checks](#automated-compliance-checks)
-  - [References](#references)
+- [RFC 7807 - Problem Details for HTTP APIs](#rfc-7807---problem-details-for-http-apis)
+- [OpenTelemetry Semantic Conventions](#opentelemetry-semantic-conventions)
+- [SLO & Error Budget Tracking](#slo--error-budget-tracking)
+- [Result Type Pattern](#result-type-pattern)
+- [Circuit Breaker Pattern](#circuit-breaker-pattern)
+- [Kubernetes Health Checks](#kubernetes-health-checks)
+- [Prometheus Metrics](#prometheus-metrics)
+- [W3C Trace Context](#w3c-trace-context)
+- [Summary — what is implemented, and where](#summary--what-is-implemented-and-where)
+- [How to check these claims](#how-to-check-these-claims)
 
 ---
 
 ## RFC 7807 - Problem Details for HTTP APIs
 
-**Standard:** [RFC 7807](https://datatracker.ietf.org/doc/html/rfc7807)
-**Compliance:** ✅ 100%
+**Standard:** [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) (obsoletes [RFC 7807](https://datatracker.ietf.org/doc/html/rfc7807))
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
 ### Response Format
 
-PCL's HTTP error responses now include all RFC 7807 fields:
+Every HTTP error the server answers — route refusals, validation, rate
+limits, unknown routes, unhandled exceptions — is one problem document, built
+by `sendProblem` (`src/http/utils/response.ts`), with
+`Content-Type: application/problem+json`:
 
 ```json
 {
+  "type": "/errors/validation-error",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "Invalid request data",
+  "instance": "/api/v1/artifacts",
+  "traceId": "550e8400e29b41d4a716446655440000",
+  "spanId": "00f067aa0ba902b7",
   "success": false,
   "error": {
-    // RFC 7807 standard fields
-    "type": "/errors/validation",
-    "title": "Validation Error",
-    "status": 400,
-    "detail": "Invalid request data",
-    "instance": "/api/v1/artifacts/123",
-
-    // PCL extensions
-    "code": "VALIDATION_ERROR",
-    "message": "Invalid request data",
-    "details": [
-      {
-        "field": "name",
-        "message": "Name is required"
-      }
-    ],
-    "timestamp": "2026-01-23T10:30:45.123Z",
-    "traceId": "a1b2c3d4e5f6g7h8",
-    "spanId": "i9j0k1l2m3n4"
-  }
-}
-```
-
-### Field Mapping
-
-| RFC 7807 Field | PCL Field   | Purpose                          |
-| -------------- | ----------- | -------------------------------- |
-| `type`         | `type`      | URI identifying error type       |
-| `title`        | `title`     | Short summary                    |
-| `status`       | `status`    | HTTP status code                 |
-| `detail`       | `detail`    | Specific explanation             |
-| `instance`     | `instance`  | Request URI                      |
-| -              | `code`      | Machine-readable code            |
-| -              | `message`   | Error message (alias for detail) |
-| -              | `details`   | Validation errors array          |
-| -              | `timestamp` | ISO 8601 timestamp               |
-| -              | `traceId`   | OpenTelemetry trace ID           |
-| -              | `spanId`    | OpenTelemetry span ID            |
-
-### Error Types
-
-PCL uses URI-based error types:
-
-```
-/errors/validation      - Request validation failed
-/errors/unauthorized    - Authentication/authorization failed
-/errors/not-found      - Resource not found
-/errors/conflict       - Resource conflict
-/errors/internal       - Internal server error
-```
-
-### Example: Validation Error
-
-**Request:**
-
-```bash
-POST /api/v1/artifacts
-{
-  "name": ""  # Empty name
-}
-```
-
-**Response:**
-
-```json
-{
-  "success": false,
-  "error": {
-    "type": "/errors/validation",
-    "title": "Validation Error",
+    "type": "/errors/validation-error",
+    "title": "Bad Request",
     "status": 400,
     "detail": "Invalid request data",
     "instance": "/api/v1/artifacts",
+    "traceId": "550e8400e29b41d4a716446655440000",
+    "spanId": "00f067aa0ba902b7",
     "code": "VALIDATION_ERROR",
     "message": "Invalid request data",
-    "details": [
-      {
-        "field": "name",
-        "message": "Name cannot be empty"
-      }
-    ],
-    "timestamp": "2026-01-23T10:30:45.123Z",
-    "traceId": "550e8400e29b41d4a716446655440000",
-    "spanId": "00f067aa0ba902b7"
+    "details": [{ "field": "name", "message": "Name cannot be empty" }],
+    "timestamp": "2026-01-23T10:30:45.123Z"
   }
 }
 ```
+
+The problem members are at the top level, as the RFC requires. `success` and
+`error` are extension members (RFC 9457 §3.2), kept for clients that read
+`error.code`; `error` repeats the problem members beside the PCL fields.
+
+### Field Mapping
+
+| Member              | Meaning                                                                                   |
+| ------------------- | ----------------------------------------------------------------------------------------- |
+| `type`              | `/errors/<code>`, the code lower-cased with `_` → `-` (`NOT_FOUND` → `/errors/not-found`) |
+| `title`             | The HTTP reason phrase of `status` (`Not Found`, `Too Many Requests`, …)                  |
+| `status`            | The HTTP status code                                                                      |
+| `detail`            | A fixed sentence for this occurrence — never an exception's message on a hardened server  |
+| `instance`          | The request path, without its query string                                                |
+| `traceId`, `spanId` | The active OpenTelemetry span; absent when tracing is off                                 |
+| `error.code`        | Machine-readable code (`VALIDATION_ERROR`, `SLO_NOT_FOUND`, …)                            |
+| `error.message`     | Same as `detail`                                                                          |
+| `error.details`     | Field-level validation errors, when there are any                                         |
+| `error.timestamp`   | ISO 8601                                                                                  |
 
 ---
 
 ## OpenTelemetry Semantic Conventions
 
-**Standard:** [OpenTelemetry Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/)
-**Compliance:** ✅ 100%
+**Standard:** [OpenTelemetry Semantic Conventions for Generative AI](https://opentelemetry.io/docs/specs/semconv/gen-ai/)
+**Status:** partial — the spans `traceWorkflows` records use the GenAI attribute names below; the `pcl_*` metrics are PCL's own names, not GenAI metric conventions. Not certified.
 
-### Metric Names
+### Span attributes (`traceWorkflows`)
 
-PCL uses OpenTelemetry semantic conventions for AI/LLM metrics:
+`traceWorkflows(runtime)` (`src/observability/workflow-tracing.ts`) records one
+span per workflow run and one per step. A persona step is named
+`invoke_agent <persona>` and carries:
 
-```typescript
-// AI Persona Metrics
-ai.persona.activations.total
-ai.persona.messages.total
-ai.persona.tokens.used{type="input|output"}
-ai.persona.response.duration
-ai.persona.active
-
-// Gen AI Provider Metrics (Official OpenTelemetry Gen AI conventions)
-gen_ai.client.operation.duration
-gen_ai.client.token.usage
-gen_ai.client.operation.cost
+```text
+gen_ai.operation.name                       "invoke_agent"
+gen_ai.agent.name                           the persona
+gen_ai.provider.name                        the provider that answered
+gen_ai.response.model                       the model it reported
+gen_ai.usage.input_tokens                   summed over the step
+gen_ai.usage.output_tokens
+gen_ai.usage.cache_read.input_tokens
+gen_ai.usage.cache_creation.input_tokens
+error.type                                  the error code of a failed step
 ```
 
-### Attributes
+PCL-specific attributes are namespaced `pcl.*` (`pcl.workflow.name`,
+`pcl.step.type`, `pcl.gate.*`, …). No content is recorded unless
+`captureContent` is set, and then it is redacted and truncated.
 
-Standard attribute names aligned with OpenTelemetry:
+### Metrics
 
-```typescript
-// Gen AI Provider Attributes
-gen_ai.system; // "anthropic", "openai"
-gen_ai.request.model; // "claude-3-5-sonnet-20241022"
-gen_ai.usage.input_tokens; // Input token count
-gen_ai.usage.output_tokens; // Output token count
-
-// AI Persona Attributes
-ai.persona.id;
-ai.persona.role;
-ai.persona.tone;
-
-// Workflow Attributes
-workflow.name;
-workflow.status;
-```
-
-### Usage Example
-
-```typescript
-import {
-  SemanticMetrics,
-  SemanticAttributes,
-  createGenAIAttributes,
-} from '@pcl/observability';
-
-// Record provider request with semantic conventions
-const attributes = createGenAIAttributes({
-  system: 'anthropic',
-  model: 'claude-3-5-sonnet-20241022',
-  operation: 'chat.completion',
-  temperature: 0.7,
-  maxTokens: 2000,
-});
-
-metrics.recordProviderRequest('anthropic', 'claude-3-5-sonnet', 245);
-```
-
-### Span Names
-
-```typescript
-workflow.execute; // Workflow execution
-ai.persona.process; // Persona processing
-ai.team.process; // Team collaboration
-gen_ai.client.request; // Provider API call
-task.execute; // Task execution
-```
+The metric names are PCL's (`pcl_persona_*`, `pcl_workflow_*`,
+`pcl_provider_*`, …), listed in [OBSERVABILITY.md](OBSERVABILITY.md#available-metrics).
+They do not implement `gen_ai.client.token.usage` or
+`gen_ai.client.operation.duration`.
 
 ---
 
 ## SLO & Error Budget Tracking
 
 **Standard:** [Google SRE Book - Service Level Objectives](https://sre.google/sre-book/service-level-objectives/)
-**Compliance:** ✅ 100%
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
-### SLO Configuration
+An SLO is a target success rate over a rolling window (`target`,
+`windowSeconds`); its error budget is the number of failures the target
+allows in the window, reported as `total`, `consumed`, `remaining` and
+`consumedPercent`; `healthy` holds while the success rate meets the target
+and the budget is not exceeded. Four presets ship as
+`CommonSLOs` (99.9 %, 99.5 % and 99 % availability; 95 % AI-operation
+success). The tracker counts what the host records — `recordSuccess()`,
+`recordFailure()` — and nothing else: PCL does not feed an SLO from its own
+runs unless the host does.
 
-```typescript
-import { getSLORegistry, CommonSLOs } from '@pcl/observability';
-
-const registry = getSLORegistry();
-
-// Register an SLO
-registry.register({
-  name: 'api-availability',
-  target: 0.999, // 99.9% success rate
-  windowSeconds: 30 * 24 * 60 * 60, // 30-day rolling window
-  description: '99.9% API availability over 30 days',
-});
-```
-
-### Common SLOs
-
-PCL provides predefined SLOs:
-
-```typescript
-// 99.9% availability (allows 0.1% errors)
-CommonSLOs.HIGH_AVAILABILITY;
-
-// 99.5% availability (allows 0.5% errors)
-CommonSLOs.STANDARD_AVAILABILITY;
-
-// 99% availability (allows 1% errors)
-CommonSLOs.BASIC_AVAILABILITY;
-
-// 95% success rate for AI operations
-CommonSLOs.AI_OPERATION_SUCCESS;
-```
-
-### Recording Results
-
-```typescript
-const tracker = registry.get('api-availability');
-
-// Record successful request
-tracker.recordSuccess();
-
-// Record failed request
-tracker.recordFailure();
-
-// Or record explicitly
-tracker.record(success);
-```
-
-### SLO Status
-
-```typescript
-const status = tracker.getStatus();
-
-console.log({
-  name: status.name,
-  target: status.target, // 0.999
-  current: status.current, // 0.9995 (current success rate)
-  errorBudget: {
-    total: status.errorBudget.total, // 100 allowed errors
-    consumed: status.errorBudget.consumed, // 50 errors consumed
-    remaining: status.errorBudget.remaining, // 50 errors remaining
-    consumedPercent: status.errorBudget.consumedPercent, // 50%
-  },
-  healthy: status.healthy, // true
-});
-```
-
-### HTTP API Endpoints
-
-```bash
-# Get all SLO statuses
-GET /api/v1/slo
-
-# Get specific SLO
-GET /api/v1/slo/api-availability
-
-# Register new SLO
-POST /api/v1/slo
-{
-  "name": "custom-slo",
-  "target": 0.995,
-  "windowSeconds": 86400
-}
-
-# Record request result
-POST /api/v1/slo/api-availability/record
-{
-  "success": true
-}
-
-# Get common presets
-GET /api/v1/slo/presets/common
-```
-
-### Response Example
-
-```json
-{
-  "success": true,
-  "data": {
-    "name": "api-availability",
-    "target": 0.999,
-    "current": 0.9995,
-    "errorBudget": {
-      "total": 100,
-      "consumed": 50,
-      "remaining": 50,
-      "consumedPercent": 50
-    },
-    "window": {
-      "seconds": 2592000,
-      "startTime": "2026-01-01T00:00:00.000Z",
-      "endTime": "2026-01-23T10:30:45.123Z"
-    },
-    "metrics": {
-      "totalRequests": 100000,
-      "successfulRequests": 99950,
-      "failedRequests": 50
-    },
-    "healthy": true
-  }
-}
-```
+Registering, recording and reading an SLO, from the library or over
+`/api/v1/slo` (operator role), is shown in
+[Observability → SLO & Error Budget Tracking](OBSERVABILITY.md#slo--error-budget-tracking).
 
 ---
 
 ## Result Type Pattern
 
 **Standard:** Rust Result<T, E> pattern
-**Compliance:** ✅ 100%
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
 PCL uses Result types for fallible operations:
 
@@ -369,49 +163,54 @@ PCL uses Result types for fallible operations:
 type Result<T, E = PCLError> = { ok: true; value: T } | { ok: false; error: E };
 ```
 
-**Example:**
+**Example** — `Runtime.runWorkflow` returns one:
 
 ```typescript
-const result = await workflow.execute(input);
+const result = await runtime.runWorkflow(
+  'Answer',
+  'How do I learn TypeScript?'
+);
 
 if (result.ok) {
   console.log('Success:', result.value);
 } else {
-  console.error('Error:', result.error);
+  console.error('Error:', result.error.message);
 }
 ```
+
+`parse()` and `analyze()` return a `Result` too, and it is `ok: true` even
+when the source has errors: the diagnostics are in `value.errors`. `ok`
+means the call ran, not that the program is valid.
 
 ---
 
 ## Circuit Breaker Pattern
 
 **Standard:** Netflix Hystrix / Resilience4j
-**Compliance:** ✅ 100%
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
-PCL implements full circuit breaker pattern in provider health monitoring:
+Every provider registered on a `ProviderRegistry` gets a health monitor
+(`ProviderHealthMonitor`, `src/runtime/providers/health.ts`) with a circuit
+breaker:
 
-**States:**
+- **Closed**: normal operation
+- **Open**: fast-fail, after `failureThreshold` consecutive failures (3)
+- **Half-Open**: after `recoveryTimeout` (30 s), probing recovery; closed again
+  after `successThreshold` successes (2)
 
-- **Closed**: Normal operation
-- **Open**: Fast-fail mode
-- **Half-Open**: Testing recovery
-
-**Configuration:**
-
-```typescript
-const monitor = new ProviderHealthMonitor('anthropic', {
-  failureThreshold: 5, // Open after 5 failures
-  recoveryTimeout: 30000, // Wait 30s before half-open
-  successThreshold: 2, // Close after 2 successes
-});
-```
+The thresholds are the defaults shown; `ProviderRegistry.register` takes no
+circuit option (its only option is `rateLimiter`), so a host does not tune
+them from the public API. The monitor's state is read with
+`registry.getHealthMonitor(name)?.getStats()` — see the
+[providers guide](providers/README.md). A health probe is a real, billed
+generation call, recorded on the registry's cost tracker.
 
 ---
 
 ## Kubernetes Health Checks
 
 **Standard:** Kubernetes Probe Conventions
-**Compliance:** ✅ 100%
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
 **Liveness Probe:**
 
@@ -440,7 +239,7 @@ readinessProbe:
 ## Prometheus Metrics
 
 **Standard:** [Prometheus Naming Conventions](https://prometheus.io/docs/practices/naming/)
-**Compliance:** ✅ 100%
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
 **Conventions:**
 
@@ -449,74 +248,78 @@ readinessProbe:
 - ✅ Use base units (seconds, bytes)
 - ✅ Prefix with application name
 
-**Example Metrics:**
+**Example metrics** (the full list is in
+[Observability → Available Metrics](OBSERVABILITY.md#available-metrics)):
 
 ```
-ai_persona_activations_total
-ai_persona_response_duration_seconds
-gen_ai_client_token_usage{type="input"}
+pcl_persona_activations_total{persona_id}
+pcl_persona_response_duration_seconds{persona_id}
+pcl_provider_tokens_total{provider, model, type}
 ```
+
+Labels carry declared names, never instance ids or content, so the number of
+series is bounded by the program, not by traffic.
 
 ---
 
 ## W3C Trace Context
 
 **Standard:** [W3C Trace Context](https://www.w3.org/TR/trace-context/)
-**Compliance:** ✅ 100% (via OpenTelemetry)
+**Status:** implemented in `src/`, exercised by the test suite — not certified (via OpenTelemetry)
 
 PCL uses OpenTelemetry which implements W3C Trace Context:
 
-**HTTP Headers:**
-
-```
-traceparent: 00-550e8400e29b41d4a716446655440000-00f067aa0ba902b7-01
-tracestate: pcl=t61rcWkgMzE
-```
-
-**Automatic Propagation:**
-
-- HTTP requests
-- Workflow → Persona → Provider
-- Async operations
+The header format is the standard one
+(`traceparent: 00-<trace-id>-<span-id>-<flags>`). What propagates, and over
+which hops, is whatever the OpenTelemetry SDK the host installs is configured
+to instrument — see the summary below.
 
 ---
 
-## Compliance Summary
+## Summary — what is implemented, and where
 
-| Standard                           | Compliance | Notes                        |
-| ---------------------------------- | ---------- | ---------------------------- |
-| RFC 7807                           | ✅ 100%    | Full problem details support |
-| OpenTelemetry Semantic Conventions | ✅ 100%    | AI/LLM metrics aligned       |
-| Google SRE SLO/Error Budget        | ✅ 100%    | Complete implementation      |
-| Rust Result Pattern                | ✅ 100%    | Type-safe error handling     |
-| Netflix Hystrix Circuit Breaker    | ✅ 100%    | Full pattern implementation  |
-| Kubernetes Health Checks           | ✅ 100%    | Liveness & readiness probes  |
-| Prometheus Naming                  | ✅ 100%    | All conventions followed     |
-| W3C Trace Context                  | ✅ 100%    | Via OpenTelemetry            |
+A percentage used to stand here. It is replaced by the two things a reader can
+act on: the file that implements the mechanism, and the test that exercises it.
 
-**Overall Compliance: 100%** ✅
+| Standard                            | Implemented in                                                                        | Exercised by                                        | Reachable without a launcher?             |
+| ----------------------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------- |
+| RFC 7807 problem details            | `src/http/middleware/error-handler.ts`, `src/http/types/response.ts`                  | `tests/http/middleware/error-handler.test.ts`       | no — HTTP only                            |
+| OpenTelemetry GenAI span attributes | `src/observability/workflow-tracing.ts`                                               | `tests/observability/workflow-tracing.test.ts`      | yes, as a library                         |
+| SLO and error budget                | `src/observability/slo.ts`                                                            | `tests/observability/slo.test.ts`                   | the computation yes; the `/slo` routes no |
+| `Result<T, E>`                      | `src/types/index.ts`, used across the compiler and runtime                            | the whole suite                                     | yes                                       |
+| Circuit breaker                     | `src/runtime/providers/health.ts`                                                     | `tests/runtime/providers/`                          | yes, as a library                         |
+| Liveness and readiness probes       | `src/http/routes/health.ts`                                                           | `tests/observability/health.test.ts`                | no — HTTP only                            |
+| Prometheus metric naming            | `src/observability/metrics.ts`, `src/http/routes/metrics.ts`                          | `tests/observability/metrics.test.ts`               | the naming yes; the endpoint no           |
+| W3C Trace Context                   | **none of PCL's own** — provided by the OpenTelemetry SDK when the host configures it | `tests/observability/tracing.test.ts` (correlation) | depends on the host                       |
+
+Two honest qualifications, both of which the percentage hid:
+
+- **Nothing here is certified.** No conformance suite from any of these
+  standards bodies is run against PCL.
+- **The last row is not PCL's work.** `traceparent` propagation comes from the
+  OpenTelemetry SDK a host installs and configures. Counting it as a PCL
+  feature was the clearest case of the score flattering itself.
 
 ---
 
-## Validation
+## How to check these claims
 
-### Automated Compliance Checks
+The suite below is the check that is exact about each claim, because it
+asserts the shapes rather than eyeballing a response (all passed on
+2026-12-20):
 
 ```bash
-# Validate RFC 7807 compliance
-curl http://localhost:3000/api/v1/invalid | jq '.error | keys'
-# Should include: type, title, status, detail, instance
-
-# Validate Prometheus metrics
-curl http://localhost:9464/metrics | grep -E "^(ai|gen_ai|workflow|task)_"
-
-# Validate OpenTelemetry trace context
-curl -H "traceparent: 00-550e8400e29b41d4a716446655440000-00f067aa0ba902b7-01" \
-  http://localhost:3000/api/v1/health/status | jq '.data.error.traceId'
-
-# Validate SLO tracking
-curl http://localhost:3000/api/v1/slo | jq '.data.slos'
+npx vitest run tests/http/middleware/error-handler.test.ts  # RFC 7807 shape
+npx vitest run tests/observability/metrics.test.ts          # Prometheus metrics
+npx vitest run tests/observability/workflow-tracing.test.ts
+npx vitest run tests/observability/slo.test.ts              # SLO + error budget
+npx vitest run tests/observability/health.test.ts           # health probes
+npx vitest run tests/observability/tracing.test.ts          # trace correlation
 ```
+
+To look at a live server instead, start `pcl serve http` and request
+`/api/v1/health/liveness` or `/api/v1/metrics`; the routes that need the
+`operator` role are described in [Observability](OBSERVABILITY.md#http-api-reference).
 
 ---
 
@@ -528,8 +331,3 @@ curl http://localhost:3000/api/v1/slo | jq '.data.slos'
 - [Prometheus Best Practices](https://prometheus.io/docs/practices/naming/)
 - [W3C Trace Context](https://www.w3.org/TR/trace-context/)
 - [Kubernetes Probes](https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/)
-
----
-
-**Questions or Issues?**
-Report at: <https://github.com/personalayer/pcl/issues>

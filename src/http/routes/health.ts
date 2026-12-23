@@ -11,8 +11,11 @@
  * @version 1.0.0
  */
 
-import { Request, Response, Router } from 'express';
+import { Request, RequestHandler, Response, Router } from 'express';
 import { getHealthAggregator } from '../../observability/health.js';
+import { sendOperationalFailure } from '../utils/route-error.js';
+import { getStringParam } from '../utils/params.js';
+import { sendProblem } from '../utils/response.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -20,8 +23,16 @@ import { getHealthAggregator } from '../../observability/health.js';
 
 /**
  * Create enhanced health routes
+ *
+ * `liveness` and `readiness` answer anyone: they are what an orchestrator
+ * probes, and requiring a token would break the probe. `status` and
+ * `components` describe every component and why it is unhealthy - the map an
+ * attacker would draw first - so they sit behind `detailGuard`, which the API
+ * router sets to the operator gate.
  */
-export function createHealthRoute(): Router {
+export function createHealthRoute(
+  detailGuard: readonly RequestHandler[] = []
+): Router {
   const router = Router();
   const aggregator = getHealthAggregator();
 
@@ -44,22 +55,16 @@ export function createHealthRoute(): Router {
           },
         });
       } else {
-        res.status(503).json({
-          success: false,
-          error: {
-            message: 'Service is not alive',
-            code: 'SERVICE_UNHEALTHY',
-          },
-        });
+        sendProblem(res, 503, 'SERVICE_UNHEALTHY', 'Service is not alive');
       }
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'HEALTH_CHECK_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'HEALTH_CHECK_ERROR',
+        'A health check could not be completed',
+        error
+      );
     }
   });
 
@@ -82,22 +87,16 @@ export function createHealthRoute(): Router {
           },
         });
       } else {
-        res.status(503).json({
-          success: false,
-          error: {
-            message: 'Service is not ready',
-            code: 'SERVICE_NOT_READY',
-          },
-        });
+        sendProblem(res, 503, 'SERVICE_NOT_READY', 'Service is not ready');
       }
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'HEALTH_CHECK_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'HEALTH_CHECK_ERROR',
+        'A health check could not be completed',
+        error
+      );
     }
   });
 
@@ -107,7 +106,7 @@ export function createHealthRoute(): Router {
    *
    * Returns comprehensive health information
    */
-  router.get('/status', async (req: Request, res: Response) => {
+  router.get('/status', ...detailGuard, async (req: Request, res: Response) => {
     try {
       const health = await aggregator.checkAll();
 
@@ -123,13 +122,13 @@ export function createHealthRoute(): Router {
         data: health,
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'HEALTH_CHECK_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'HEALTH_CHECK_ERROR',
+        'A health check could not be completed',
+        error
+      );
     }
   });
 
@@ -139,20 +138,20 @@ export function createHealthRoute(): Router {
    */
   router.get(
     '/components/:component',
+    ...detailGuard,
     async (req: Request, res: Response): Promise<void> => {
       try {
         const { component } = req.params;
-        const comp = Array.isArray(component) ? component[0] : component;
+        const comp = getStringParam(component);
         const componentHealth = await aggregator.checkComponent(comp);
 
         if (!componentHealth) {
-          res.status(404).json({
-            success: false,
-            error: {
-              message: `Component '${component}' not found`,
-              code: 'COMPONENT_NOT_FOUND',
-            },
-          });
+          sendProblem(
+            res,
+            404,
+            'COMPONENT_NOT_FOUND',
+            `Component '${component}' not found`
+          );
           return;
         }
 
@@ -172,13 +171,13 @@ export function createHealthRoute(): Router {
           },
         });
       } catch (error) {
-        res.status(500).json({
-          success: false,
-          error: {
-            message: error instanceof Error ? error.message : 'Unknown error',
-            code: 'HEALTH_CHECK_ERROR',
-          },
-        });
+        sendOperationalFailure(
+          res,
+          500,
+          'HEALTH_CHECK_ERROR',
+          'A health check could not be completed',
+          error
+        );
       }
     }
   );
@@ -187,7 +186,7 @@ export function createHealthRoute(): Router {
    * GET /health/components
    * List all registered components
    */
-  router.get('/components', (req: Request, res: Response) => {
+  router.get('/components', ...detailGuard, (req: Request, res: Response) => {
     try {
       const components = aggregator.getComponents();
 
@@ -199,13 +198,13 @@ export function createHealthRoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'HEALTH_CHECK_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'HEALTH_CHECK_ERROR',
+        'A health check could not be completed',
+        error
+      );
     }
   });
 

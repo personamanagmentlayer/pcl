@@ -5,18 +5,28 @@
  * resource detection, exporter setup, and shutdown procedures.
  */
 
+import { packageVersion } from '../../src/package-version';
 import {
   initTelemetry,
   isInitialized_,
   getPrometheusExporter,
+  metricsExporterStatus,
   shutdown,
+  TelemetryConfigurationError,
+  telemetryTracesEndpoint,
   type TelemetryConfig,
 } from '../../src/observability/telemetry';
+import {
+  BatchSpanProcessor,
+  ParentBasedSampler,
+} from '@opentelemetry/sdk-trace-base';
 import { NodeSDK } from '@opentelemetry/sdk-node';
+import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { PrometheusExporter } from '@opentelemetry/exporter-prometheus';
 import { diag, DiagConsoleLogger, DiagLogLevel } from '@opentelemetry/api';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
+import { present } from '../helpers/ast';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              MOCKS
@@ -53,16 +63,18 @@ describe('Telemetry Initialization', () => {
       start: vi.fn(),
       shutdown: vi.fn().mockResolvedValue(undefined),
     };
-    vi.mocked(NodeSDK).mockImplementation(() => mockNodeSDK as any);
+    vi.mocked(NodeSDK).mockImplementation(function () {
+      return mockNodeSDK as any;
+    });
 
     // Mock PrometheusExporter
     mockPrometheusExporter = {
-      startServer: vi.fn(),
+      startServer: vi.fn().mockResolvedValue(undefined),
       shutdown: vi.fn().mockResolvedValue(undefined),
     };
-    vi.mocked(PrometheusExporter).mockImplementation(
-      () => mockPrometheusExporter as any
-    );
+    vi.mocked(PrometheusExporter).mockImplementation(function () {
+      return mockPrometheusExporter as any;
+    });
 
     // Mock resourceFromAttributes
     vi.mocked(resourceFromAttributes).mockReturnValue({} as any);
@@ -119,7 +131,7 @@ describe('Telemetry Initialization', () => {
 
       expect(resourceFromAttributes).toHaveBeenCalledWith({
         'service.name': 'pcl-runtime',
-        'service.version': '1.0.0',
+        'service.version': packageVersion(),
         'deployment.environment': 'development',
       });
     });
@@ -272,13 +284,14 @@ describe('Telemetry Initialization', () => {
 
       initTelemetry(config);
 
+      // Loopback by default: metrics are unauthenticated, and enabling them
+      // used to publish them on every interface (0.0.0.0).
       expect(PrometheusExporter).toHaveBeenCalledWith(
         expect.objectContaining({
           port: 9464,
           endpoint: '/metrics',
-          host: '0.0.0.0',
-        }),
-        expect.any(Function)
+          host: '127.0.0.1',
+        })
       );
       expect(mockPrometheusExporter.startServer).toHaveBeenCalled();
     });
@@ -302,27 +315,98 @@ describe('Telemetry Initialization', () => {
           port: 8080,
           endpoint: '/custom-metrics',
           host: 'localhost',
-        }),
-        expect.any(Function)
+        })
       );
     });
 
-    it('should log Prometheus server URL', () => {
+    it('should log Prometheus server URL once the exporter listens', async () => {
       const config: Partial<TelemetryConfig> = {
         enableMetrics: true,
       };
 
-      // Get the callback and execute it
       initTelemetry(config);
-      const callback = vi.mocked(PrometheusExporter).mock.calls[0][1];
-      callback();
+      expect(await metricsExporterStatus()).toEqual({
+        state: 'listening',
+        host: '127.0.0.1',
+        port: 9464,
+        endpoint: '/metrics',
+      });
 
       expect(console.log).toHaveBeenCalledWith(
         expect.stringContaining('Prometheus metrics available at')
       );
       expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('0.0.0.0:9464/metrics')
+        expect.stringContaining('127.0.0.1:9464/metrics')
       );
+    });
+
+    it('starts the exporter explicitly, not from its constructor', () => {
+      initTelemetry({ enableMetrics: true });
+
+      expect(PrometheusExporter).toHaveBeenCalledWith(
+        expect.objectContaining({ preventServerStart: true })
+      );
+      expect(mockPrometheusExporter.startServer).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays up without metrics when the port is taken, and says so in one structured line', async () => {
+      const taken = Object.assign(new Error('listen EADDRINUSE'), {
+        code: 'EADDRINUSE',
+      });
+      mockPrometheusExporter.startServer.mockRejectedValueOnce(taken);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      initTelemetry({ enableMetrics: true });
+      const status = await metricsExporterStatus();
+
+      expect(status).toMatchObject({
+        state: 'unavailable',
+        host: '127.0.0.1',
+        port: 9464,
+        code: 'EADDRINUSE',
+      });
+      expect(isInitialized_()).toBe(true);
+      // Not "available": nothing here points a scraper at a port this process
+      // does not own.
+      expect(getPrometheusExporter()).toBeNull();
+      expect(console.log).not.toHaveBeenCalledWith(
+        expect.stringContaining('Prometheus metrics available at')
+      );
+      const line = JSON.parse(String(warn.mock.calls[0][0])) as Record<
+        string,
+        unknown
+      >;
+      expect(line).toMatchObject({
+        level: 'warn',
+        event: 'telemetry.metrics.unavailable',
+        host: '127.0.0.1',
+        port: 9464,
+        code: 'EADDRINUSE',
+      });
+      expect(String(line.fix)).toContain('METRICS_PORT');
+      warn.mockRestore();
+    });
+
+    it('names a different fix for an address it may not bind', async () => {
+      mockPrometheusExporter.startServer.mockRejectedValueOnce(
+        Object.assign(new Error('listen EACCES'), { code: 'EACCES' })
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      initTelemetry({ enableMetrics: true });
+      const status = await metricsExporterStatus();
+
+      expect(status).toMatchObject({ state: 'unavailable', code: 'EACCES' });
+      expect(status.state === 'unavailable' && status.fix).toContain(
+        'METRICS_HOST'
+      );
+      warn.mockRestore();
+    });
+
+    it('reports off when metrics are not enabled', async () => {
+      initTelemetry({ enableMetrics: false });
+
+      expect(await metricsExporterStatus()).toEqual({ state: 'off' });
     });
 
     it('should return Prometheus exporter instance', () => {
@@ -392,7 +476,8 @@ describe('Telemetry Initialization', () => {
       expect(resourceFromAttributes).toHaveBeenCalledWith(
         expect.objectContaining({
           'service.name': 'custom-service',
-          'service.version': '1.0.0', // Default
+          // The package's own version, not a literal.
+          'service.version': packageVersion(),
           'deployment.environment': 'development', // Default
         })
       );
@@ -415,9 +500,8 @@ describe('Telemetry Initialization', () => {
         expect.objectContaining({
           port: 8080,
           endpoint: '/metrics', // Default
-          host: '0.0.0.0', // Default
-        }),
-        expect.any(Function)
+          host: '127.0.0.1', // Default
+        })
       );
     });
 
@@ -458,16 +542,22 @@ describe('Telemetry Initialization', () => {
       expect(mockNodeSDK.shutdown).not.toHaveBeenCalled();
     });
 
-    it('should shutdown Prometheus exporter if running', async () => {
+    it('leaves the Prometheus exporter to the SDK, its reader, and shuts it down once', async () => {
       const config: Partial<TelemetryConfig> = {
         enableMetrics: true,
       };
 
       initTelemetry(config);
+      expect(NodeSDK).toHaveBeenCalledWith(
+        expect.objectContaining({ metricReaders: [mockPrometheusExporter] })
+      );
 
       await shutdown();
 
-      expect(mockPrometheusExporter.shutdown).toHaveBeenCalled();
+      // The SDK shuts its readers down; a second call made it report
+      // "Cannot call shutdown twice".
+      expect(mockNodeSDK.shutdown).toHaveBeenCalledTimes(1);
+      expect(mockPrometheusExporter.shutdown).not.toHaveBeenCalled();
       expect(getPrometheusExporter()).toBeNull();
     });
 
@@ -488,6 +578,14 @@ describe('Telemetry Initialization', () => {
         'Error during telemetry shutdown:',
         error
       );
+
+      // A failed shutdown keeps telemetry initialized so it can be retried.
+      // vi.restoreAllMocks() no longer resets vi.fn() implementations
+      // (Vitest 3+), so let the retry succeed before the next test.
+      expect(isInitialized_()).toBe(true);
+      mockNodeSDK.shutdown.mockResolvedValue(undefined);
+      await shutdown();
+      expect(isInitialized_()).toBe(false);
     });
 
     it('should allow reinitialization after shutdown', async () => {
@@ -572,6 +670,227 @@ describe('Telemetry Initialization', () => {
   //                              EDGE CASES
   // ═══════════════════════════════════════════════════════════════════════════════
 
+  describe('Metrics pushed over OTLP', () => {
+    const saved = { ...process.env };
+    afterEach(() => {
+      for (const key of [
+        'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT',
+        'OTEL_EXPORTER_OTLP_ENDPOINT',
+      ]) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+    });
+
+    const sdkOptions = () =>
+      vi.mocked(NodeSDK).mock.calls[0][0] as Record<string, unknown>;
+
+    it('reads them with a periodic OTLP reader and opens no listener', async () => {
+      initTelemetry({
+        metrics: {
+          enabled: true,
+          exporter: 'otlp',
+          endpoint: 'http://collector:4318/v1/metrics',
+        },
+      });
+      expect(PrometheusExporter).not.toHaveBeenCalled();
+      expect(sdkOptions().metricReaders).toEqual([
+        expect.any(PeriodicExportingMetricReader),
+      ]);
+      expect(await metricsExporterStatus()).toEqual({
+        state: 'pushing',
+        endpoint: 'http://collector:4318/v1/metrics',
+      });
+    });
+
+    it('falls back to the OTLP environment for the metrics endpoint', async () => {
+      delete process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT;
+      process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://collector:4318';
+      initTelemetry({ metrics: { enabled: true, exporter: 'otlp' } });
+      expect(await metricsExporterStatus()).toEqual({
+        state: 'pushing',
+        endpoint: 'http://collector:4318/v1/metrics',
+      });
+    });
+
+    it('registers nothing when OTLP metrics are off', async () => {
+      initTelemetry({ metrics: { enabled: false, exporter: 'otlp' } });
+      expect(sdkOptions().metricReaders).toEqual([]);
+      expect(await metricsExporterStatus()).toEqual({ state: 'off' });
+    });
+
+    it.each([
+      [
+        'a listener port with a push',
+        { enabled: true, exporter: 'otlp' as const, port: 9464 },
+      ],
+      [
+        'a push endpoint with the listener',
+        { enabled: true, endpoint: 'http://collector:4318/v1/metrics' },
+      ],
+      [
+        'a push period under 100 ms',
+        { enabled: true, exporter: 'otlp' as const, exportIntervalMs: 10 },
+      ],
+      [
+        'a credential-carrying endpoint',
+        {
+          enabled: true,
+          exporter: 'otlp' as const,
+          endpoint: 'https://u:p@collector/v1/metrics',
+        },
+      ],
+    ])('refuses %s, before starting anything', (_why, metrics) => {
+      expect(() => initTelemetry({ metrics })).toThrow(
+        TelemetryConfigurationError
+      );
+      expect(NodeSDK).not.toHaveBeenCalled();
+      expect(isInitialized_()).toBe(false);
+    });
+  });
+
+  describe('Configuration that is honoured or refused', () => {
+    const saved = { ...process.env };
+    afterEach(() => {
+      for (const key of [
+        'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT',
+        'OTEL_EXPORTER_OTLP_ENDPOINT',
+      ]) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+    });
+
+    const sdkOptions = () =>
+      vi.mocked(NodeSDK).mock.calls[0][0] as Record<string, unknown>;
+
+    it('exports spans to tracing.endpoint, and reports that URL', () => {
+      initTelemetry({
+        tracing: { enabled: true, endpoint: 'http://jaeger:4318/v1/traces' },
+      });
+      expect(telemetryTracesEndpoint()).toBe('http://jaeger:4318/v1/traces');
+      expect(sdkOptions().spanProcessors).toEqual([
+        expect.any(BatchSpanProcessor),
+      ]);
+    });
+
+    it('falls back to the OTLP environment, then to localhost:4318', () => {
+      delete process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+      process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://collector:4318/';
+      initTelemetry({ enableTracing: true });
+      expect(telemetryTracesEndpoint()).toBe('http://collector:4318/v1/traces');
+    });
+
+    it('uses the OTLP default when nothing names an endpoint', () => {
+      delete process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+      delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+      initTelemetry({ enableTracing: true });
+      expect(telemetryTracesEndpoint()).toBe('http://localhost:4318/v1/traces');
+    });
+
+    it('reports no endpoint while tracing is off', () => {
+      initTelemetry({ tracing: { enabled: false, endpoint: 'http://x:4318' } });
+      expect(telemetryTracesEndpoint()).toBeNull();
+      expect(sdkOptions().spanProcessors).toEqual([]);
+    });
+
+    it.each([
+      ['not a URL', 'jaeger:14268 api'],
+      ['not http(s)', 'udp://jaeger:6831'],
+      ['credentials in the URL', 'https://user:pw@collector/v1/traces'],
+    ])(
+      'refuses a traces endpoint that is %s, before starting anything',
+      (_why, endpoint) => {
+        expect(() =>
+          initTelemetry({ tracing: { enabled: true, endpoint } })
+        ).toThrow(TelemetryConfigurationError);
+        expect(NodeSDK).not.toHaveBeenCalled();
+        expect(isInitialized_()).toBe(false);
+      }
+    );
+
+    it('samples root traces at samplingRatio, children following their parent', () => {
+      initTelemetry({ enableTracing: true, samplingRatio: 0.1 });
+      const sampler = sdkOptions().sampler as ParentBasedSampler;
+      expect(sampler).toBeInstanceOf(ParentBasedSampler);
+      expect(sampler.toString()).toContain('TraceIdRatioBased{0.1}');
+    });
+
+    it('leaves the sampler to the environment when samplingRatio is absent', () => {
+      initTelemetry({ enableTracing: true });
+      expect(sdkOptions()).not.toHaveProperty('sampler');
+    });
+
+    it.each([-0.1, 1.5, Number.NaN])('refuses samplingRatio %s', (ratio) => {
+      expect(() => initTelemetry({ samplingRatio: ratio })).toThrow(
+        TelemetryConfigurationError
+      );
+      expect(NodeSDK).not.toHaveBeenCalled();
+    });
+
+    it('reads metrics.port, which the exporter used to ignore', () => {
+      initTelemetry({ metrics: { enabled: true, port: 19_999 } });
+      expect(PrometheusExporter).toHaveBeenCalledWith(
+        expect.objectContaining({ port: 19_999 })
+      );
+    });
+
+    it('refuses metrics.port and exporters.prometheus.port that disagree', () => {
+      expect(() =>
+        initTelemetry({
+          metrics: { enabled: true, port: 1 },
+          exporters: { prometheus: { port: 2 } },
+        })
+      ).toThrow(/disagree/);
+    });
+
+    it('turns OpenTelemetry diagnostics on from logging, at its level', () => {
+      initTelemetry({ logging: { enabled: true, level: 'warn' } });
+      expect(diag.setLogger).toHaveBeenCalledWith(
+        expect.any(DiagConsoleLogger),
+        DiagLogLevel.WARN
+      );
+    });
+
+    it('refuses an unknown log level rather than casting it', () => {
+      expect(() =>
+        initTelemetry({
+          logging: { enabled: true, level: 'verbose' as 'info' },
+        })
+      ).toThrow(TelemetryConfigurationError);
+    });
+
+    it('refuses logging and exporters.console that disagree', () => {
+      expect(() =>
+        initTelemetry({
+          logging: { enabled: true },
+          exporters: { console: { enabled: false } },
+        })
+      ).toThrow(/disagree/);
+    });
+
+    it('refuses an exporter name it has no exporter for, before starting anything', () => {
+      expect(() =>
+        initTelemetry({
+          // @ts-expect-error -- exercising a name the type does not declare,
+          // the same way a caller building this object from JSON would.
+          exporters: { jaeger: { endpoint: 'http://jaeger:14268' } },
+        })
+      ).toThrow(/exporters\.jaeger/);
+      expect(NodeSDK).not.toHaveBeenCalled();
+      expect(isInitialized_()).toBe(false);
+    });
+
+    it('names every unsupported exporter at once', () => {
+      expect(() =>
+        initTelemetry({
+          // @ts-expect-error -- same as above, two unknown names.
+          exporters: { jaeger: {}, zipkin: {} },
+        })
+      ).toThrow(/exporters\.jaeger, exporters\.zipkin/);
+    });
+  });
+
   describe('Edge Cases', () => {
     it('should handle both metrics and tracing enabled', () => {
       const config: Partial<TelemetryConfig> = {
@@ -585,7 +904,9 @@ describe('Telemetry Initialization', () => {
       expect(getNodeAutoInstrumentations).toHaveBeenCalled();
       expect(NodeSDK).toHaveBeenCalledWith(
         expect.objectContaining({
-          metricReader: mockPrometheusExporter,
+          metricReaders: [mockPrometheusExporter],
+          spanProcessors: [expect.any(BatchSpanProcessor)],
+          logRecordProcessors: [],
           instrumentations: expect.any(Array),
         })
       );
@@ -603,7 +924,11 @@ describe('Telemetry Initialization', () => {
       expect(getNodeAutoInstrumentations).not.toHaveBeenCalled();
       expect(NodeSDK).toHaveBeenCalledWith(
         expect.objectContaining({
-          metricReader: undefined,
+          // Explicitly empty: left unset, the SDK builds OTLP exporters from
+          // the environment and sends to localhost:4318.
+          metricReaders: [],
+          spanProcessors: [],
+          logRecordProcessors: [],
           instrumentations: [],
         })
       );
@@ -623,27 +948,16 @@ describe('Telemetry Initialization', () => {
       );
     });
 
-    it('should handle zero port number (falls back to default)', () => {
+    it('refuses port 0 rather than substituting 9464 in silence', () => {
       const config: Partial<TelemetryConfig> = {
         enableMetrics: true,
-        exporters: {
-          prometheus: {
-            port: 0, // 0 is falsy, will use default 9464
-          },
-        },
+        exporters: { prometheus: { port: 0 } },
       };
 
-      initTelemetry(config);
-
-      // Zero is treated as falsy and falls back to default
-      expect(PrometheusExporter).toHaveBeenCalledWith(
-        expect.objectContaining({
-          port: 9464, // Falls back to default
-          endpoint: '/metrics',
-          host: '0.0.0.0',
-        }),
-        expect.any(Function)
-      );
+      expect(() => initTelemetry(config)).toThrow(TelemetryConfigurationError);
+      expect(PrometheusExporter).not.toHaveBeenCalled();
+      expect(NodeSDK).not.toHaveBeenCalled();
+      expect(isInitialized_()).toBe(false);
     });
 
     it('should handle missing serviceVersion', () => {
@@ -656,7 +970,8 @@ describe('Telemetry Initialization', () => {
 
       expect(resourceFromAttributes).toHaveBeenCalledWith(
         expect.objectContaining({
-          'service.version': '1.0.0', // Default
+          // The package's own version, not a literal.
+          'service.version': packageVersion(),
         })
       );
     });

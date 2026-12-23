@@ -23,17 +23,41 @@ export class ThreadManager {
   private readonly threads: Map<string, ConversationThread>; // threadId -> thread
   private readonly personaThreads: Map<string, Set<string>>; // personaId -> threadIds
   private readonly activeThreads: Map<string, string>; // personaId -> active threadId
+  /** The cleanup interval, kept so it can be stopped. */
+  private cleanupTimer: ReturnType<typeof setInterval> | null;
 
   constructor(config: Partial<ThreadConfig> = {}) {
     this.config = { ...DEFAULT_THREAD_CONFIG, ...config } as ThreadConfig;
     this.threads = new Map();
     this.personaThreads = new Map();
     this.activeThreads = new Map();
+    this.cleanupTimer = null;
 
     // Start cleanup timer for inactive threads
     if (this.config.autoSummarize) {
       this.startCleanupTimer();
     }
+  }
+
+  /**
+   * Stop the cleanup timer and release every thread.
+   *
+   * `autoSummarize` used to be on by default (off since ADR-020), so every
+   * `new ThreadManager()` opened a five-minute interval whose handle was
+   * discarded: nothing could stop
+   * it, it kept the manager — and every thread and message in it — reachable
+   * for the life of the process, and it held the Node event loop open so a CLI
+   * run would not exit. The timer is now `unref`ed as well, so an undisposed
+   * manager can no longer keep a process alive on its own.
+   *
+   * Idempotent: disposing twice is not an error.
+   */
+  dispose(): void {
+    if (this.cleanupTimer !== null) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+    this.clearAll();
   }
 
   /**
@@ -43,9 +67,7 @@ export class ThreadManager {
     personaId: string,
     metadata: Record<string, unknown> = {}
   ): ConversationThread {
-    if (!this.config.enabled) {
-      throw new Error('Threading is disabled');
-    }
+    this.requireEnabled();
 
     const thread: ConversationThread = {
       id: randomUUID(),
@@ -316,6 +338,12 @@ export class ThreadManager {
     };
   }
 
+  private requireEnabled(): void {
+    if (!this.config.enabled) {
+      throw new Error('Threading is disabled');
+    }
+  }
+
   /**
    * Evict oldest thread for a persona
    */
@@ -336,12 +364,16 @@ export class ThreadManager {
    */
   private startCleanupTimer(): void {
     // Run every 5 minutes
-    setInterval(
+    const timer = setInterval(
       () => {
         this.cleanupInactiveThreads();
       },
       5 * 60 * 1000
     );
+
+    // A housekeeping timer must never be the reason a process stays alive.
+    timer.unref?.();
+    this.cleanupTimer = timer;
   }
 
   /**
@@ -368,13 +400,13 @@ export class ThreadManager {
     threadIds: string[],
     newThreadMetadata: Record<string, unknown> = {}
   ): ConversationThread | null {
-    if (threadIds.length === 0) return null;
-
-    const threads = threadIds
+    // A thread named twice is merged once, not with its own copy.
+    const threads = [...new Set(threadIds)]
       .map((id) => this.threads.get(id))
       .filter((t): t is ConversationThread => t !== undefined);
 
     if (threads.length === 0) return null;
+    this.requireEnabled();
 
     // All threads must belong to same persona
     const personaId = threads[0].personaId;
@@ -382,26 +414,27 @@ export class ThreadManager {
       throw new Error('Cannot merge threads from different personas');
     }
 
-    // Create new merged thread
-    const mergedThread = this.createThread(personaId, newThreadMetadata);
-
-    // Combine all messages in chronological order
+    // Chronological; a stable sort keeps simultaneous messages in thread order.
     const allMessages = threads.flatMap((t) => t.messages);
     allMessages.sort((a, b) => a.timestamp - b.timestamp);
+    if (allMessages.length > this.config.maxMessagesPerThread) {
+      throw new Error(
+        `Merging these threads would hold ${allMessages.length} messages; maxMessagesPerThread is ${this.config.maxMessagesPerThread}`
+      );
+    }
+
+    // The sources go first: created while they still counted, the merged
+    // thread pushed the persona over maxThreads and evicted a thread nobody
+    // asked to touch.
+    for (const thread of threads) {
+      this.deleteThread(thread.id);
+    }
+
+    const mergedThread = this.createThread(personaId, newThreadMetadata);
     mergedThread.messages = allMessages;
-
-    // Combine tags
-    const allTags = new Set(threads.flatMap((t) => t.tags));
-    mergedThread.tags = Array.from(allTags);
-
-    // Update timestamps
+    mergedThread.tags = Array.from(new Set(threads.flatMap((t) => t.tags)));
     mergedThread.startTime = Math.min(...threads.map((t) => t.startTime));
     mergedThread.lastActivity = Math.max(...threads.map((t) => t.lastActivity));
-
-    // Delete original threads
-    for (const threadId of threadIds) {
-      this.deleteThread(threadId);
-    }
 
     return mergedThread;
   }
@@ -414,9 +447,25 @@ export class ThreadManager {
     splitIndex: number
   ): [ConversationThread, ConversationThread] | null {
     const thread = this.threads.get(threadId);
-    if (!thread || splitIndex <= 0 || splitIndex >= thread.messages.length) {
+    if (
+      !thread ||
+      !Number.isInteger(splitIndex) ||
+      splitIndex <= 0 ||
+      splitIndex >= thread.messages.length
+    ) {
       return null;
     }
+    this.requireEnabled();
+
+    // One thread becomes two: at capacity that would evict a thread nobody
+    // named, so it is refused instead.
+    const held = this.personaThreads.get(thread.personaId)?.size ?? 0;
+    if (held + 1 > this.config.maxThreads) {
+      throw new Error(
+        `Splitting this thread would give persona "${thread.personaId}" ${held + 1} threads; maxThreads is ${this.config.maxThreads}`
+      );
+    }
+    this.deleteThread(threadId);
 
     // Create first thread (messages before split)
     const thread1 = this.createThread(thread.personaId, {
@@ -438,9 +487,6 @@ export class ThreadManager {
     thread2.tags = [...thread.tags];
     thread2.startTime = thread2.messages[0].timestamp;
     thread2.lastActivity = thread.lastActivity;
-
-    // Delete original thread
-    this.deleteThread(threadId);
 
     return [thread1, thread2];
   }

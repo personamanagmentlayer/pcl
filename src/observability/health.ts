@@ -11,6 +11,8 @@
  * @version 1.0.0
  */
 
+import { packageVersion } from '../package-version.js';
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPES
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -107,7 +109,7 @@ export class HealthAggregator {
       status,
       timestamp: new Date().toISOString(),
       uptime: Math.floor((Date.now() - this.startTime) / 1000),
-      version: process.env.npm_package_version || '1.0.0',
+      version: packageVersion(),
       components,
     };
   }

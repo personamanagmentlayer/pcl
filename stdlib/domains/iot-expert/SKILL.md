@@ -6,6 +6,7 @@ description: >-
   the user mentions embedded, edge computing, MQTT, sensors, or firmware, or when the task
   involves IoT Architecture, IoT Protocols, Embedded Systems, or Device Design.
 category: domains
+license: Apache-2.0
 tags: [iot, embedded, edge-computing, mqtt, sensors, firmware]
 allowed-tools:
   - Read

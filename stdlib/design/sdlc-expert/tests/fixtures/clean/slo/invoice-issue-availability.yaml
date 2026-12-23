@@ -1,0 +1,15 @@
+apiVersion: openslo/v1
+kind: SLO
+metadata:
+  name: invoice-issue-availability
+spec:
+  service: invoice-service
+  description: >-
+    Measured at the load balancer, not in the application. Target derived from a
+    measured 99.2% over the 28 days to 2026-03-31, then set slightly better.
+  budgetingMethod: Occurrences
+  timeWindow:
+    - duration: 28d
+      isRolling: true
+  objectives:
+    - target: 0.995

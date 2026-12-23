@@ -2,8 +2,14 @@
  * Response helper utilities
  */
 
+import { STATUS_CODES } from 'node:http';
+import { context, trace } from '@opentelemetry/api';
 import type { Response } from 'express';
-import type { APISuccess, APIError } from '../types/response.js';
+import type {
+  APIError,
+  APIErrorDetail,
+  APISuccess,
+} from '../types/response.js';
 
 /**
  * Send a success response
@@ -20,6 +26,80 @@ export function sendSuccess<T>(
   res.status(statusCode).json(response);
 }
 
+/** `NOT_FOUND` → `/errors/not-found`: one spelling for every route. */
+export function problemType(code: string): string {
+  return `/errors/${code.toLowerCase().replace(/_/g, '-')}`;
+}
+
+function activeTrace(): { traceId?: string; spanId?: string } {
+  const span = trace.getSpan(context.active());
+  if (!span) return {};
+  const { traceId, spanId } = span.spanContext();
+  return trace.isSpanContextValid(span.spanContext())
+    ? { traceId, spanId }
+    : {};
+}
+
+/** The request path, never its query: a query can carry a token. */
+function instanceOf(res: Response): string {
+  const url = res.req?.originalUrl ?? res.req?.url ?? '';
+  const path = url.split('?')[0] ?? '';
+  return path === '' ? '/' : path;
+}
+
+/**
+ * The one way an HTTP error leaves this server: a problem document (RFC 9457,
+ * formerly 7807), `application/problem+json`, with `type`, `title`, `status`,
+ * `detail`, `instance` and — when a span is active — `traceId`.
+ *
+ * `detail` is the caller's fixed sentence: never an exception's message, which
+ * can quote a path, a driver error or the request itself.
+ */
+export function sendProblem(
+  res: Response,
+  status: number,
+  code: string,
+  detail: string,
+  options: {
+    readonly details?: readonly APIErrorDetail[];
+    /** Extension members specific to the route, under `error`. */
+    readonly extensions?: Readonly<Record<string, unknown>>;
+    /**
+     * False leaves `error.timestamp` out: for a route whose refusals must be
+     * byte-identical so that one cannot be told from another (the execution
+     * route answers an unlisted target exactly as an unknown one).
+     */
+    readonly timestamp?: boolean;
+  } = {}
+): void {
+  const members = {
+    type: problemType(code),
+    title: STATUS_CODES[status] ?? 'Error',
+    status,
+    detail,
+    instance: instanceOf(res),
+    ...activeTrace(),
+  };
+  const body: APIError = {
+    ...members,
+    success: false,
+    error: {
+      ...options.extensions,
+      ...members,
+      code,
+      message: detail,
+      ...(options.details !== undefined && {
+        details: [...options.details],
+      }),
+      ...(options.timestamp !== false && {
+        timestamp: new Date().toISOString(),
+      }),
+    },
+  };
+  // Set before `json()`, which keeps a Content-Type already set.
+  res.status(status).type('application/problem+json').json(body);
+}
+
 /**
  * Send an error response
  */
@@ -30,16 +110,7 @@ export function sendError(
   statusCode: number = 500,
   details?: { field?: string; message: string }[]
 ): void {
-  const response: APIError = {
-    success: false,
-    error: {
-      code,
-      message,
-      details,
-      timestamp: new Date().toISOString(),
-    },
-  };
-  res.status(statusCode).json(response);
+  sendProblem(res, statusCode, code, message, { details });
 }
 
 /**

@@ -11,10 +11,14 @@ import {
   saveConfig,
   initConfigDir,
   hasConfig,
+  resolveUserPath,
   type CLIConfig,
   type BackendConfig,
 } from '../../config/registry';
-import { createBackend } from '../../config/registry';
+import {
+  createBackendFromConfig,
+  redactedDriverMessage,
+} from '../../config/registry';
 import {
   formatSuccess,
   formatError,
@@ -24,7 +28,7 @@ import {
 import { chalk } from '../../utils/colors';
 
 export interface InitOptions {
-  backend: 'memory' | 'json-file' | 'sqlite' | 'postgres';
+  backend: BackendConfig['type'];
   scope?: 'global' | 'local';
   // JSON file / SQLite options
   db?: string;
@@ -33,8 +37,14 @@ export interface InitOptions {
   port?: number;
   database?: string;
   user?: string;
-  password?: string;
-  max?: number;
+  // No password: it is read from PCL_REGISTRY_PASSWORD when the backend
+  // connects, never taken as an argument nor written to the configuration.
+  /** PostgreSQL: the connection pool's size (`--pool-size`). */
+  poolSize?: number;
+  /** MongoDB: the connection string, without credentials (`--uri`). */
+  uri?: string;
+  /** MongoDB: the prefix of its collection names (`--collection-prefix`). */
+  collectionPrefix?: string;
   // General options
   force?: boolean;
 }
@@ -80,25 +90,45 @@ export async function initCommand(options: InitOptions): Promise<void> {
       },
     };
 
-    // Test backend connection
+    // Test the backend this command is about to save. `createBackend('local')`
+    // read the configuration already on disk — or the default JSON file — so
+    // a PostgreSQL setup was "tested" against a JSON file and saved untried.
     console.log(`Testing ${backend} backend connection...`);
-    const testBackend = await createBackend('local');
+    const testBackend = await createBackendFromConfig(backendConfig);
     const connectResult = await testBackend.connect();
 
     if (!connectResult.ok) {
       console.error(formatError('Failed to connect to backend'));
-      console.error(connectResult.error.message);
+      console.error(redactedDriverMessage(connectResult.error.message));
       process.exit(1);
     }
 
     console.log(formatSuccess('Backend connection successful'));
 
-    // Run migrations if needed
-    console.log('Running database migrations...');
-    // Test database connection
-    console.log('Testing database connection...');
-    // Migration is handled automatically during backend initialization
-    console.log(formatSuccess('Database migrations complete'));
+    // What the connection just did to the schema, said per backend: this
+    // command used to print "Database migrations complete" for every backend
+    // while none of them applied any schema.
+    if (backend === 'sqlite') {
+      console.log(
+        formatSuccess(
+          'SQLite schema in place (applied on connect if the database had none)'
+        )
+      );
+    } else if (backend === 'postgres') {
+      console.log(
+        formatWarning(
+          'The PostgreSQL schema is not applied by this command: run ' +
+            'scripts/migrations/postgresql/001_initial_schema.sql, then ' +
+            '003_object_access.sql and 005_artifact_stars.sql, against the ' +
+            'database; connecting refuses ' +
+            'a database at any other schema version'
+        )
+      );
+    } else if (backend === 'mongodb') {
+      console.log(
+        formatSuccess('MongoDB indexes in place (applied on connect)')
+      );
+    }
 
     // Close test connection
     await testBackend.disconnect();
@@ -131,9 +161,15 @@ export async function initCommand(options: InitOptions): Promise<void> {
  * Build backend configuration from options
  */
 function buildBackendConfig(
-  backend: 'memory' | 'json-file' | 'sqlite' | 'postgres',
+  backend: BackendConfig['type'],
   options: InitOptions
 ): BackendConfig {
+  // Stored absolute: a relative path was resolved again against every later
+  // command's working directory, and `~` was taken literally.
+  const db =
+    options.db === undefined
+      ? undefined
+      : resolveUserPath(options.db, process.cwd());
   switch (backend) {
     case 'memory':
       return { type: 'memory' };
@@ -142,7 +178,7 @@ function buildBackendConfig(
       const defaultPath = join(homedir(), '.pcl', 'registry.json');
       return {
         type: 'json-file',
-        filePath: options.db || defaultPath,
+        filePath: db ?? defaultPath,
         pretty: true,
         autoSave: true,
       };
@@ -152,7 +188,7 @@ function buildBackendConfig(
       const defaultPath = join(homedir(), '.pcl', 'registry.db');
       return {
         type: 'sqlite',
-        path: options.db || defaultPath,
+        path: db ?? defaultPath,
       };
     }
 
@@ -169,8 +205,24 @@ function buildBackendConfig(
         port: options.port || 5432,
         database: options.database,
         user: options.user || 'pcl_user',
-        password: options.password || '',
-        max: options.max || 20,
+        max: options.poolSize ?? 20,
+      };
+    }
+
+    case 'mongodb': {
+      if (!options.uri || !options.database) {
+        throw new Error(
+          'MongoDB backend requires --uri and --database options'
+        );
+      }
+      return {
+        type: 'mongodb',
+        uri: options.uri,
+        database: options.database,
+        ...(options.user !== undefined ? { user: options.user } : {}),
+        ...(options.collectionPrefix !== undefined
+          ? { collectionPrefix: options.collectionPrefix }
+          : {}),
       };
     }
 

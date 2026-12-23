@@ -7,6 +7,7 @@ description: >-
   mentions BI, data warehousing, star or snowflake schemas, OLAP cubes, ETL/ELT pipelines,
   dashboards, KPIs, or analytical reporting.
 category: domains
+license: Apache-2.0
 tags:
   [
     bi,

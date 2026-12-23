@@ -81,7 +81,9 @@ console.log('example');
         },
       }),
     };
-    vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+    vi.mocked(SkillCompiler).mockImplementation(function () {
+      return mockCompiler as any;
+    });
   });
 
   afterEach(() => {
@@ -114,7 +116,9 @@ console.log('example');
           skill: null,
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await expect(skillLintCommand('/path/to/skill.md', {})).rejects.toThrow(
         'process.exit(1)'
@@ -223,7 +227,9 @@ console.log('example');
           },
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await skillLintCommand('/path/to/skill.md', {});
 
@@ -247,7 +253,9 @@ console.log('example');
           },
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await skillLintCommand('/path/to/skill.md', {});
 
@@ -273,7 +281,9 @@ console.log('example');
           },
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await skillLintCommand('/path/to/skill.md', {});
 
@@ -297,7 +307,9 @@ console.log('example');
           },
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await expect(skillLintCommand('/path/to/skill.md', {})).rejects.toThrow(
         'process.exit(1)'
@@ -332,7 +344,9 @@ console.log('example');
           },
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await skillLintCommand('/path/to/skill.md', {});
 
@@ -356,7 +370,9 @@ console.log('example');
           },
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await skillLintCommand('/path/to/skill.md', {});
 
@@ -387,7 +403,9 @@ console.log('example');
           },
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await skillLintCommand('/path/to/skill.md', {});
 
@@ -510,7 +528,9 @@ console.log('example');
           },
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await skillLintCommand('/path/to/skill.md', {});
 
@@ -623,7 +643,9 @@ console.log('example');
           },
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await skillLintCommand('/path/to/skill.md', {});
 
@@ -655,7 +677,9 @@ console.log('example');
           },
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await skillLintCommand('/path/to/skill.md', {});
 
@@ -715,7 +739,9 @@ console.log('example');
           },
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await skillLintCommand('/path/to/skill.md', { strict: true });
 

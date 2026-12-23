@@ -1,174 +1,129 @@
 /**
  * Authentication controller
+ *
+ * Built over the account service of one server (ADR-065).
  */
 
 import type { Request, Response, NextFunction } from 'express';
 import {
+  DeleteAccountSchema,
   RegisterSchema,
   LoginSchema,
   RefreshTokenSchema,
 } from '../schemas/auth.schema.js';
+import type { AccountService } from '../services/auth.service.js';
 import {
-  registerUser,
-  loginUser,
-  refreshAccessToken,
-  logoutUser,
-  getUserById,
-} from '../services/auth.service.js';
-import { sendSuccess, sendValidationError } from '../utils/response.js';
+  sendSuccess,
+  sendUnauthorized,
+  sendValidationError,
+} from '../utils/response.js';
 import { ZodError } from 'zod';
 
-/**
- * Register a new user
- * POST /auth/register
- */
-export async function register(
+type Handler = (
   req: Request,
   res: Response,
   next: NextFunction
-): Promise<void> {
-  try {
-    // Validate request body
-    const input = RegisterSchema.parse(req.body);
+) => Promise<void>;
 
-    // Register user
-    const authResponse = await registerUser(input);
-
-    // Send success response
-    sendSuccess(res, authResponse, 201);
-  } catch (error) {
-    if (error instanceof ZodError) {
-      sendValidationError(
-        res,
-        error.issues.map((err) => ({
-          field: err.path.join('.'),
-          message: err.message,
-        }))
-      );
-      return;
-    }
-    next(error);
-  }
+export interface AuthController {
+  /** POST /auth/register */
+  readonly register: Handler;
+  /** POST /auth/login */
+  readonly login: Handler;
+  /** POST /auth/refresh */
+  readonly refresh: Handler;
+  /** POST /auth/logout */
+  readonly logout: Handler;
+  /** GET /auth/me */
+  readonly me: Handler;
+  /** DELETE /auth/me */
+  readonly deleteMe: Handler;
 }
 
-/**
- * Login user
- * POST /auth/login
- */
-export async function login(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    // Validate request body
-    const input = LoginSchema.parse(req.body);
-
-    // Login user
-    const authResponse = await loginUser(input);
-
-    // Send success response
-    sendSuccess(res, authResponse, 200);
-  } catch (error) {
-    if (error instanceof ZodError) {
-      sendValidationError(
-        res,
-        error.issues.map((err) => ({
-          field: err.path.join('.'),
-          message: err.message,
-        }))
-      );
-      return;
-    }
-    next(error);
+/** A body that failed its schema is a 400 naming each field; anything else goes on. */
+function validationOr(error: unknown, res: Response, next: NextFunction): void {
+  if (error instanceof ZodError) {
+    sendValidationError(
+      res,
+      error.issues.map((err) => ({
+        field: err.path.join('.'),
+        message: err.message,
+      }))
+    );
+    return;
   }
+  next(error);
 }
 
-/**
- * Refresh access token
- * POST /auth/refresh
- */
-export async function refresh(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    // Validate request body
-    const { refreshToken } = RefreshTokenSchema.parse(req.body);
+export function createAuthController(accounts: AccountService): AuthController {
+  return {
+    async register(req, res, next) {
+      try {
+        const input = RegisterSchema.parse(req.body);
+        sendSuccess(res, await accounts.registerUser(input), 201);
+      } catch (error) {
+        validationOr(error, res, next);
+      }
+    },
 
-    // Refresh token
-    const authResponse = await refreshAccessToken(refreshToken);
+    async login(req, res, next) {
+      try {
+        const input = LoginSchema.parse(req.body);
+        sendSuccess(res, await accounts.loginUser(input), 200);
+      } catch (error) {
+        validationOr(error, res, next);
+      }
+    },
 
-    // Send success response
-    sendSuccess(res, authResponse, 200);
-  } catch (error) {
-    if (error instanceof ZodError) {
-      sendValidationError(
-        res,
-        error.issues.map((err) => ({
-          field: err.path.join('.'),
-          message: err.message,
-        }))
-      );
-      return;
-    }
-    next(error);
-  }
-}
+    async refresh(req, res, next) {
+      try {
+        const { refreshToken } = RefreshTokenSchema.parse(req.body);
+        sendSuccess(res, await accounts.refreshAccessToken(refreshToken), 200);
+      } catch (error) {
+        validationOr(error, res, next);
+      }
+    },
 
-/**
- * Logout user
- * POST /auth/logout
- */
-export async function logout(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    // User must be authenticated
-    if (!req.user) {
-      res
-        .status(401)
-        .json({ success: false, error: 'Authentication required' });
-      return;
-    }
+    async logout(req, res, next) {
+      try {
+        if (!req.user) {
+          sendUnauthorized(res, 'Authentication required');
+          return;
+        }
+        // Every refresh session of the account is revoked.
+        await accounts.logoutUser(req.user.sub);
+        sendSuccess(res, { message: 'Logged out successfully' }, 200);
+      } catch (error) {
+        next(error);
+      }
+    },
 
-    // Logout user (invalidate refresh tokens)
-    await logoutUser(req.user.sub);
+    async me(req, res, next) {
+      try {
+        if (!req.user) {
+          sendUnauthorized(res, 'Authentication required');
+          return;
+        }
+        sendSuccess(res, await accounts.getUserById(req.user.sub), 200);
+      } catch (error) {
+        next(error);
+      }
+    },
 
-    // Send success response
-    sendSuccess(res, { message: 'Logged out successfully' }, 200);
-  } catch (error) {
-    next(error);
-  }
-}
-
-/**
- * Get current user profile
- * GET /auth/me
- */
-export async function me(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    // User must be authenticated
-    if (!req.user) {
-      res
-        .status(401)
-        .json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    // Get user profile
-    const user = await getUserById(req.user.sub);
-
-    // Send success response
-    sendSuccess(res, user, 200);
-  } catch (error) {
-    next(error);
-  }
+    async deleteMe(req, res, next) {
+      try {
+        if (!req.user) {
+          sendUnauthorized(res, 'Authentication required');
+          return;
+        }
+        // The password again: a stolen access token alone must not erase
+        // an account.
+        const { password } = DeleteAccountSchema.parse(req.body);
+        await accounts.deleteUser(req.user.sub, password);
+        sendSuccess(res, { message: 'Account deleted' }, 200);
+      } catch (error) {
+        validationOr(error, res, next);
+      }
+    },
+  };
 }

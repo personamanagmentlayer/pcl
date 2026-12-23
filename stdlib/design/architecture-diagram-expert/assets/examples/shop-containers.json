@@ -1,0 +1,112 @@
+{
+  "title": "Shop — container view",
+  "question": "Which deployable units make up the Shop, and how does an order flow between them?",
+  "audience": "Engineering, on-call",
+  "level": "container",
+  "direction": "LR",
+  "owner": "platform-architecture",
+  "version": "1.2.0",
+  "updated": "2026-10-18",
+  "status": "current",
+  "elements": [
+    {
+      "id": "customer",
+      "kind": "person",
+      "name": "Customer",
+      "description": "Buys products online"
+    },
+    {
+      "id": "shop",
+      "kind": "system",
+      "name": "Shop",
+      "description": "Online store"
+    },
+    {
+      "id": "web",
+      "kind": "container",
+      "name": "Web App",
+      "technology": "Next.js",
+      "description": "Catalogue, cart and checkout UI",
+      "parent": "shop"
+    },
+    {
+      "id": "api",
+      "kind": "container",
+      "name": "Orders API",
+      "technology": "Go",
+      "description": "Validates and places orders",
+      "parent": "shop"
+    },
+    {
+      "id": "db",
+      "kind": "database",
+      "name": "Orders DB",
+      "technology": "PostgreSQL 17",
+      "description": "Orders and order lines",
+      "parent": "shop"
+    },
+    {
+      "id": "bus",
+      "kind": "queue",
+      "name": "Order events",
+      "technology": "Kafka",
+      "description": "OrderPlaced, OrderPaid",
+      "parent": "shop"
+    },
+    {
+      "id": "worker",
+      "kind": "container",
+      "name": "Fulfilment Worker",
+      "technology": "Go",
+      "description": "Reserves stock, books shipping",
+      "parent": "shop"
+    },
+    {
+      "id": "pay",
+      "kind": "system",
+      "external": true,
+      "name": "Payment Provider",
+      "description": "Card payments"
+    }
+  ],
+  "relations": [
+    {
+      "from": "customer",
+      "to": "web",
+      "label": "Browses and orders using",
+      "technology": "HTTPS"
+    },
+    {
+      "from": "web",
+      "to": "api",
+      "label": "Places orders",
+      "technology": "HTTPS/JSON"
+    },
+    {
+      "from": "api",
+      "to": "db",
+      "label": "Reads and writes orders",
+      "technology": "SQL/TLS"
+    },
+    {
+      "from": "api",
+      "to": "pay",
+      "label": "Authorises payment",
+      "technology": "HTTPS/REST"
+    },
+    {
+      "from": "api",
+      "to": "bus",
+      "label": "Publishes OrderPlaced",
+      "technology": "Kafka/TLS",
+      "interaction": "async"
+    },
+    {
+      "from": "bus",
+      "to": "worker",
+      "label": "Delivers OrderPlaced",
+      "technology": "Kafka/TLS",
+      "interaction": "async"
+    }
+  ]
+}

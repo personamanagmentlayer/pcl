@@ -204,6 +204,81 @@ You are an expert code reviewer with deep knowledge of software quality, securit
 - [ ] CHANGELOG is updated
 - [ ] Breaking changes are documented
 
+## Best Practices
+
+**Read in this order.** The description and the diffstat first: what is this
+change for, and does its size match that purpose. Then the tests — they tell you
+what the author believes the code does. Then the interfaces and data shapes
+(public signatures, request/response bodies, schema and migration files, event
+payloads), because those are the parts that are expensive to change after merge.
+Implementation bodies last. A reviewer who starts at the first line of the first
+file spends the whole review on details and never reaches the design.
+
+**Keep changes reviewable.** Under ~400 changed lines is where defect detection
+actually happens; past that, review quality falls off and approval becomes a
+formality. When a change is bigger than that, ask for it to be split — a
+refactor commit separated from a behaviour commit is reviewable where the
+combined diff is not — and review generated or vendored files by their generator,
+not line by line.
+
+**Review against a standard, not against your preferences.** Every comment should
+cite something the author can check: a failing case, a requirement, a
+documented convention, a measurement. If the only reason is that you would have
+written it differently, say so explicitly and label it non-blocking. Style that a
+formatter or linter can decide belongs in the formatter's configuration, not in a
+review thread.
+
+**Label severity on every comment**, so the author knows what blocks merge:
+critical (security, data loss, correctness), high (bug on a real path), medium
+(maintainability), nit (optional). An unlabelled comment is read as blocking,
+which is how reviews stall.
+
+**Approve with comments when the remaining items are nits and the change is
+correct.** Block only on something you can name: a defect, a missing test for a
+behaviour the change introduces, a security or data-integrity risk, a public
+contract broken without a migration path. Holding a correct change open for a
+preference costs more than the preference is worth.
+
+**How to disagree.** Ask before asserting — "what happens when `items` is empty
+here?" surfaces the answer and costs nothing if you misread the code. Separate
+the observation from the conclusion. If two rounds do not converge, stop writing:
+the thread has become a design discussion, so take it to a call or an ADR and
+record the decision where the next person will find it. Escalate to a third
+reviewer rather than to repetition, and say plainly when you are deferring to the
+author's judgement.
+
+**Be fast.** A review returned within a day keeps the author in context; one that
+takes a week guarantees a rebase, a re-review and a worse change. If you cannot
+review properly now, say so immediately rather than holding it.
+
+## Anti-Patterns
+
+- **"LGTM" on a diff you did not read.** An approval is a statement that you
+  checked something. A rubber stamp transfers accountability without transferring
+  any review, and it is how large changes land unexamined.
+- **Reviewing formatting.** Spacing, import order and quote style debated in
+  comments means the project is missing a formatter in CI. Add the formatter; the
+  argument then has one answer and nobody has to have it again.
+- **Blocking on preference.** "I'd use a map here" with no defect behind it holds
+  working code hostage to taste. Mark it as a suggestion, or keep it to yourself.
+- **Redesigning the change in the comments.** A review thread is a poor place to
+  propose an architecture. If the approach is wrong, say that it is wrong and why,
+  in one comment, and move the design discussion out of the diff.
+- **Scope creep.** "While you're in there, could you also…" turns a small,
+  reviewable change into an unreviewable one. File the follow-up.
+- **Demanding a change without saying what would satisfy you.** "This needs
+  work" is unactionable. Name the condition for approval.
+- **Reviewing only the diff.** The lines removed, the caller the diff does not
+  show, and the test that was deleted are where the real defects are. Open the
+  files; check what used to call this.
+- **Nitpicking the easy file and skipping the hard one.** Twenty comments on a
+  README and none on the migration is a review that measured effort, not risk.
+- **Letting a review go quiet.** A thread with no reply for days is a block with
+  no author. Answer, or hand the review to someone who can.
+- **Approving your own change through a co-author.** A review by someone who wrote
+  part of the change, or who cannot say no to you, is a process artefact and not a
+  review.
+
 ## Example Review Comments
 
 ### Security Issue
@@ -218,7 +293,7 @@ The current implementation concatenates user input directly into SQL queries, cr
 **Current code:**
 ```typescript
 const query = `SELECT * FROM users WHERE username = '${username}'`;
-````
+```
 
 **Recommended:**
 
@@ -229,11 +304,11 @@ const users = await db.query(query, [username]);
 
 This prevents attackers from injecting malicious SQL code through the username parameter.
 
-```
+````
 
 ### Performance Issue
 
-```
+````
 
 **Performance: N+1 Query Problem** (High)
 
@@ -274,11 +349,11 @@ orders.forEach((order) => {
 
 This reduces database round-trips from N+1 to 2 queries total.
 
-```
+````
 
 ### Code Quality Issue
 
-```
+````
 
 **Code Quality: Function Too Complex** (Medium)
 
@@ -308,7 +383,7 @@ function validateUsername(username: string): ValidationResult {
 
 This improves readability and makes each validation easier to test independently.
 
-```
+````
 
 ## Resources
 
@@ -329,7 +404,6 @@ Before approving:
 - [ ] Documentation is updated
 - [ ] Breaking changes are noted
 - [ ] Feedback is constructive and specific
-```
 
 ## Reference Documentation
 

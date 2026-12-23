@@ -1,0 +1,41 @@
+# RAG architecture — ingestion and serving
+direction: right
+title: |md
+  ## Knowledge assistant — RAG architecture
+  How are documents ingested, and how is an answer grounded?
+| {near: top-center}
+
+classes: {
+  store: {shape: cylinder}
+  model: {shape: hexagon}
+  numbered: {style.font-color: "#1F2937"}
+}
+
+user: "Employee\n[Person]" {shape: person}
+sources: "Document sources\n[SharePoint, Confluence, PDFs]" {shape: page}
+
+ingestion: "Ingestion pipeline [batch, hourly]" {
+  style.stroke-dash: 4
+  parse: "Parse + chunk\n[Container: Python]"
+  embed: "Embed chunks\n[Container]"
+}
+serving: "Serving [online]" {
+  style.stroke-dash: 4
+  app: "Chat API\n[Container: FastAPI]"
+  guard: "Guardrails\n[PII + policy filter]" {shape: diamond}
+}
+vec: "Vector index\n[pgvector]" {class: store}
+emb: "Embedding model\n[External API]" {class: model}
+llm: "LLM\n[External API]" {class: model}
+log: "Prompt/answer log\n[evaluation store]" {class: store}
+
+sources -> ingestion.parse: "1a. Pull changed docs [Graph API]"
+ingestion.parse -> ingestion.embed: "1b. Chunks"
+ingestion.embed -> emb: "1c. Create embeddings [HTTPS]"
+ingestion.embed -> vec: "1d. Upsert vectors + metadata [SQL]"
+user -> serving.app: "2. Ask question [HTTPS]"
+serving.app -> emb: "3. Embed query [HTTPS]"
+serving.app -> vec: "4. Top-k semantic search [SQL]"
+serving.app -> serving.guard: "5. Prompt + retrieved context"
+serving.guard -> llm: "6. Grounded prompt [HTTPS]"
+serving.app -> log: "7. Log prompt, sources, answer" {style.stroke-dash: 3}

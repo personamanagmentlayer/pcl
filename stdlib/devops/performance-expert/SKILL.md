@@ -6,6 +6,7 @@ description: >-
   user mentions optimization, profiling, benchmarking, or scalability, or when the task
   involves Performance Fundamentals, Optimization Areas, Profiling Tools, or General.
 category: devops
+license: Apache-2.0
 tags: [performance, optimization, profiling, benchmarking, scalability]
 allowed-tools:
   - Read

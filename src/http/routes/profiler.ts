@@ -17,12 +17,8 @@ import {
   formatBytes,
   formatDuration,
 } from '../../observability/profiler.js';
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              STATE
-// ═══════════════════════════════════════════════════════════════════════════════
-
-let isProfilerRunning = false;
+import { sendOperationalFailure } from '../utils/route-error.js';
+import { sendProblem } from '../utils/response.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -35,6 +31,9 @@ export function createProfilerRoute(): Router {
   const router = Router();
   const profiler = getProfiler();
 
+  // Per-router state: two routers in one process must not share a flag.
+  let isProfilerRunning = false;
+
   /**
    * POST /profiler/start
    * Start CPU profiling
@@ -42,13 +41,12 @@ export function createProfilerRoute(): Router {
   router.post('/start', (req: Request, res: Response): void => {
     try {
       if (isProfilerRunning) {
-        res.status(400).json({
-          success: false,
-          error: {
-            message: 'Profiler already running',
-            code: 'PROFILER_ALREADY_RUNNING',
-          },
-        });
+        sendProblem(
+          res,
+          400,
+          'PROFILER_ALREADY_RUNNING',
+          'Profiler already running'
+        );
         return;
       }
 
@@ -63,13 +61,13 @@ export function createProfilerRoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'PROFILER_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'PROFILER_ERROR',
+        'The profiler operation could not be completed',
+        error
+      );
     }
   });
 
@@ -80,13 +78,7 @@ export function createProfilerRoute(): Router {
   router.post('/stop', (req: Request, res: Response): void => {
     try {
       if (!isProfilerRunning) {
-        res.status(400).json({
-          success: false,
-          error: {
-            message: 'Profiler not running',
-            code: 'PROFILER_NOT_RUNNING',
-          },
-        });
+        sendProblem(res, 400, 'PROFILER_NOT_RUNNING', 'Profiler not running');
         return;
       }
 
@@ -102,13 +94,13 @@ export function createProfilerRoute(): Router {
       });
     } catch (error) {
       isProfilerRunning = false;
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'PROFILER_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'PROFILER_ERROR',
+        'The profiler operation could not be completed',
+        error
+      );
     }
   });
 
@@ -134,13 +126,13 @@ export function createProfilerRoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'PROFILER_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'PROFILER_ERROR',
+        'The profiler operation could not be completed',
+        error
+      );
     }
   });
 
@@ -171,13 +163,13 @@ export function createProfilerRoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'PROFILER_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'PROFILER_ERROR',
+        'The profiler operation could not be completed',
+        error
+      );
     }
   });
 
@@ -197,13 +189,13 @@ export function createProfilerRoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'PROFILER_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'PROFILER_ERROR',
+        'The profiler operation could not be completed',
+        error
+      );
     }
   });
 
@@ -222,13 +214,13 @@ export function createProfilerRoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'PROFILER_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'PROFILER_ERROR',
+        'The profiler operation could not be completed',
+        error
+      );
     }
   });
 

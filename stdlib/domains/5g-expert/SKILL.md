@@ -7,6 +7,7 @@ description: >-
   slicing, NFV/SDN, MEC or multi-access edge computing, URLLC/eMBB/mMTC, RAN or core
   network design, or needs ultra-low-latency mobile network architecture.
 category: domains
+license: Apache-2.0
 tags:
   [5g, network-slicing, mec, edge-computing, nfv, sdn, iot, urllc, embb, mmtc]
 allowed-tools:

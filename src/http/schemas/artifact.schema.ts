@@ -3,6 +3,7 @@
  */
 
 import { z } from 'zod';
+import { artifactFilesProblem } from '../../registry/files.js';
 
 /**
  * Artifact type enumeration
@@ -68,6 +69,28 @@ export const ArtifactStatsSchema = z.object({
 export type ArtifactStats = z.infer<typeof ArtifactStatsSchema>;
 
 /**
+ * One file an artifact carries beside its source (ADR-067 D12): a pinned
+ * table its source names. Strict: exactly `path` and `text`.
+ */
+export const ArtifactFileSchema = z
+  .object({ path: z.string(), text: z.string() })
+  .strict();
+
+/**
+ * The files of an artifact or a version, held to the registry's one rule
+ * (`artifactFilesProblem`): at most 16, relative `.json` paths with no `..`,
+ * unique without regard to case, UTF-8 text of at most 256 KiB each and
+ * 1 MiB together. A refusal names the file, never its text.
+ */
+export const ArtifactFilesSchema = z
+  .array(ArtifactFileSchema)
+  .superRefine((files, context) => {
+    const problem = artifactFilesProblem(files);
+    if (problem !== null)
+      context.addIssue({ code: 'custom', message: problem });
+  });
+
+/**
  * Create artifact request schema
  */
 export const CreateArtifactSchema = z.object({
@@ -77,6 +100,7 @@ export const CreateArtifactSchema = z.object({
     .string()
     .min(10, 'Source code must be at least 10 characters')
     .max(100000, 'Source code must be at most 100KB'),
+  files: ArtifactFilesSchema.optional(),
   published: z.boolean().default(false),
 });
 
@@ -86,12 +110,17 @@ export type CreateArtifactInput = z.infer<typeof CreateArtifactSchema>;
  * Update artifact request schema
  */
 export const UpdateArtifactSchema = z.object({
-  metadata: ArtifactMetadataSchema.partial(),
+  // Optional, like every other field: a PATCH that only changes the source or
+  // the published flag carries no metadata, and the service already treats an
+  // absent `metadata` as "leave it alone".
+  metadata: ArtifactMetadataSchema.partial().optional(),
   source: z
     .string()
     .min(10, 'Source code must be at least 10 characters')
     .max(100000, 'Source code must be at most 100KB')
     .optional(),
+  /** The files to carry instead; `null` removes them (ADR-067 D12). */
+  files: ArtifactFilesSchema.nullable().optional(),
   published: z.boolean().optional(),
 });
 
@@ -105,6 +134,8 @@ export const ArtifactResponseSchema = z.object({
   type: ArtifactTypeSchema,
   metadata: ArtifactMetadataSchema,
   source: z.string(),
+  /** Absent when the artifact carries none. */
+  files: z.array(ArtifactFileSchema).optional(),
   stats: ArtifactStatsSchema,
   published: z.boolean(),
   authorId: z.string(),
@@ -127,14 +158,28 @@ export const ListArtifactsQuerySchema = z.object({
     .string()
     .transform((val) => val === 'true')
     .optional(),
+  /**
+   * Include artifacts whose current version is yanked (ADR-065). Refused
+   * unless `true` or `false`: a misspelt flag must not change what a
+   * listing shows.
+   */
+  includeYanked: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((val) => (val === undefined ? undefined : val === 'true')),
+  // `parseInt` truncates, so '1.5' and '20abc' would be accepted as 1 and 20.
+  // The shape is checked before the conversion: a malformed number is refused,
+  // never silently reinterpreted.
   limit: z
     .string()
     .default('20')
+    .refine((val) => /^\d+$/.test(val), 'Limit must be a whole number')
     .transform((val) => parseInt(val, 10))
     .pipe(z.number().int().min(1).max(100)),
   offset: z
     .string()
     .default('0')
+    .refine((val) => /^\d+$/.test(val), 'Offset must be a whole number')
     .transform((val) => parseInt(val, 10))
     .pipe(z.number().int().min(0)),
   sort: z
@@ -146,8 +191,7 @@ export const ListArtifactsQuerySchema = z.object({
       'stars:asc',
       'stars:desc',
     ])
-    .default('createdAt:desc')
-    .optional(),
+    .default('createdAt:desc'),
 });
 
 export type ListArtifactsQuery = z.infer<typeof ListArtifactsQuerySchema>;

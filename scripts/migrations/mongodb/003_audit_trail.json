@@ -1,0 +1,156 @@
+{
+  "version": 3,
+  "description": "PCL registry on MongoDB, schema version 3 (ADR-075): the indexes MongoDBBackend.connect() creates. Version 2 (002_accounts_and_yank.json) plus the audit collection; a database at version 1 or 2 is upgraded by connect(), which creates the new indexes and records version 3 — no document is rewritten. Retention is the registry manager's window (default 90 days), swept on every write and by purgeAudit, not a TTL index: a TTL fixes one window at creation, and the window is a setting. Collection names are suffixes of the configured prefix (default \"pcl_\").",
+  "collections": {
+    "artifacts": {
+      "indexes": [
+        {
+          "name": "slug_unique_live",
+          "key": {
+            "metadata.slug": 1
+          },
+          "unique": true,
+          "partialFilterExpression": {
+            "deleted": false,
+            "metadata.slug": {
+              "$type": "string"
+            }
+          }
+        },
+        {
+          "name": "type",
+          "key": {
+            "type": 1
+          }
+        },
+        {
+          "name": "tags",
+          "key": {
+            "metadata.tags": 1
+          }
+        },
+        {
+          "name": "skills",
+          "key": {
+            "metadata.skills": 1
+          }
+        },
+        {
+          "name": "author",
+          "key": {
+            "metadata.author": 1
+          }
+        },
+        {
+          "name": "organization",
+          "key": {
+            "metadata.organization": 1
+          }
+        },
+        {
+          "name": "visibility",
+          "key": {
+            "published": 1,
+            "deleted": 1
+          }
+        },
+        {
+          "name": "access_owner",
+          "key": {
+            "access.owner": 1
+          }
+        },
+        {
+          "name": "access_editors",
+          "key": {
+            "access.editors": 1
+          }
+        },
+        {
+          "name": "access_viewers",
+          "key": {
+            "access.viewers": 1
+          }
+        },
+        {
+          "name": "created",
+          "key": {
+            "createdAt": 1,
+            "_id": 1
+          }
+        }
+      ]
+    },
+    "versions": {
+      "indexes": [
+        {
+          "name": "artifact_version_unique",
+          "key": {
+            "artifactId": 1,
+            "version": 1
+          },
+          "unique": true
+        },
+        {
+          "name": "yanked",
+          "key": {
+            "yanked": 1
+          }
+        }
+      ]
+    },
+    "accounts": {
+      "indexes": [
+        {
+          "name": "username_unique",
+          "key": {
+            "usernameKey": 1
+          },
+          "unique": true
+        },
+        {
+          "name": "email_unique",
+          "key": {
+            "emailKey": 1
+          },
+          "unique": true
+        }
+      ]
+    },
+    "sessions": {
+      "indexes": [
+        {
+          "name": "account",
+          "key": {
+            "accountId": 1
+          }
+        }
+      ]
+    },
+    "audit": {
+      "indexes": [
+        {
+          "name": "at",
+          "key": {
+            "at": -1,
+            "_id": -1
+          }
+        },
+        {
+          "name": "artifact",
+          "key": {
+            "artifactId": 1,
+            "at": -1
+          }
+        },
+        {
+          "name": "principal",
+          "key": {
+            "principal": 1,
+            "at": -1
+          }
+        }
+      ]
+    }
+  }
+}

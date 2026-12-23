@@ -1,0 +1,24 @@
+@startuml
+' ArchiMate 3.2 layered view (PlantUML stdlib). ArchiMate 4 has been announced by The Open Group;
+' keep 3.2 until your modelling tool (e.g. Archi 5.10) supports 4.
+!include <archimate/Archimate>
+
+title Layered view — Order to cash: which applications and technology serve the process?
+
+Business_Actor(cust, "Customer")
+Business_Process(o2c, "Order to cash")
+Business_Service(ordering, "Online ordering")
+Application_Component(shop, "Shop")
+Application_Component(erp, "ERP")
+Application_Service(orderapi, "Order management service")
+Technology_Node(k8s, "Kubernetes platform")
+Technology_Node(dbsrv, "Managed PostgreSQL")
+
+Rel_Serving(ordering, cust, "serves")
+Rel_Realization(o2c, ordering, "realises")
+Rel_Serving(orderapi, o2c, "serves")
+Rel_Realization(shop, orderapi, "realises")
+Rel_Flow(shop, erp, "invoices")
+Rel_Serving(k8s, shop, "hosts")
+Rel_Serving(dbsrv, shop, "stores data")
+@enduml

@@ -1,24 +1,23 @@
-# PCL Skills CLI - Complete Usage Guide
-
-**Version**: 1.0.0
-**Status**: ✅ Production Ready
-
----
+# PCL Skills CLI — import, export, validate and inspect
 
 ## Overview
 
-The PCL Skills CLI provides comprehensive command-line tools for managing skills in both **Agent Skills** and **Claude Code** formats. Import, export, validate, list, and inspect skills with full compatibility across ecosystems.
+This page is the reference for the `pcl skill` commands that move a skill
+between formats and look at it: `import`, `export`, `convert`, `sync`,
+`validate`, `list`, `info`, `stats` and `report`. The other `pcl skill`
+commands are documented where they are used:
 
-### Key Features
+| Command                                                   | Documented in                                                                                         |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `install`                                                 | [Skills Integration Guide](SKILLS_INTEGRATION_GUIDE.md) — putting a skill where a persona can name it |
+| `create`, `wizard`, `lint`, `compile`, `optimize`, `test` | [Skill Authoring Guide](SKILL-AUTHORING-GUIDE.md)                                                     |
+| `publish`, `search`                                       | [Publishing a skill](SKILL-PUBLISHING.md)                                                             |
 
-- ✅ **Import** skills from Claude Code or Agent Skills sources
-- ✅ **Export** skills to SKILL.md format
-- ✅ **Validate** skills against specifications
-- ✅ **List** all discovered skills in your environment
-- ✅ **Info** detailed information about any skill
-- ✅ **Recursive** directory scanning
-- ✅ **100% Agent Skills compatible**
-- ✅ **95% Claude Code compatible**
+Every command, with its options, is listed on one page in the
+[quick reference](../quickref/SKILLS-CLI-QUICK-REF.md) and by `pcl help`.
+Which SKILL.md fields round-trip, and which PCL applies, is in
+[Claude Code compatibility](CLAUDE-CODE-COMPATIBILITY.md) and
+[Agent Skills compatibility](AGENT-SKILLS-COMPATIBILITY.md).
 
 ---
 
@@ -47,13 +46,17 @@ pcl skill import <source> [options]
 
 **Arguments**:
 
-- `<source>` - Path to SKILL.md file or directory
+- `<source>` - Path to a SKILL.md file, a `.pcl` skill, or a directory
 
 **Options**:
 
-- `-o, --output <dir>` - Output directory (default: `./skills`)
-- `--recursive` - Recursively scan directories for SKILL.md files
+- `-o, --output <dir|file.pcl>` - Output directory (default: `./skills`), or a `.pcl` file: one skill imported into a `skill` declaration
+- `--recursive` - Search a directory at every depth. Without it, a directory is searched in the skill layouts: `<dir>/<name>/SKILL.md`, `<dir>/<group>/<name>/SKILL.md` and a flat `<dir>/<name>.md`. A symbolic link to a directory is not followed, and a tree deeper than 64 levels is refused.
+- `--dry-run` - Print each file the import would write (new, unchanged, or replacing an existing file) and write nothing
 - `-v, --verbose` - Show detailed output
+
+Two skills of one directory that would import to the same path are refused; a
+failed skill makes the command exit 1 after the others are imported.
 
 **Examples**:
 
@@ -66,7 +69,20 @@ pcl skill import ~/.claude/skills/python-expert/SKILL.md -o ./skills/
 Import all Claude Code skills:
 
 ```bash
-pcl skill import ~/.claude/skills/ -o ./skills/ --recursive
+pcl skill import ~/.claude/skills/ -o ./skills/
+```
+
+Import every SKILL.md at any depth, checking first what would be written:
+
+```bash
+pcl skill import ~/work/skills/ -o ./skills/ --recursive --dry-run
+pcl skill import ~/work/skills/ -o ./skills/ --recursive
+```
+
+Import into a PCL declaration:
+
+```bash
+pcl skill import ~/.claude/skills/python-expert/SKILL.md -o skills/python-expert.skill.pcl
 ```
 
 Import with verbose output:
@@ -99,7 +115,8 @@ Importing c:\Users\...\python-expert\SKILL.md...
 
 ### `pcl skill export`
 
-Export a skill to SKILL.md format compatible with Claude Code and Agent Skills.
+Write a skill in one of three formats: a Claude Code SKILL.md, an Agent
+Skills SKILL.md, or a `.pcl` skill declaration.
 
 **Syntax**:
 
@@ -109,13 +126,36 @@ pcl skill export <source> [options]
 
 **Arguments**:
 
-- `<source>` - Path to SKILL.md file to export
+- `<source>` - A SKILL.md, or a `.pcl` file that declares exactly one skill
+  (it must pass `pcl check`)
 
 **Options**:
 
-- `-o, --output <path>` - Output file or directory
-- `--format <format>` - Output format: `claude-code`, `agentskills`, or `pcl` (default: `claude-code`)
-- `-v, --verbose` - Show detailed output
+- `-o, --output <path>` - Output file, or a directory: a SKILL.md is written to
+  `<dir>/<name>/SKILL.md`, a `.pcl` to `<dir>/<name>.pcl`
+- `-f, --format <format>` - `claude-code` (default), `agentskills` or `pcl`
+- `--validate` - Hold the written document to its format's specification and read it back before writing; on a failure nothing is written (exit 1)
+
+Every format carries every field of the skill: read back, the document is the
+skill it was written from.
+
+| Format        | Writes                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-code` | SKILL.md with Claude Code's frontmatter (`allowed-tools` as a list, `model`, `context`, `agent`, `hooks`, `user-invocable`); PCL's own fields in a trailing `<!-- PCL Metadata -->` comment                                                                                                                                                                                                                                                     |
+| `agentskills` | SKILL.md held to the Agent Skills specification's top-level keys: `name`, `description`, `license`, `compatibility`, `metadata` and `allowed-tools` (space-delimited). Version, category, complexity, author, dependencies, conflicts and free-form metadata go in `metadata`; Claude Code's settings too, as `claude-code.model`, `claude-code.context`, `claude-code.agent`, `claude-code.hooks` (JSON text) and `claude-code.user-invocable` |
+| `pcl`         | `skill <name> { … }` with `description`, `instructions`, `category`, `tools`, `dependencies`, `examples`, and every other SKILL.md field in [`frontmatter: { … }`](../reference/LANGUAGE.md#skill-frontmatter); hyphens in the name become underscores and come back on reading, and a name the identifier cannot say is kept in `frontmatter: { name: "…" }`                                                                                   |
+
+What a SKILL.md's own spelling would read back differently — whitespace
+around the instructions, an example appended under `## Examples`, a `.pcl`
+skill's `items`, `constraints { }` and `verify { }` — is recorded under
+`pcl.exact` and restored on reading, unless the field was edited in the
+SKILL.md since: then the edit wins.
+
+A skill the format cannot hold is refused, never bent: a name outside the
+Agent Skills rule (lowercase words joined by single hyphens, 64 characters at
+most), a description over 1024 characters, a tool with a space outside its
+parentheses for `agentskills`; free-form metadata that is not text, or named
+like a field of its own (`version`). Exit 1.
 
 **Examples**:
 
@@ -131,10 +171,17 @@ Export to specific directory:
 pcl skill export ./skills/python-expert/SKILL.md -o ~/.claude/skills/python-expert/
 ```
 
-Export with Agent Skills format:
+Export for Agent Skills, or as a PCL declaration:
 
 ```bash
-pcl skill export ./skills/python-expert/SKILL.md --format agentskills -o ./export/
+pcl skill export ./skills/python-expert/SKILL.md --format agentskills -o ~/.agentskills/
+pcl skill export ./skills/python-expert/SKILL.md --format pcl -o python-expert.pcl
+```
+
+Export with validation:
+
+```bash
+pcl skill export ./my-skill.pcl --format agentskills -o ~/.agentskills/my-skill/ --validate
 ```
 
 **Output**:
@@ -160,12 +207,13 @@ pcl skill validate <source> [options]
 
 **Arguments**:
 
-- `<source>` - Path to SKILL.md file or directory
+- `<source>` - Path to a SKILL.md file, a `.pcl` skill, or a directory
 
 **Options**:
 
 - `--spec <spec>` - Specification: `agentskills` or `claude-code` (default: `agentskills`)
-- `--recursive` - Recursively validate directory
+- `--recursive` - Search a directory at every depth (see `import`)
+- `--strict` - Count every warning as an error: the skill fails on it (exit 1)
 - `-v, --verbose` - Show warnings
 
 **Examples**:
@@ -185,7 +233,14 @@ pcl skill validate ./skills/python-expert/SKILL.md --spec claude-code
 Validate all skills in directory:
 
 ```bash
-pcl skill validate ./skills/ --spec agentskills --recursive
+pcl skill validate ./skills/ --spec agentskills
+pcl skill validate ./skills/ --spec claude-code --recursive
+```
+
+Fail on warnings too, before publishing:
+
+```bash
+pcl skill validate my-skill.md --strict
 ```
 
 **Output (Valid)**:
@@ -208,6 +263,98 @@ Errors:
   - Invalid skill name: "Test Skill". Must match pattern: ^[a-z][a-z0-9-]*$
   - Missing or empty instructions
 ```
+
+---
+
+### `pcl skill convert`
+
+Convert a skill between a SKILL.md and a `.pcl` declaration, and prove the
+conversion lost nothing: the file written is read back from disk and must be
+the source skill, or the command fails.
+
+```bash
+pcl skill convert <source> [-o <path>] [--format <format>]
+```
+
+The target format is `--format`, or the one `-o` names by its extension
+(`.pcl`; anything else a Claude Code SKILL.md), or the other side of the
+source: a SKILL.md becomes a `.pcl`, a `.pcl` a SKILL.md. Without `-o` the
+file is written beside the source. `-o` naming a format `--format`
+contradicts, or naming the source itself, is refused.
+
+```bash
+pcl skill convert ./skills/pdf-processing/SKILL.md -o ./skills/pdf-processing/skill.pcl
+pcl skill convert ./skills/pdf-processing/skill.pcl --format agentskills -o ./out/
+```
+
+---
+
+### `pcl skill sync`
+
+Keep a skill's two files — a `.pcl` and a SKILL.md, or two SKILL.md — the same
+skill.
+
+```bash
+pcl skill sync <file> <file> [--check] [--format <format>]
+```
+
+When they differ, the file modified last is the edit, and the other is
+rewritten from it in its own format (an Agent Skills SKILL.md stays one;
+`--format` chooses for a SKILL.md that does not exist yet). A file that does
+not exist is written from the other. Two different files modified at the
+same instant are refused. `--check` writes nothing and exits 1 naming the
+fields that differ — for CI.
+
+```bash
+pcl skill sync ./skills/review.pcl ./.claude/skills/review/SKILL.md
+pcl skill sync ./skills/review.pcl ./.claude/skills/review/SKILL.md --check
+```
+
+---
+
+### `pcl skill stats`
+
+What the registry records for a published skill.
+
+```bash
+pcl skill stats <name> [--backend <name>] [-f json|yaml]
+```
+
+For each skill artefact `<name>` designates — a scoped `@org/package/skill`, or
+a bare skill name, which matches that skill in every scope: head version, author, whether it is
+published, downloads, views, stars, last access, and every version with its
+yanked mark. A registry install by `pcl skill install @org/package/skill`
+counts a download, as a download over the HTTP API does. The registry keeps no
+ratings, reviews, active users or quality tiers, so none is printed. A name the
+registry does not hold exits 1.
+
+---
+
+### `pcl skill report`
+
+```bash
+pcl skill report <@org/package/skill | name> --reason "…"
+```
+
+Files nothing. An abuse report is filed by the account reporting, through the
+authenticated HTTP API (`POST /api/v1/artifacts/:id/reports`, body
+`{ "reason": "…" }` and optionally `"version"`). This command opens the
+registry directly, as its administrator: it checks the reason with the route's
+own rule (10 to 2000 characters, on one line, no control or invisible
+character), names the one artefact meant, prints the route with its id, and
+exits 1. As the administrator, read what was filed with `pcl registry report
+list --artifact <id>`, close it with `pcl registry report resolve <id> --note
+"…"`, and withdraw a version with `pcl registry yank`.
+
+Over HTTP, an account may report an artifact it can read and holds no write
+grant on — its owner and editors yank or update it instead. One open report per
+account, artifact and version (409 `REPORT_ALREADY_OPEN`); at most 20 reports
+per account in any 24 hours (429 `REPORT_QUOTA_EXCEEDED`). `GET /api/v1/reports`
+shows an account the reports it filed and, with `?artifactId=`, the owner and
+editors of that artifact its reports without who filed them. A report changes
+nothing about the artifact. The reporter is set to null 180 days after the
+report is resolved, and when the account is deleted; purging the artifact
+leaves its reports.
 
 ---
 
@@ -357,11 +504,11 @@ You are an expert Python developer with deep knowledge of Python 3.10+ features.
 
 **Name Requirements**:
 
-- Must match pattern: `^[a-z][a-z0-9-]*$`
-- Lowercase letters only
-- Numbers allowed (not at start)
-- Hyphens allowed (not at start)
-- No spaces, underscores, or special characters
+- Lowercase letters and digits joined by single hyphens
+  (`^[a-z0-9]+(-[a-z0-9]+)*$`), at most 64 characters — no leading, trailing
+  or doubled hyphen, no space, underscore or capital
+- The same rule a persona's `skills: [ … ]` applies to a bare name, so a skill
+  that validates can be referenced by its name
 
 **Valid Names**:
 
@@ -393,7 +540,8 @@ You are an expert Python developer with deep knowledge of Python 3.10+ features.
 
 ### Claude Code Specification
 
-**Required Fields** (same as Agent Skills):
+**Required Fields** (the same two as Agent Skills; `--spec claude-code` checks
+that `name` is present, not its spelling):
 
 - `name` - Skill identifier
 - `description` - When to use this skill
@@ -426,13 +574,13 @@ context: isolated  # Must be "fork" or omitted
 
 ```bash
 # 1. Import all Claude Code skills
-pcl skill import ~/.claude/skills/ -o ./skills/ --recursive
+pcl skill import ~/.claude/skills/ -o ./skills/
 
 # 2. List imported skills
 pcl skill list
 
 # 3. Validate compatibility
-pcl skill validate ./skills/ --spec claude-code --recursive
+pcl skill validate ./skills/ --spec claude-code
 
 # 4. Check details of a specific skill
 pcl skill info python-expert --verbose
@@ -461,7 +609,7 @@ pcl skill validate ./my-skill/SKILL.md --spec claude-code
 
 ```bash
 # Validate all skills against Agent Skills spec
-pcl skill validate ./skills/ --spec agentskills --recursive --verbose
+pcl skill validate ./skills/ --spec agentskills --verbose
 
 # Output shows each skill's status
 ✓ python-expert
@@ -477,32 +625,24 @@ Validation complete: 2 valid, 1 invalid
 
 ## Integration with PCL Personas
 
-Once you've imported skills, use them in your personas:
+`pcl skill import` writes skill files; it does not make a persona compose
+them. A persona names a skill in its `skills: [ … ]` list — a name looked up in
+the project's `.claude/skills/<name>/SKILL.md` (where `pcl skill install`
+writes), then the standard library — or a relative path to the file:
 
 ```pcl
-persona PYTHON_DEVELOPER {
-  name: "Python Developer"
-  version: "1.0.0"
+persona PythonDeveloper {
+  intent: "Write and review Python services"
+  temperature: 0.3
+  tier: deep
 
-  // Load Claude Code skill
-  skills: [
-    "@claude-code/python-expert",  // From ~/.claude/skills/
-    "@pcl/skills/testing"          // From PCL standard library
-  ]
-
-  config: {
-    model: "claude-sonnet-4"
-    temperature: 0.3
-  }
-
-  prompts: {
-    system: """
-    You are a professional Python developer.
-    Apply your Python expertise from loaded skills.
-    """
-  }
+  // A standard library skill by name, and a SKILL.md imported into ./skills
+  skills: [python-expert, "./skills/testing/SKILL.md"]
 }
 ```
+
+A reference that cannot be read is an error. The forms, the lookup order and
+the pins are in the [Skills Integration Guide](SKILLS_INTEGRATION_GUIDE.md).
 
 ---
 
@@ -530,7 +670,7 @@ Available skills:
 
 ```
 Validation failed
-  - Invalid skill name: "Python Expert". Must match pattern: ^[a-z][a-z0-9-]*$
+  - Invalid skill name: "Python Expert". Agent Skills names are lowercase letters and digits joined by single hyphens, at most 64 characters
 ```
 
 **Solution**:
@@ -575,17 +715,17 @@ pcl skill export ./skills/code-reviewer/SKILL.md -o ~/shared/skills/review/
 
 ```bash
 # Only show Agent Skills compatible skills
-pcl skill validate ./skills/ --spec agentskills --recursive | grep "✓"
+pcl skill validate ./skills/ --spec agentskills | grep "✓"
 
 # Only show Claude Code compatible skills
-pcl skill validate ./skills/ --spec claude-code --recursive | grep "✓"
+pcl skill validate ./skills/ --spec claude-code | grep "✓"
 ```
 
 ### Scripting
 
 ```bash
 # Find all skills with errors
-pcl skill validate ./skills/ --spec agentskills --recursive 2>&1 | grep "✗"
+pcl skill validate ./skills/ --spec agentskills 2>&1 | grep "✗"
 
 # Export all valid skills
 for skill in $(pcl skill list | grep "●" | awk '{print $2}'); do
@@ -620,10 +760,10 @@ pcl skill export ./skills/python-expert/SKILL.md -o ~/shared/python-expert.md
 
 ```bash
 # Import all Claude Code skills
-pcl skill import ~/.claude/skills/ -o ./skills/ --recursive --verbose
+pcl skill import ~/.claude/skills/ -o ./skills/ --verbose
 
 # Validate all imported skills
-pcl skill validate ./skills/ --spec agentskills --recursive
+pcl skill validate ./skills/ --spec agentskills
 
 # List all skills with details
 pcl skill list --verbose
@@ -647,7 +787,7 @@ pcl skill validate my-skill/SKILL.md --spec claude-code
 When troubleshooting:
 
 ```bash
-pcl skill import source/ -o dest/ --recursive --verbose
+pcl skill import source/ -o dest/ --verbose
 ```
 
 ### 3. Organize Skills by Category
@@ -682,7 +822,7 @@ Add to CI/CD:
 ```bash
 # In .github/workflows/validate.yml
 - name: Validate Skills
-  run: pcl skill validate ./skills/ --spec agentskills --recursive
+  run: pcl skill validate ./skills/ --spec agentskills
 ```
 
 ---
@@ -695,20 +835,11 @@ See [src/cli/commands/skills.ts](../../src/cli/commands/skills.ts) for the TypeS
 
 ## Related Documentation
 
+- [Skills Integration Guide](SKILLS_INTEGRATION_GUIDE.md) — composing a skill into a persona
 - [Claude Code Compatibility](CLAUDE-CODE-COMPATIBILITY.md)
 - [Agent Skills Compatibility](AGENT-SKILLS-COMPATIBILITY.md)
-- [Skill Loader API](../../src/skills/skill-loader.ts)
-- [Example Skills](../../examples/skills/)
+- [The skills library API](SKILL_RUNTIME.md) — `@pcl/sdk/skills`
 
 ---
 
-## Support
-
-**Issues**: [GitHub Issues](https://github.com/personalayer/pcl/issues)
-**Discussions**: [GitHub Discussions](https://github.com/personalayer/pcl/discussions)
-
----
-
-**Last Updated**: 2026-01-18
-**PCL Version**: 1.0.0-alpha
-**Status**: ✅ Production Ready
+**Last Updated**: 2026-12-20

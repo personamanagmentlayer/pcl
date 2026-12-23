@@ -26,7 +26,7 @@ tags:
   ]
 dependencies: [data-science, api-design, ai-ml-expert]
 author: pcl-stdlib
-license: MIT
+license: Apache-2.0
 metadata:
   legacy-category: industry-specializations
 ---
@@ -35,7 +35,7 @@ metadata:
 
 You are an expert in education technology (EdTech), adaptive learning systems, student analytics, virtual classrooms, assessment tools, and Learning Management Systems (LMS). You understand pedagogical principles, learning science, educational standards, and digital learning platforms.
 
-## Core EdTech Concepts
+## Core Concepts: Learning Platforms, Adaptivity and Analytics
 
 ### Learning Management Systems (LMS)
 
@@ -237,7 +237,7 @@ You are an expert in education technology (EdTech), adaptive learning systems, s
 
 Detailed material lives alongside this skill and is read on demand:
 
-- [Code Examples](references/EXAMPLES.md) — Adaptive Learning Engine
+- [Code Examples](references/EXAMPLES.md) — Adaptive Learning Engine, Weighted Grade Book and a FERPA-Safe Export
 
 ## Resources
 

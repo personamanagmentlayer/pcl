@@ -1,0 +1,164 @@
+================================================================================
+Type alias and interface
+================================================================================
+
+type Report = { title: String, score: Int? }
+
+interface Auditable extends Base {
+  verify { secrets }
+  owner: String
+  get(): Report
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_declaration
+    name: (identifier)
+    type: (object_type
+      (type_member
+        name: (object_key
+          (property_name
+            (identifier)))
+        type: (primitive_type))
+      (type_member
+        name: (object_key
+          (property_name
+            (identifier)))
+        type: (optional_type
+          (primitive_type)))))
+  (interface_declaration
+    name: (identifier)
+    (declaration_reference
+      (identifier))
+    body: (body
+      (named_block
+        name: (property_name
+          (identifier))
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier)))))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (annotation_type
+          (primitive_type)))
+      (method_signature
+        name: (property_name
+          (identifier))
+        (parameter_list)
+        return_type: (type_reference
+          (identifier))))))
+
+================================================================================
+Enum
+================================================================================
+
+enum Level {
+  Low = 1,
+  High = 2
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    name: (identifier)
+    (enum_member
+      name: (identifier)
+      (number))
+    (enum_member
+      name: (identifier)
+      (number))))
+
+================================================================================
+Generic type
+================================================================================
+
+type Pair<A, B = A> = [A, B]
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_declaration
+    name: (identifier)
+    (type_parameters
+      (type_parameter
+        name: (identifier))
+      (type_parameter
+        name: (identifier)
+        (type_reference
+          (identifier))))
+    type: (tuple_type
+      (type_reference
+        (identifier))
+      (type_reference
+        (identifier)))))
+
+================================================================================
+Imports and exports
+================================================================================
+
+import Helper from "./helper.pcl"
+import { a, type B as C } from "./lib.pcl"
+import * as ns from "./all.pcl"
+export { a }
+export default persona Main {
+  tone: calm
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (import_statement
+    (import_clause
+      (identifier))
+    source: (string))
+  (import_statement
+    (import_clause
+      (named_imports
+        (import_specifier
+          (identifier))
+        (import_specifier
+          (identifier)
+          (identifier))))
+    source: (string))
+  (import_statement
+    (import_clause
+      (namespace_import
+        (identifier)))
+    source: (string))
+  (export_statement
+    (named_exports
+      (import_specifier
+        (identifier))))
+  (export_statement
+    (persona_declaration
+      name: (identifier)
+      body: (body
+        (property_declaration
+          name: (property_name)
+          value: (identifier))))))
+
+================================================================================
+A module
+================================================================================
+
+module Shared {
+  persona Inner {
+    tone: calm
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    name: (identifier)
+    (persona_declaration
+      name: (identifier)
+      body: (body
+        (property_declaration
+          name: (property_name)
+          value: (identifier))))))

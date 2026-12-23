@@ -15,6 +15,7 @@ import {
 } from '../../../src/cli/utils/output';
 import type { Artifact } from '../../../src/registry/interfaces';
 import { chalk } from '../../../src/cli/utils/colors';
+import { ArtifactType } from '../../../src/registry/interfaces';
 
 describe('Output Formatters', () => {
   // Mock console methods
@@ -205,7 +206,7 @@ describe('Output Formatters', () => {
       const artifacts: Artifact[] = [
         {
           id: 'artifact-123456789',
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           metadata: {
             name: 'Test Persona',
             version: '1.0.0',
@@ -214,7 +215,7 @@ describe('Output Formatters', () => {
             author: 'Test Author',
             skills: [],
           },
-          content: 'persona Test {}',
+          source: 'persona Test {}',
           stats: {
             downloads: 100,
             stars: 50,
@@ -239,14 +240,14 @@ describe('Output Formatters', () => {
       const artifacts: Artifact[] = [
         {
           id: 'id1',
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           metadata: {
             name: 'Persona',
             version: '1.0.0',
             tags: [],
             skills: [],
           },
-          content: '',
+          source: '',
           stats: { downloads: 10, stars: 5, views: 100 },
           published: true,
           deleted: false,
@@ -255,14 +256,14 @@ describe('Output Formatters', () => {
         },
         {
           id: 'id2',
-          type: 'skill',
+          type: ArtifactType.SKILL,
           metadata: {
             name: 'Skill',
             version: '1.0.0',
             tags: [],
             skills: [],
           },
-          content: '',
+          source: '',
           stats: { downloads: 20, stars: 10, views: 200 },
           published: true,
           deleted: false,
@@ -407,7 +408,7 @@ describe('Output Formatters', () => {
   describe('formatArtifactDetails', () => {
     const mockArtifact: Artifact = {
       id: 'artifact-12345',
-      type: 'persona',
+      type: ArtifactType.PERSONA,
       metadata: {
         name: 'Test Persona',
         version: '1.0.0',
@@ -420,7 +421,7 @@ describe('Output Formatters', () => {
         license: 'MIT',
         skills: ['coding', 'analysis'],
       },
-      content: 'persona TestPersona {}',
+      source: 'persona TestPersona {}',
       stats: {
         downloads: 1000,
         stars: 250,
@@ -518,14 +519,14 @@ describe('Output Formatters', () => {
     test('handles missing optional fields gracefully', () => {
       const minimalArtifact: Artifact = {
         id: 'min-123',
-        type: 'skill',
+        type: ArtifactType.SKILL,
         metadata: {
           name: 'Minimal',
           version: '1.0.0',
           tags: [],
           skills: [],
         },
-        content: '',
+        source: '',
         stats: {
           downloads: 0,
           stars: 0,

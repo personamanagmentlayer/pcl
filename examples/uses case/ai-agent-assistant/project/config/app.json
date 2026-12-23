@@ -1,0 +1,6 @@
+{
+  "port": 8080,
+  "currency": "EUR",
+  "taxRateBasisPoints": 2000,
+  "logLevel": "info"
+}

@@ -1,0 +1,284 @@
+================================================================================
+A team
+================================================================================
+
+team Pair {
+  members: [Reviewer, Writer, 3 x Worker]
+  primary: Reviewer
+  merge: Debate
+  quorum: 2/3
+  conflict: Reviewer > Writer
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (team_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name)
+        value: (array_expression
+          (identifier)
+          (identifier)
+          (spawn_expression
+            (number)
+            (identifier))))
+      (property_declaration
+        name: (property_name)
+        value: (identifier))
+      (property_declaration
+        name: (property_name)
+        value: (merge_mode))
+      (property_declaration
+        name: (property_name)
+        value: (binary_expression
+          left: (number)
+          right: (number)))
+      (property_declaration
+        name: (property_name)
+        value: (binary_expression
+          left: (identifier)
+          right: (identifier))))))
+
+================================================================================
+Team with a merge configuration
+================================================================================
+
+team Panel {
+  members: [A, B]
+  merge: { mode: Debate, topic: "release", timeout: 5s }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (team_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name)
+        value: (array_expression
+          (identifier)
+          (identifier)))
+      (property_declaration
+        name: (property_name)
+        value: (object_expression
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (merge_mode))
+          (pair
+            key: (object_key
+              (property_name))
+            value: (string))
+          (pair
+            key: (object_key
+              (property_name))
+            value: (duration)))))))
+
+================================================================================
+Debate merge arguments
+================================================================================
+
+team Council {
+  members: [A, B]
+  merge: debate(rounds: 3, consensus: 0.66)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (team_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name)
+        value: (array_expression
+          (identifier)
+          (identifier)))
+      (property_declaration
+        name: (property_name)
+        value: (call_expression
+          function: (identifier)
+          (arguments
+            (named_argument
+              name: (object_key
+                (property_name
+                  (identifier)))
+              value: (number))
+            (named_argument
+              name: (object_key
+                (property_name
+                  (identifier)))
+              value: (number))))))))
+
+================================================================================
+Member retry
+================================================================================
+
+team Review {
+  members: [Auditor, Reviewer]
+  retry: 2
+}
+
+team Panel {
+  members: [Auditor, Reviewer]
+  retry: { count: 3, delay: 500ms, backoff: exponential, maxDelay: 5s, jitter: true }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (team_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name)
+        value: (array_expression
+          (identifier)
+          (identifier)))
+      (property_declaration
+        name: (property_name)
+        value: (number))))
+  (team_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name)
+        value: (array_expression
+          (identifier)
+          (identifier)))
+      (property_declaration
+        name: (property_name)
+        value: (object_expression
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (number))
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (duration))
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (identifier))
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (duration))
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (boolean)))))))
+
+================================================================================
+Weights and delegation
+================================================================================
+
+team Weighted {
+  members: [Auditor, Writer]
+  merge: Weighted
+  weights {
+    Auditor: 0.6
+    Writer: 0.4
+  }
+  delegate {
+    "billing": Auditor
+    legal: Writer
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (team_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name)
+        value: (array_expression
+          (identifier)
+          (identifier)))
+      (property_declaration
+        name: (property_name)
+        value: (merge_mode))
+      (weights_block
+        (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (number))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (number))))
+      (delegate_block
+        (body
+          (property_declaration
+            name: (property_name
+              (string))
+            value: (identifier))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (identifier)))))))
+
+================================================================================
+A router
+================================================================================
+
+router Support {
+  rules: [
+    { topic: "billing", route: BILLING },
+    { tags: ["bug", "crash"], priority: urgent, route: ENGINEERING }
+  ]
+  fallback: GENERAL
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (router_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (array_expression
+          (object_expression
+            (pair
+              key: (object_key
+                (property_name))
+              value: (string))
+            (pair
+              key: (object_key
+                (property_name
+                  (identifier)))
+              value: (identifier)))
+          (object_expression
+            (pair
+              key: (object_key)
+              value: (array_expression
+                (string)
+                (string)))
+            (pair
+              key: (object_key
+                (property_name
+                  (identifier)))
+              value: (identifier))
+            (pair
+              key: (object_key
+                (property_name
+                  (identifier)))
+              value: (identifier)))))
+      (property_declaration
+        name: (property_name)
+        value: (identifier)))))

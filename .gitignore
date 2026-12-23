@@ -65,7 +65,10 @@ lerna-debug.log*
 # ============================================
 dist/
 build/
+# Source and tests, not build output: the pattern above is unanchored and
+# matches a `build` directory at any depth.
 !src/build/
+!tests/build/
 out/
 lib/
 
@@ -90,6 +93,14 @@ lib/
 !rollup.config.js
 !vite.config.js
 !vitest.config.js
+
+# The tree-sitter grammar is source, not output (ADR-034). What
+# `tree-sitter generate` produces from it is not committed.
+!extensions/tree-sitter-pcl/grammar.js
+extensions/tree-sitter-pcl/src/
+extensions/tree-sitter-pcl/bindings/
+extensions/tree-sitter-pcl/build/
+extensions/tree-sitter-pcl/*.wasm
 
 # ============================================
 # Testing & Coverage
@@ -235,6 +246,29 @@ __marimo__/
 # Project Management
 .roadmap/
 
-# Python bytecode from the stdlib maintenance scripts
+# Python bytecode and test caches from the stdlib maintenance scripts and the
+# skill harnesses under stdlib/*/*/tests
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+# The engine a wheel carries is a build artefact (scripts/build-engine-sea.mjs), never source.
+sdk/python/src/pcl_sdk/_engine/
+
+# SBOM, regenerated from the lockfile by `npm run security:sbom`
+sbom.json
+
+#fichier backup
+_backup_skills_2026-10-08.zip
+try-pcl-power.md
+
+# Ad hoc test output dumped at repo root by manual test runs
+test-output.txt
+
+# Sandboxes the agent-demo example builds and tears down for itself
+# (examples/agent-demo/prove-the-frame.ts, live-call.ts) — created and
+# removed by the script in the same run, but ignored in case a run is
+# interrupted before its own cleanup.
+examples/agent-demo/.sandbox/
+examples/agent-demo/.sandbox-live/

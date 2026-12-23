@@ -13,6 +13,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { describeRuntimeEvent } from '../summary.js';
 import type { RuntimeEvent, RuntimeEventHandler } from '../types.js';
 
 /**
@@ -192,8 +193,15 @@ export class FileLogger {
    * Format event as JSON log entry
    */
   private formatEvent(event: RuntimeEvent): string {
+    // Content-free summary: events hold prompts, responses and persona memory
+    // that must not be copied to disk by default.
+    const { level, message, data } = describeRuntimeEvent(event);
     const logEntry: Record<string, unknown> = {
-      ...event,
+      ...(this.config.timestamps && { timestamp: new Date().toISOString() }),
+      level,
+      event: event.type,
+      message,
+      data,
     };
 
     if (this.config.pretty) {

@@ -7,6 +7,7 @@ description: >-
   automation, CMDB, or service portal, or when the task involves ServiceNow Platform,
   Development Components, Scripting APIs, or GlideRecord Query and Update.
 category: domains
+license: Apache-2.0
 tags:
   [
     servicenow,

@@ -13,7 +13,9 @@ import type {
   CompletionResponse,
   StreamChunk,
   Message,
+  TokenUsage,
 } from './provider-interface';
+import { packageVersion } from '../package-version.js';
 
 /**
  * OpenAI API configuration
@@ -27,14 +29,17 @@ interface OpenAIConfig extends ProviderConfig {
 /**
  * OpenAI message format
  */
+interface OpenAIToolCall {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
+}
+
 interface OpenAIMessage {
-  role: 'system' | 'user' | 'assistant' | 'function';
+  role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | null;
-  name?: string;
-  function_call?: {
-    name: string;
-    arguments: string;
-  };
+  tool_calls?: OpenAIToolCall[];
+  tool_call_id?: string;
 }
 
 /**
@@ -48,13 +53,15 @@ interface OpenAICompletionRequest {
   top_p?: number;
   stop?: string | string[];
   stream?: boolean;
-  functions?: Array<{
-    name: string;
-    description: string;
-    parameters: Record<string, unknown>;
+  stream_options?: { include_usage: boolean };
+  tools?: Array<{
+    type: 'function';
+    function: {
+      name: string;
+      description: string;
+      parameters: Record<string, unknown>;
+    };
   }>;
-  function_call?: 'auto' | 'none' | { name: string };
-  response_format?: { type: 'json_object' | 'text' };
 }
 
 /**
@@ -65,27 +72,74 @@ interface OpenAICompletionResponse {
   object: 'chat.completion';
   created: number;
   model: string;
-  choices: Array<{
+  choices?: Array<{
     index: number;
     message: {
       role: 'assistant';
       content: string | null;
-      function_call?: {
-        name: string;
-        arguments: string;
-      };
+      tool_calls?: OpenAIToolCall[];
     };
-    finish_reason:
-      | 'stop'
-      | 'length'
-      | 'function_call'
-      | 'content_filter'
-      | null;
+    finish_reason: string | null;
   }>;
-  usage: {
-    prompt_tokens: number;
-    completion_tokens: number;
-    total_tokens: number;
+  usage?: OpenAIUsage;
+}
+
+interface OpenAIStreamEvent {
+  choices?: Array<{
+    delta?: { content?: string };
+    finish_reason?: string | null;
+  }>;
+  usage?: OpenAIUsage | null;
+  error?: { type?: unknown; code?: unknown };
+}
+
+function textOf(content: Message['content']): string {
+  return typeof content === 'string' ? content : JSON.stringify(content);
+}
+
+function parseStreamEvent(data: string): OpenAIStreamEvent {
+  let event: unknown;
+  try {
+    event = JSON.parse(data);
+  } catch {
+    // A dropped event is a hole in the answer that would pass as whole. The
+    // parse error is not carried: it quotes the body.
+    throw new Error('Provider openai: unreadable stream event');
+  }
+  if (typeof event !== 'object' || event === null || Array.isArray(event)) {
+    throw new Error('Provider openai: unreadable stream event');
+  }
+  const parsed = event as OpenAIStreamEvent;
+  if (parsed.error) {
+    // Only the error kind is named: its message may quote the request.
+    const kind = [parsed.error.type, parsed.error.code].find(
+      (value): value is string => typeof value === 'string'
+    );
+    throw new Error(
+      `Provider openai: the stream reported an error (${kind ?? 'unknown'})`
+    );
+  }
+  return parsed;
+}
+
+/** `prompt_tokens` includes `prompt_tokens_details.cached_tokens`. */
+interface OpenAIUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  prompt_tokens_details?: { cached_tokens?: number };
+}
+
+/** OpenAI caches prompt prefixes automatically; only reads are reported. */
+function convertOpenAIUsage(usage: OpenAIUsage | undefined): TokenUsage {
+  if (!usage) {
+    throw new Error('Provider openai: the response carries no token usage');
+  }
+  return {
+    inputTokens: usage.prompt_tokens,
+    outputTokens: usage.completion_tokens,
+    totalTokens: usage.total_tokens,
+    cacheReadTokens: usage.prompt_tokens_details?.cached_tokens ?? 0,
   };
 }
 
@@ -101,7 +155,7 @@ const OPENAI_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 4096,
@@ -123,7 +177,7 @@ const OPENAI_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 4096,
@@ -145,7 +199,7 @@ const OPENAI_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 16385,
       maxOutputTokens: 4096,
@@ -167,7 +221,7 @@ const OPENAI_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 4096,
@@ -189,7 +243,7 @@ const OPENAI_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 16384,
@@ -211,7 +265,7 @@ const OPENAI_MODELS: ModelInfo[] = [
 export class OpenAIProvider extends BaseProvider {
   readonly name = 'openai';
   readonly displayName = 'OpenAI';
-  readonly version = '1.0.0';
+  readonly version = packageVersion();
 
   private apiKey: string = '';
   private organization?: string;
@@ -247,7 +301,7 @@ export class OpenAIProvider extends BaseProvider {
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 16384,
@@ -264,19 +318,11 @@ export class OpenAIProvider extends BaseProvider {
   ): Promise<CompletionResponse> {
     const openaiRequest = this.convertRequest(request);
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${this.apiKey}`,
-    };
-
-    if (this.organization) {
-      headers['OpenAI-Organization'] = this.organization;
-    }
-
     const response = await this.fetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
-      headers,
+      headers: this.headers(),
       body: JSON.stringify(openaiRequest),
+      signal: request.signal,
     });
 
     if (!response.ok) {
@@ -288,25 +334,28 @@ export class OpenAIProvider extends BaseProvider {
     return this.convertResponse(openaiResponse);
   }
 
+  /**
+   * Refuses a request with tools: a `StreamChunk` has no field for a tool
+   * call, so streaming it would end a turn on a call the caller never sees.
+   */
   protected async *doStream(
     request: CompletionRequest
   ): AsyncIterable<StreamChunk> {
+    if (request.tools && request.tools.length > 0) {
+      throw new Error(
+        "Provider openai: a streamed response cannot carry a tool call; send a request with tools through complete(), or use the runtime's OpenAIProvider"
+      );
+    }
     const openaiRequest = this.convertRequest(request);
     openaiRequest.stream = true;
-
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${this.apiKey}`,
-    };
-
-    if (this.organization) {
-      headers['OpenAI-Organization'] = this.organization;
-    }
+    // Without this option the stream never reports token usage.
+    openaiRequest.stream_options = { include_usage: true };
 
     const response = await this.fetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
-      headers,
+      headers: this.headers(),
       body: JSON.stringify(openaiRequest),
+      signal: request.signal,
     });
 
     if (!response.ok) {
@@ -320,7 +369,9 @@ export class OpenAIProvider extends BaseProvider {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    let totalTokens = 0;
+    let usage: TokenUsage | undefined;
+    let pendingFinish: StreamChunk['finishReason'] | null = null;
+    let finished = false;
 
     try {
       while (true) {
@@ -344,57 +395,44 @@ export class OpenAIProvider extends BaseProvider {
             continue;
           }
 
-          try {
-            const event = JSON.parse(data) as {
-              choices: Array<{
-                delta: {
-                  content?: string;
-                  function_call?: { name?: string; arguments?: string };
-                };
-                finish_reason?: string | null;
-              }>;
-              usage?: {
-                total_tokens: number;
-              };
+          const event = parseStreamEvent(data);
+          const choice = event.choices?.[0];
+
+          if (choice?.delta?.content) {
+            yield {
+              content: choice.delta.content,
+              done: false,
             };
+          }
 
-            const delta = event.choices[0]?.delta;
-            const finishReason = event.choices[0]?.finish_reason;
-
-            if (delta?.content) {
-              yield {
-                content: delta.content,
-                done: false,
-              };
-            }
-
-            if (event.usage) {
-              totalTokens = event.usage.total_tokens;
-            }
-
-            if (finishReason) {
-              yield {
-                content: '',
-                done: true,
-                finishReason: this.convertFinishReason(finishReason),
-                usage: totalTokens
-                  ? {
-                      inputTokens: 0, // OpenAI doesn't split in stream
-                      outputTokens: 0,
-                      totalTokens,
-                    }
-                  : undefined,
-              };
-            }
-          } catch (error) {
-            if (this.config.debug) {
-              console.error('[openai] Failed to parse SSE event:', error);
-            }
+          // With stream_options.include_usage, usage arrives in a final
+          // chunk that has no choices, after the finish reason.
+          if (choice?.finish_reason) {
+            pendingFinish = this.convertFinishReason(choice.finish_reason);
+          }
+          if (event.usage) {
+            usage = convertOpenAIUsage(event.usage);
+          }
+          if (pendingFinish && event.usage) {
+            yield {
+              content: '',
+              done: true,
+              finishReason: pendingFinish,
+              usage,
+            };
+            pendingFinish = null;
+            finished = true;
           }
         }
       }
     } finally {
       reader.releaseLock();
+    }
+
+    // Endpoints that ignore stream_options never send a usage chunk: the
+    // stream still ends, with usage left unknown rather than invented.
+    if (pendingFinish && !finished) {
+      yield { content: '', done: true, finishReason: pendingFinish, usage };
     }
   }
 
@@ -402,6 +440,17 @@ export class OpenAIProvider extends BaseProvider {
     // OpenAI uses approximately 4 characters per token
     // For precise counting, you would need to use tiktoken library
     return Math.ceil(text.length / 4);
+  }
+
+  private headers(): Record<string, string> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${this.apiKey}`,
+    };
+    if (this.organization) {
+      headers['OpenAI-Organization'] = this.organization;
+    }
+    return headers;
   }
 
   /**
@@ -418,27 +467,63 @@ export class OpenAIProvider extends BaseProvider {
       });
     }
 
-    // Convert messages
+    // The history carries no call ids, and the API pairs each `tool` message
+    // with the call it answers by id: ids are numbered in history order, and a
+    // result answers the earliest unanswered call of the same name.
+    const unanswered: Array<{ id: string; name: string }> = [];
+    let callCount = 0;
     for (const message of request.messages) {
-      if (message.role === 'system') {
-        messages.push({
-          role: 'system',
-          content: typeof message.content === 'string' ? message.content : '',
-        });
-      } else if (message.role === 'user' || message.role === 'assistant') {
-        messages.push({
-          role: message.role,
-          content:
-            typeof message.content === 'string'
-              ? message.content
-              : JSON.stringify(message.content),
-        });
-      } else if (message.role === 'function' && message.functionResponse) {
-        messages.push({
-          role: 'function',
-          name: message.functionResponse.name,
-          content: message.functionResponse.content,
-        });
+      switch (message.role) {
+        case 'system':
+          messages.push({ role: 'system', content: textOf(message.content) });
+          break;
+        case 'assistant': {
+          const converted: OpenAIMessage = {
+            role: 'assistant',
+            content: textOf(message.content),
+          };
+          if (message.functionCall) {
+            const id = `call_${callCount++}`;
+            unanswered.push({ id, name: message.functionCall.name });
+            converted.tool_calls = [
+              {
+                id,
+                type: 'function',
+                function: {
+                  name: message.functionCall.name,
+                  arguments: message.functionCall.arguments,
+                },
+              },
+            ];
+          }
+          messages.push(converted);
+          break;
+        }
+        case 'function': {
+          const result = message.functionResponse;
+          if (!result) {
+            throw new Error(
+              "Provider openai: a 'function' message must carry functionResponse { name, content }"
+            );
+          }
+          const index = unanswered.findIndex(
+            (call) => call.name === result.name
+          );
+          if (index === -1) {
+            throw new Error(
+              `Provider openai: the result of "${result.name}" answers no earlier assistant function call in the history`
+            );
+          }
+          const [call] = unanswered.splice(index, 1);
+          messages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            content: result.content,
+          });
+          break;
+        }
+        default:
+          messages.push({ role: 'user', content: textOf(message.content) });
       }
     }
 
@@ -463,13 +548,15 @@ export class OpenAIProvider extends BaseProvider {
       openaiRequest.stop = request.stopSequences;
     }
 
-    if (request.tools) {
-      openaiRequest.functions = request.tools.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.inputSchema,
+    if (request.tools && request.tools.length > 0) {
+      openaiRequest.tools = request.tools.map((tool) => ({
+        type: 'function',
+        function: {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.inputSchema,
+        },
       }));
-      openaiRequest.function_call = 'auto';
     }
 
     return openaiRequest;
@@ -481,23 +568,31 @@ export class OpenAIProvider extends BaseProvider {
   private convertResponse(
     response: OpenAICompletionResponse
   ): CompletionResponse {
-    const choice = response.choices[0];
+    const choice = response.choices?.[0];
+    if (!choice) {
+      throw new Error('Provider openai: the response carries no choice');
+    }
+
+    const calls = choice.message.tool_calls ?? [];
+    // This interface carries one call per turn; keeping the first and
+    // dropping the rest would answer a model that asked for actions never run.
+    if (calls.length > 1) {
+      throw new Error(
+        `Provider openai: the model requested ${calls.length} tool calls in one turn; this provider interface carries one. Use the runtime's OpenAIProvider, which carries several.`
+      );
+    }
 
     const result: CompletionResponse = {
-      content: choice.message.content || '',
-      finishReason: this.convertFinishReason(choice.finish_reason || 'stop'),
-      usage: {
-        inputTokens: response.usage.prompt_tokens,
-        outputTokens: response.usage.completion_tokens,
-        totalTokens: response.usage.total_tokens,
-      },
+      content: choice.message.content ?? '',
+      finishReason: this.convertFinishReason(choice.finish_reason),
+      usage: convertOpenAIUsage(response.usage),
       model: response.model,
     };
 
-    if (choice.message.function_call) {
+    if (calls.length === 1) {
       result.functionCall = {
-        name: choice.message.function_call.name,
-        arguments: choice.message.function_call.arguments,
+        name: calls[0].function.name,
+        arguments: calls[0].function.arguments,
       };
     }
 
@@ -508,19 +603,22 @@ export class OpenAIProvider extends BaseProvider {
    * Convert OpenAI finish reason to PCL format
    */
   private convertFinishReason(
-    reason: string
+    reason: string | null | undefined
   ): 'stop' | 'length' | 'function_call' | 'content_filter' | 'error' {
+    // Allowlist: a reason this client does not know (absent, new, filtered)
+    // is an error, never a silent `stop` that would pass a cut answer as whole.
     switch (reason) {
       case 'stop':
         return 'stop';
       case 'length':
         return 'length';
+      case 'tool_calls':
       case 'function_call':
         return 'function_call';
       case 'content_filter':
         return 'content_filter';
       default:
-        return 'stop';
+        return 'error';
     }
   }
 }

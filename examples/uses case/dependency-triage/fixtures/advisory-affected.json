@@ -1,0 +1,8 @@
+{
+  "id": "PCL-DEMO-0001",
+  "package": "semver",
+  "vulnerable_range": ">=7.0.0 <7.9.0",
+  "patched": "7.9.0",
+  "severity": "high",
+  "summary": "A crafted version range can make range parsing take time quadratic in the length of the input, which a request-sized range turns into a denial of service."
+}

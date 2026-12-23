@@ -1,0 +1,16 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://acme.example/vex/invoice-service/2026-08-19",
+  "author": "Acme Billing Platform",
+  "timestamp": "2026-08-19T10:04:00Z",
+  "version": 3,
+  "statements": [
+    {
+      "vulnerability": { "name": "CVE-2026-31337" },
+      "products": [{ "@id": "pkg:oci/invoice-service@sha256%3Aabc123" }],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The deserialiser is used only to read a static config file at start-up; no untrusted input reaches it."
+    }
+  ]
+}

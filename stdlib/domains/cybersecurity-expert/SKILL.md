@@ -7,6 +7,7 @@ description: >-
   mentions threat detection, SIEM, incident response, vulnerability management, security
   monitoring, or security compliance programs.
 category: domains
+license: Apache-2.0
 tags:
   [
     security,

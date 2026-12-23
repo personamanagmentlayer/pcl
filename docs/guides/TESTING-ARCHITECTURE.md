@@ -77,7 +77,6 @@ npm run test:coverage       # With coverage report
 - **Test runners** - Orchestrate multiple test suites
   - `run-all-tests.mjs` - Run all standalone tests
   - `test-full-features.mjs` - Comprehensive feature testing
-  - `test-parser-capabilities.mjs` - Parser capability checks
 
 - **Debug utilities** - Help troubleshoot issues
   - `debug.js` - Debug helpers
@@ -284,8 +283,7 @@ tests/
 └── *.test.mjs            ← Standalone quick checks
 
 scripts/
-├── test-full-features.mjs     ← Comprehensive suite
-└── test-parser-capabilities.mjs ← Specific capability check
+└── test-full-features.mjs     ← Comprehensive suite
 ```
 
 **Why?**
@@ -383,5 +381,7 @@ git mv scripts/parser-test.mjs tests/parser.test.ts
 
 ---
 
-**Last Updated:** 2026-01-17
+**Last Updated:** 2026-12-20 (every file path and npm script named above
+re-verified to exist and `node scripts/run-all-tests.mjs` re-run to completion
+on this date — 5 passed, 0 failed)
 **Maintained by:** PCL Core Team

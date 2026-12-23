@@ -1,0 +1,374 @@
+# Life-cycle charter for the invoice service.
+# Copied from assets/sdlc.charter.yaml and filled in. Reviewed every 180 days.
+# Audit with: python scripts/audit_sdlc.py . --risk R3
+
+schema_version: 1
+
+charter:
+  owner: "Priya Raman (Head of Billing Platform)"
+  last_reviewed: "2026-09-01"
+  review_period_days: 180
+  next_review_trigger: "a gate added, removed or re-scoped; a risk class redefined"
+
+product:
+  name: "invoice-service"
+  repository: "github.com/acme/invoice-service"
+  owner_team: "billing-platform"
+  owner_person: "Priya Raman"
+  escalation: "billing-platform-oncall (PagerDuty schedule BILL-P1)"
+  artefact: "ghcr.io/acme/invoice-service"
+  default_risk_class: "R2"
+  traceable_origin_required: true
+
+lifecycle:
+  model: "continuous-flow"
+  rationale: "Deployment cost near zero, full reversibility in minutes, pipeline evidence satisfies audit."
+  phases_in_use: ["Intake", "Specify", "Design", "Build", "Verify", "Release", "Operate", "Learn", "Retire"]
+  gate_names: ["Committed", "Specified", "Designed", "Merged", "Releasable", "Deployed", "Supported", "Learned", "Disposed"]
+  gate_return_rate_tracked: true
+
+risk_policy:
+  R0:
+    gates: ["Merged", "Deployed"]
+    approvals: 0
+    reviewers: "any maintainer, or none under the automated-change policy"
+    evidence: ["pipeline-run", "change-record"]
+    agent: "unsupervised: formatting, lint, docs, pinned-range dependency bumps, test-only additions; merge may be automated when CI is green"
+  R1:
+    gates: ["Merged", "Releasable", "Deployed"]
+    approvals: 1
+    reviewers: "CODEOWNERS of the touched path"
+    evidence: ["pipeline-run", "change-record", "tests-for-changed-behaviour", "scan-results"]
+    agent: "draft: single-module implementation against a stated spec and existing tests; human review before merge"
+  R2:
+    gates: ["Committed", "Specified", "Designed", "Merged", "Releasable", "Deployed", "Supported", "Learned"]
+    approvals: 1
+    reviewers: "code owner, not the author's pair; design note linked from the PR"
+    evidence: ["spec-with-acceptance-criteria", "adr", "contract-diff", "test-evidence", "sbom", "signature", "change-record"]
+    agent: "draft only: may open a PR for a cross-module change, may not merge"
+  R3:
+    gates: ["Committed", "Specified", "Designed", "Merged", "Releasable", "Deployed", "Supported", "Learned"]
+    approvals: 2
+    reviewers: "one approver outside the authoring team; named approver for migration and rollback"
+    evidence: ["r2-evidence", "migration-plan", "forward-compatible-window", "rehearsed-rollback", "security-review"]
+    agent: "draft under a scoped, time-bounded envelope; no schema, authz, infrastructure or dependency changes"
+  R4:
+    gates: ["Committed", "Specified", "Designed", "Merged", "Releasable", "Deployed", "Supported", "Learned"]
+    approvals: 2
+    reviewers: "named change authority accountable for the risk not the schedule; one reviewer independent of delivery"
+    evidence: ["r3-evidence", "regulator-mapped-controls", "dual-approval", "production-like-dry-run", "support-and-eol-dates"]
+    agent: "nothing unsupervised: may propose, may not author the merged change"
+  self_classification_allowed_up_to: "R2"
+  revisable: "upward by evidence, never downward by deadline"
+
+environments:
+  parity_statement: "The same artefact digest runs in every environment. Only endpoint configuration, credential scope, replica count and data differ. No code path is selected by environment name."
+  production_data_in_lower_environments: false
+  synthetic_data_source: "tools/gen-invoice-fixtures"
+  preview_environments_ttl_hours: 72
+  list:
+    - name: "staging"
+      purpose: "the environment a production deploy is promoted FROM"
+      promotes_from: "trunk build"
+      declared_differences: ["3 replicas against production's 12", "sandbox payment provider", "synthetic data"]
+    - name: "production"
+      purpose: "serves customers"
+      promotes_from: "staging, by digest, with no build step"
+      declared_differences: []
+
+branching:
+  model: "trunk-based"
+  trunk: "main"
+  max_branch_age_days: 2
+  branch_age_defect_threshold_days: 7
+  trunk_always_releasable: true
+  signed_commits_required: true
+  linear_history_required: true
+  force_push_blocked: true
+  merge_queue: true
+  ruleset_config: ".github/rulesets/trunk.json"
+  bypass_actors:
+    - actor: "release-bot (Integration)"
+      reason: "applies the generated version bump commit after release-please"
+      mode: "pull_request"
+  bypass_actors_last_reviewed: "2026-07-15"
+  long_lived_branches_open: 0
+
+pipeline:
+  definition: ".github/workflows/pipeline.yml"
+  stages: ["fast", "verify", "package", "deploy"]
+  p90_pr_to_mergeable_minutes: 12
+  p90_charted_at: "metrics/pipeline_p90.sql"
+  blocking_gates: ["build", "unit-tests", "integration-tests", "lint", "types",
+                   "secret-scan", "licence", "sbom", "provenance", "signature"]
+  advisory_gates: ["sast", "mutation-score"]
+  build_once_promote_by_digest: true
+  network_in_build_step: false
+  cache_keys_from: "lockfile hash only"
+  deploy_requires_pipeline_artefact: true
+  break_glass_path: "none"
+  break_glass_last_tested: "none"
+
+release:
+  deploy_is_not_release: true
+  versioning: "semver"
+  version_automation: "release-please-action@v5"
+  compatibility_policy: "A breaking change to a published interface is at least R3 and may not ship without a declared deprecation window."
+  deprecation_window_days: 180
+  release_notes_generated_from: "change-record"
+  channels: ["alpha", "beta", "rc", "stable"]
+  promote_by: "digest"
+  strategy: "canary"
+  canary:
+    metric: "invoice_issue_errors_total error ratio, and p99 invoice_issue_duration, per version"
+    threshold: "error ratio > 1% or p99 > 3s aborts the rollout"
+    bake_window_minutes: 20
+    steps: ["5% for 10m", "25% for 10m", "50%, then wait for a human"]
+    controller: "argo-rollouts"
+  flags:
+    register: "config/flags.yaml"
+    expiry_enforced_by: ".github/workflows/flag-expiry.yml"
+    default_safe_when_provider_down: true
+    evaluation_bucket_key: "account_id"
+  migrations:
+    pattern: "expand-contract"
+    expand_only_per_deploy: true
+    backfills_are_jobs: true
+    lock_timeout: "3s"
+    irreversible_steps_declared_in: "docs/migrations.md"
+  rollback:
+    trigger: "invoice_issue_errors_total error ratio > 2% over 5 min, or p99 issue latency > 3s, or any failed payment reconciliation"
+    decider: "the on-call engineer, alone, without escalation"
+    command: "kubectl rollout undo deploy/invoice-service --to-revision=<n>"
+    time_to_safe_minutes: 4
+    cannot_be_undone: "rows written by the new code into total_minor; emails already sent; webhooks already delivered to customers"
+    forward_fix_only: false
+    last_rehearsed: "2026-08-28"
+    rehearsal_environment: "staging"
+    rehearsal_period_days: 90
+  change_record:
+    emitted_by: ".github/workflows/pipeline.yml (deploy job)"
+    store: "append-only object store plus the GitHub Deployments API"
+    fields: ["change_id", "digest_before", "digest_after", "commit_range", "environment", "risk_class",
+             "actor", "authorship_class", "approvers", "started_at", "finished_at", "strategy",
+             "final_traffic_weight", "verification_result", "rollback_outcome", "linked_incident"]
+    retention: "7 years"
+
+supply_chain:
+  slsa_build_level: "Build L2"
+  slsa_build_level_rationale: "GitHub-hosted runners, Sigstore keyless signing, platform-held key. Build L3 needs ephemeral runners with no tenant access to signing material."
+  slsa_source_level: "Source L3"
+  reproducibility_rung: 3
+  rebuild_and_compare: "none"
+  sbom_format: "cyclonedx-1.7"
+  sbom_generated_at: "build"
+  sbom_attached_to: "digest (OCI referrers)"
+  signing: "sigstore-keyless"
+  provenance_predicate: "https://slsa.dev/provenance/v1"
+  provenance_verified_at: "admission"
+  admission_policy: "k8s/policies/require-slsa-provenance.yaml"
+  verification_asserts: ["subject-digest", "signer-identity", "builder-id", "external-parameters"]
+  lockfile: "uv.lock"
+  frozen_install_command: "uv sync --frozen"
+  licence_policy: "policy/licences.allow"
+  dependency_update_automation: "dependabot"
+  dependency_update_batching: "weekly, grouped by ecosystem; security updates never batched with routine ones"
+  vex_format: "openvex"
+  vex_emitted_by: "the triage decision, attached to the digest"
+  internal_proxy: "artifactory.acme.internal"
+  immutable_tags: true
+  vulnerability_sla:
+    kev_or_exploited: "triage 4h, fix in production 24h, incident path"
+    critical_reachable: "triage 24h, fix 7 days"
+    high_reachable: "triage 3 working days, fix 30 days"
+    not_reachable: "triage 10 working days, VEX not_affected with a justification"
+
+security:
+  data_classification: ["customer-pii", "financial-records", "billing-identifiers", "payment-references"]
+  asvs_level: "ASVS L2"
+  asvs_rationale: "Holds customer names, tax identifiers and payment references but never payment credentials and never moves funds itself."
+  asvs_verification_record: "docs/security/asvs-l2-verification.md"
+  asvs_verified_on: "2026-08-19"
+  threat_model: "docs/security/threat-model.md"
+  threat_model_last_reviewed: "2026-07-30"
+  threat_model_rerun_triggers: ["new trust boundary", "new data class", "new external integration",
+                                "authn or authz change", "tenancy model change", "an incident in this service"]
+  threat_model_independently_reviewed: false
+  scanners: ["secret", "sast", "sca", "iac", "container", "dast", "fuzzing"]
+  secret_scanning: "push-protection + CI on full history"
+  secrets_source: "workload identity via the secret manager; no static keys"
+  sast_blocking: "high-severity rules only; the rest warn"
+  scanner_baseline: "policy/sast-baseline.json"
+  pen_test_cadence_months: 12
+  pen_test_last: "2026-02-17"
+  pen_test_scope: "authenticated, credentials at every privilege level, object-level authorisation across tenants"
+  security_txt: ".well-known/security.txt"
+  disclosure_policy: "SECURITY.md"
+  disclosure_ack_sla_days: 3
+  disclosure_publication_window_days: 90
+  security_alerts_runbook_dir: "runbooks/security"
+  object_level_authz_tests: "tests/security/test_object_authz.py"
+
+compliance:
+  frameworks_in_scope: ["CRA", "GDPR", "SOC2"]
+  counsel_confirmed: true
+  matrix: "COMPLIANCE-MATRIX.csv"
+  data_retention_statement: "docs/compliance/retention.md"
+  disposal_record_dir: "docs/compliance/disposals"
+  incident_reporting_runbook: "runbooks/security/cra-reporting.md"
+  evidence_index: "docs/compliance/evidence-index.md"
+  audit_self_sample_cadence: "quarterly, 25 production changes"
+  obligations:
+    - id: "CRA-14-EW"
+      framework: "CRA"
+      obligation: "Early warning to the coordinating CSIRT within 24h of an actively exploited vulnerability"
+      control: "The security-incident path triggers the CRA runbook; timestamps recorded against the clock"
+      evidence_artefact: "incident record with cra_reportable=true and its notification timestamps"
+      produced_by: "incident tooling, automatically on incident declaration"
+      retention: "10 years"
+      owner: "Priya Raman"
+      last_verified: "2026-09-01"
+    - id: "CRA-AI2-SBOM"
+      framework: "CRA"
+      obligation: "Identify and document components, including a machine-readable SBOM"
+      control: "SBOM generated at build, signed, attached to the artefact digest"
+      evidence_artefact: "CycloneDX 1.7 SBOM attestation, retrievable per running digest"
+      produced_by: ".github/workflows/pipeline.yml package job"
+      retention: "support period + 2 years"
+      owner: "Priya Raman"
+      last_verified: "2026-09-01"
+    - id: "SOC2-CC8.1"
+      framework: "SOC2"
+      obligation: "Changes are authorised, designed, tested and approved before implementation"
+      control: "Branch protection with required approvals; the pipeline is the only deploy path"
+      evidence_artefact: "merge records naming approvers, joined to the deployment ledger"
+      produced_by: "GitHub merge API and the deploy job change record"
+      retention: "7 years"
+      owner: "Dinesh Achar"
+      last_verified: "2026-09-01"
+
+reliability:
+  slos:
+    - name: "invoice-issue-availability"
+      sli: "issue requests returning 2xx within 2s divided by all issue requests"
+      measured_at: "the load balancer"
+      objective: 0.995
+      window_days: 28
+      rolling: true
+      exclusions: "none"
+      derived_from_measurement: true
+      measured_baseline: "99.2% over the 28 days to 2026-03-31"
+      as_code: "slo/invoice-issue-availability.yaml"
+  error_budget_policy:
+    above_50_percent: "normal — ship features, R0-R1 needs no extra ceremony"
+    between_10_and_50: "caution — deploys go canary with analysis; risky migrations wait"
+    exhausted: "feature work stops until the budget recovers; only R0 fixes, security patches and reliability work ship"
+    exhausted_twice_in_a_quarter: "escalate to the accountable owner and re-derive the SLO from measurement"
+    last_enforced: "2026-05-14"
+  alerting:
+    symptom_based: true
+    runbook_in_alert_payload: true
+    alert_definitions: "monitoring/alerts"
+    runbook_dir: "runbooks"
+    review_cadence: "monthly"
+    actionability_floor_percent: 50
+    last_reviewed: "2026-08-05"
+    deploy_markers_on_dashboards: true
+    flag_change_markers_on_dashboards: true
+  observability:
+    correlation_ids: true
+    log_redaction: "redaction layer in the logging library plus a CI check on the exception paths"
+    no_personal_data_in_logs: true
+    metric_labels_bounded: true
+    conventions: "opentelemetry semantic conventions 1.44.0"
+  oncall:
+    rotation_size: 7
+    shift_length: "one week"
+    second_tier: "billing-platform-escalation, used a mean of 1.2 times per month"
+    compensation: "time off in lieu, one day per weekend shift"
+    written_handover: "runbooks/handover.md, completed at every rotation change"
+  incidents:
+    severity_definition: "by user impact and budget burn"
+    roles_separate_at_sev1: ["incident-commander", "communications-lead", "operations-lead"]
+    ic_does_not_debug: true
+    comms_cadence: "every 30 min on Sev 1, every 60 on Sev 2, even when there is nothing new"
+    postmortem_dir: "docs/postmortems"
+    postmortem_required_fields: ["timeline", "contributing factors", "what went well", "what was luck", "actions"]
+    actions_enter_backlog: true
+    action_overdue_percent: 12
+    action_overdue_escalates_to: "Priya Raman"
+    security_incident_path_separate: true
+
+metrics:
+  review_cadence: ["weekly: budget burn, incidents open, overdue actions",
+                   "monthly: the five DORA metrics in pairs, flow efficiency",
+                   "quarterly: SPACE survey, change failure by risk class, AI-authorship measures",
+                   "annually: the metric set itself"]
+  read_first_by: "the owning team"
+  queries_dir: "metrics"
+  durations_as: "p50 and p90 with n"
+  individual_productivity_metrics_published: false
+  lead_time_starts_at: "first commit on the branch"
+  lead_time_ends_at: "serving production traffic"
+  change_failure_by_risk_class: true
+  ai_authorship_tracked: ["share-by-class", "review-time-by-class", "failure-rate-by-class", "rework-rate-by-class"]
+  ai_acceptance_rate_used_as_target: false
+  tracked:
+    - name: "deployment frequency"
+      dimension: "throughput"
+      pair: "change fail rate"
+      decision: "whether batch size is the constraint; triggers a pipeline investment decision monthly"
+      query: "metrics/deployment_frequency.sql"
+    - name: "change lead time"
+      dimension: "throughput"
+      pair: "deployment rework rate"
+      decision: "where to attack the queues; a p90/p50 gap over 5x opens a flow investigation"
+      query: "metrics/change_lead_time.sql"
+    - name: "change fail rate"
+      dimension: "instability"
+      pair: "deployment frequency"
+      decision: "risk-class calibration at the quarterly review"
+      query: "metrics/change_fail_rate.sql"
+    - name: "deployment rework rate"
+      dimension: "instability"
+      pair: "change lead time"
+      decision: "whether velocity is being borrowed rather than earned"
+      query: "metrics/rework_rate.sql"
+    - name: "delivery friction perception"
+      dimension: "perception"
+      pair: "flow efficiency"
+      decision: "what the next quarter's platform work protects"
+      query: "metrics/space_survey.sql"
+      instrument: "quarterly 5-question SPACE survey, identical wording each time"
+
+ai:
+  agents_in_use: true
+  attribution_mechanism: "commit-trailer"
+  attribution_trailers: ["Assisted-by", "Authored-scope", "Satisfies", "Risk-class"]
+  attribution_mandatory: true
+  author_of_record: "the human who merges"
+  max_autonomy_class: "R1"
+  human_approval_required_above: "R1"
+  distinct_identity_per_agent: true
+  protected_paths: ["specs/**", "contracts/**", ".github/workflows/**", "k8s/**", "migrations/**", "policy/**"]
+  protected_path_hook: ".github/hooks/deny-protected-paths.sh"
+  agent_cannot_bypass_branch_protection: true
+  max_open_agent_prs: 6
+  max_files_per_agent_diff: 20
+  dependency_additions_require_human: true
+  ci_is_the_only_source_of_truth: true
+  licence_similarity_scan: "on the release artefact, quarterly"
+  prompt_egress_policy: "source code yes, under the enterprise agreement with no-training terms; production data never"
+  adoption_rung: 4
+
+support:
+  first_release: "2026-04-01"
+  supported_until: "2031-04-01"
+  eol: "2031-10-01"
+  support_period_years: 5
+  deprecation_notice_days: 180
+  notice_channels: ["response headers", "changelog", "account contact"]
+  replacement: "not yet designated"
+  shutdown_stages: ["stop new signups", "brownout", "read-only", "off", "artefacts archived"]
+  data_disposal_policy: "docs/compliance/retention.md"
+  disposal_record_required: true

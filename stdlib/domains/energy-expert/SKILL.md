@@ -7,6 +7,7 @@ description: >-
   or when the task involves Energy Systems, Smart Grid Technology, Standards and Protocols,
   or Smart Grid Operations.
 category: domains
+license: Apache-2.0
 tags: [energy, smart-grid, renewable, power, utilities, scada]
 allowed-tools:
   - Read

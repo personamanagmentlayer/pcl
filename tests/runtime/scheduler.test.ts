@@ -604,3 +604,162 @@ describe('TaskScheduler', () => {
     });
   });
 });
+
+describe('TaskScheduler lifecycle and events', () => {
+  it('clears the timeout timer once a task settles', async () => {
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    const scheduler = new TaskScheduler({ defaultTimeout: 60_000 });
+    await scheduler.schedule({ priority: 'normal', fn: async () => 1 });
+    // A 60 s timer left armed kept the process alive after every task.
+    expect(clear).toHaveBeenCalled();
+    clear.mockRestore();
+  });
+
+  it('removes its abort listener once a task settles', async () => {
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, 'removeEventListener');
+    const scheduler = new TaskScheduler();
+    await scheduler.schedule({
+      priority: 'normal',
+      fn: async () => 1,
+      signal: controller.signal,
+    });
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
+  it('refuses at once a task whose signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const scheduler = new TaskScheduler({ defaultTimeout: 60_000 });
+    await expect(
+      scheduler.schedule({
+        priority: 'normal',
+        fn: () => new Promise(() => undefined),
+        signal: controller.signal,
+      })
+    ).rejects.toThrow(/aborted/);
+  });
+
+  it('announces queued, started and completed, with the wait and the run time', async () => {
+    const scheduler = new TaskScheduler();
+    const seen: string[] = [];
+    let completed: { waitMs: number; executionMs: number } | undefined;
+    const stop = scheduler.on((event) => {
+      seen.push(event.type);
+      if (event.type === 'task:completed') completed = event;
+    });
+    await scheduler.schedule({ id: 't1', priority: 'high', fn: async () => 1 });
+    expect(seen).toEqual(['task:queued', 'task:started', 'task:completed']);
+    expect(completed!.waitMs).toBeGreaterThanOrEqual(0);
+    expect(completed!.executionMs).toBeGreaterThanOrEqual(0);
+    stop();
+    await scheduler.schedule({ priority: 'high', fn: async () => 2 });
+    expect(seen).toHaveLength(3);
+  });
+
+  it('keeps a task whose observer throws', async () => {
+    const scheduler = new TaskScheduler();
+    scheduler.on(() => {
+      throw new Error('observer bug');
+    });
+    await expect(
+      scheduler.schedule({ priority: 'low', fn: async () => 'ok' })
+    ).resolves.toBe('ok');
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                     SLOTS, NO-TIMER TASKS, ABORT WHILE QUEUED
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('TaskScheduler.acquire', () => {
+  it('holds a slot until released, so a second waits', async () => {
+    const scheduler = new TaskScheduler({ maxConcurrent: 1 });
+    const release = await scheduler.acquire();
+    let second = false;
+    const pending = scheduler.acquire().then((r) => {
+      second = true;
+      return r;
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(second).toBe(false);
+    expect(scheduler.getStats()).toMatchObject({ running: 1, queued: 1 });
+
+    release();
+    release(); // twice is harmless
+    (await pending)();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(scheduler.getStats()).toMatchObject({
+      running: 0,
+      queued: 0,
+      completed: 2,
+    });
+  });
+
+  it('sets no timer on a slot, however long it is held', async () => {
+    vi.useFakeTimers();
+    try {
+      const scheduler = new TaskScheduler({
+        maxConcurrent: 1,
+        defaultTimeout: 50,
+      });
+      const release = await scheduler.acquire();
+      await vi.advanceTimersByTimeAsync(10_000);
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(scheduler.getStats()).toMatchObject({ completed: 1, failed: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('withdraws a request aborted while it waits', async () => {
+    const scheduler = new TaskScheduler({ maxConcurrent: 1 });
+    const events: string[] = [];
+    scheduler.on((event) => events.push(event.type));
+    const release = await scheduler.acquire();
+    const controller = new AbortController();
+    const waiting = scheduler.acquire({ signal: controller.signal });
+    controller.abort();
+    await expect(waiting).rejects.toThrow('aborted');
+    expect(scheduler.getStats().queued).toBe(0);
+    expect(events).toContain('task:cancelled');
+    release();
+  });
+
+  it('refuses at once a request whose signal is already aborted', async () => {
+    const scheduler = new TaskScheduler();
+    await expect(
+      scheduler.acquire({ signal: AbortSignal.abort() })
+    ).rejects.toThrow('aborted');
+    expect(scheduler.getStats()).toMatchObject({ queued: 0, running: 0 });
+  });
+});
+
+describe('TaskScheduler options are validated', () => {
+  it.each([0, -1, 1.5, Number.NaN])('refuses maxConcurrent %s', (value) => {
+    expect(() => new TaskScheduler({ maxConcurrent: value })).toThrow(
+      'maxConcurrent must be a positive integer'
+    );
+  });
+
+  it.each([0, -5, Number.NaN, Number.POSITIVE_INFINITY])(
+    'refuses defaultTimeout %s',
+    (value) => {
+      expect(() => new TaskScheduler({ defaultTimeout: value })).toThrow(
+        'defaultTimeout must be a positive number of milliseconds'
+      );
+    }
+  );
+
+  it('a task with timeout: null runs past the default timeout', async () => {
+    const scheduler = new TaskScheduler({ defaultTimeout: 20 });
+    await expect(
+      scheduler.schedule({
+        priority: 'normal',
+        timeout: null,
+        fn: () => new Promise((r) => setTimeout(() => r('late'), 60)),
+      })
+    ).resolves.toBe('late');
+  });
+});

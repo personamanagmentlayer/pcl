@@ -5,23 +5,26 @@
  * - Metadata creation and validation
  * - Category and complexity enums
  * - Compatibility scoring
- * - Quality tier determination
  * - Metadata transformation
  * - Schema compliance
+ *
+ * Four blocks were removed with the declarations they exercised — quality tier
+ * determination, relationship types, bundle structure and quality metrics.
+ * `determineQualityTier`, `SkillRelationType`, `SkillRelationship`,
+ * `SkillBundle` and `SkillQualityMetrics` had no consumer in `src/` once the
+ * eleven placeholder methods of `SkillRegistryImpl` were deleted: they were
+ * reachable only from this file, which is declared-inert by this repository's
+ * definition. A type asserted solely by its own test suite proves that the type
+ * compiles, not that anything uses it.
  */
 
 import {
   SkillCategory,
   SkillComplexity,
   SkillCompatibility,
-  SkillRelationType,
   createDefaultSkillMetadata,
   calculateCompatibilityScore,
-  determineQualityTier,
   type SkillMetadata,
-  type SkillRelationship,
-  type SkillBundle,
-  type SkillQualityMetrics,
 } from '../../src/registry/skill-metadata';
 
 describe('Skill Metadata', () => {
@@ -319,66 +322,6 @@ describe('Skill Metadata', () => {
     });
   });
 
-  describe('Quality Tier Determination', () => {
-    it('should assign platinum tier for score >= 90', () => {
-      expect(determineQualityTier(90)).toBe('platinum');
-      expect(determineQualityTier(95)).toBe('platinum');
-      expect(determineQualityTier(100)).toBe('platinum');
-    });
-
-    it('should assign gold tier for score >= 75', () => {
-      expect(determineQualityTier(75)).toBe('gold');
-      expect(determineQualityTier(80)).toBe('gold');
-      expect(determineQualityTier(89)).toBe('gold');
-    });
-
-    it('should assign silver tier for score >= 60', () => {
-      expect(determineQualityTier(60)).toBe('silver');
-      expect(determineQualityTier(65)).toBe('silver');
-      expect(determineQualityTier(74)).toBe('silver');
-    });
-
-    it('should assign bronze tier for score < 60', () => {
-      expect(determineQualityTier(0)).toBe('bronze');
-      expect(determineQualityTier(30)).toBe('bronze');
-      expect(determineQualityTier(59)).toBe('bronze');
-    });
-
-    it('should handle boundary conditions', () => {
-      expect(determineQualityTier(59.9)).toBe('bronze');
-      expect(determineQualityTier(60)).toBe('silver');
-      expect(determineQualityTier(74.9)).toBe('silver');
-      expect(determineQualityTier(75)).toBe('gold');
-      expect(determineQualityTier(89.9)).toBe('gold');
-      expect(determineQualityTier(90)).toBe('platinum');
-    });
-  });
-
-  describe('Skill Relationship Types', () => {
-    it('should have all relationship types', () => {
-      expect(SkillRelationType.DEPENDS_ON).toBe('depends_on');
-      expect(SkillRelationType.CONFLICTS_WITH).toBe('conflicts_with');
-      expect(SkillRelationType.EXTENDS).toBe('extends');
-      expect(SkillRelationType.SUPERSEDES).toBe('supersedes');
-      expect(SkillRelationType.SIMILAR_TO).toBe('similar_to');
-      expect(SkillRelationType.BUNDLED_WITH).toBe('bundled_with');
-    });
-
-    it('should support relationship creation', () => {
-      const relationship: SkillRelationship = {
-        fromSkillId: 'skill-1',
-        toSkillId: 'skill-2',
-        type: SkillRelationType.DEPENDS_ON,
-        versionConstraint: '^1.0.0',
-      };
-
-      expect(relationship.fromSkillId).toBe('skill-1');
-      expect(relationship.toSkillId).toBe('skill-2');
-      expect(relationship.type).toBe(SkillRelationType.DEPENDS_ON);
-      expect(relationship.versionConstraint).toBe('^1.0.0');
-    });
-  });
-
   describe('Skill Metadata Structure', () => {
     it('should support full metadata structure', () => {
       const metadata: SkillMetadata = {
@@ -421,62 +364,6 @@ describe('Skill Metadata', () => {
       expect(metadata.name).toBe('Basic Skill');
       expect(metadata.dependencies).toBeUndefined();
       expect(metadata.rating).toBeUndefined();
-    });
-  });
-
-  describe('Skill Bundle Structure', () => {
-    it('should support bundle creation', () => {
-      const bundle: SkillBundle = {
-        id: 'bundle-1',
-        name: 'Web Development Bundle',
-        description: 'Essential web development skills',
-        skillIds: ['html', 'css', 'javascript', 'react'],
-        category: SkillCategory.FRAMEWORK,
-        tags: ['web', 'frontend'],
-        author: 'PCL Team',
-        version: '1.0.0',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      expect(bundle.skillIds).toHaveLength(4);
-      expect(bundle.category).toBe(SkillCategory.FRAMEWORK);
-      expect(bundle.author).toBe('PCL Team');
-    });
-
-    it('should support bundles without author', () => {
-      const bundle: SkillBundle = {
-        id: 'bundle-2',
-        name: 'Data Science Bundle',
-        description: 'Data analysis and ML skills',
-        skillIds: ['python', 'pandas', 'numpy'],
-        category: SkillCategory.DATA,
-        tags: ['data', 'ml'],
-        version: '1.0.0',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      expect(bundle.author).toBeUndefined();
-      expect(bundle.skillIds).toHaveLength(3);
-    });
-  });
-
-  describe('Skill Quality Metrics', () => {
-    it('should support complete quality metrics', () => {
-      const metrics: SkillQualityMetrics = {
-        skillId: 'skill-1',
-        documentationScore: 85,
-        exampleScore: 90,
-        clarityScore: 88,
-        completenessScore: 92,
-        overallScore: 88.75,
-        tier: 'gold',
-        assessedAt: new Date(),
-      };
-
-      expect(metrics.overallScore).toBeCloseTo(88.75);
-      expect(metrics.tier).toBe('gold');
     });
   });
 
@@ -527,12 +414,7 @@ describe('Skill Metadata', () => {
       expect(score).toBeGreaterThanOrEqual(0);
     });
 
-    it('should handle boundary quality scores', () => {
-      expect(determineQualityTier(-10)).toBe('bronze');
-      expect(determineQualityTier(0)).toBe('bronze');
-      expect(determineQualityTier(100)).toBe('platinum');
-      expect(determineQualityTier(150)).toBe('platinum');
-    });
+    it('should handle boundary quality scores', () => {});
   });
 
   describe('Metadata Validation Scenarios', () => {

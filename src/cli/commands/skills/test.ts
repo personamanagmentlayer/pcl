@@ -1,14 +1,21 @@
 /**
  * Skill Test CLI Command
  *
- * Test skills by running their examples with composition testing and benchmarking
+ * Checks a skill document: its examples are inspected structurally, its
+ * declared dependencies are looked for on disk, and compilation is timed.
+ *
+ * The examples are NOT executed. A SKILL.md example is a code block in an
+ * arbitrary language, and PCL executes nothing a skill document carries
+ * (ADR-013), so no mechanism here could run one. Every word this command
+ * prints therefore says "complete"/"incomplete" about a block's shape, never
+ * "pass" about a run that did not happen.
  */
 
 import { readFile, readdir } from 'fs/promises';
 import { join, dirname } from 'path';
-import { parseSkillMd } from '../../../skills/skill-loader';
-import { SkillCompiler } from '../../../skills/skill-compiler';
-import { formatError } from '../../utils/output';
+import { parseSkillMd } from '../../../skills/skill-loader.js';
+import { SkillCompiler } from '../../../skills/skill-compiler.js';
+import { formatError } from '../../utils/output.js';
 
 export interface SkillTestOptions {
   example?: number;
@@ -19,7 +26,7 @@ export interface SkillTestOptions {
 }
 
 /**
- * Test a skill by running its examples
+ * Check a skill document and its examples.
  */
 export async function skillTestCommand(
   filePath: string,
@@ -33,7 +40,10 @@ export async function skillTestCommand(
   } = options;
 
   try {
-    console.log(`Testing skill: ${filePath}\n`);
+    console.log(`Checking skill: ${filePath}`);
+    console.log(
+      'Examples are checked structurally; PCL does not execute code from a skill document.\n'
+    );
 
     // Read and parse skill
     const content = await readFile(filePath, 'utf-8');
@@ -82,7 +92,9 @@ export async function skillTestCommand(
     // Test examples
     if (!skill.examples || skill.examples.length === 0) {
       console.log('⚠ No examples found in skill');
-      console.log('\nSkills should include examples for testing.');
+      console.log(
+        '\nA skill is easier to review when it shows at least one example.'
+      );
 
       if (benchmark) {
         displayBenchmarkResults(compileTime, 0);
@@ -91,7 +103,7 @@ export async function skillTestCommand(
     }
 
     console.log('═══════════════════════════════════════════════════');
-    console.log('Example Testing');
+    console.log('Example Checks');
     console.log('═══════════════════════════════════════════════════\n');
     console.log(`Found ${skill.examples.length} example(s)\n`);
 
@@ -114,12 +126,12 @@ export async function skillTestCommand(
       const ex = examplesToTest[i];
       const exampleNum = example !== undefined ? example : i + 1;
 
-      console.log(`Testing Example ${exampleNum}: ${ex.description}`);
+      console.log(`Example ${exampleNum}: ${ex.description}`);
 
       let testResult;
       if (benchmark) {
         const start = performance.now();
-        testResult = testExample(ex.code, verbose);
+        testResult = checkExampleBlock(ex.code, verbose);
         const elapsed = performance.now() - start;
         totalExampleTime += elapsed;
 
@@ -127,17 +139,17 @@ export async function skillTestCommand(
           console.log(`    ⏱ ${elapsed.toFixed(2)}ms`);
         }
       } else {
-        testResult = testExample(ex.code, verbose);
+        testResult = checkExampleBlock(ex.code, verbose);
       }
 
       if (testResult.success) {
-        console.log(`  ✓ Pass`);
+        console.log(`  ✓ Complete`);
         if (verbose && testResult.message) {
           console.log(`    ${testResult.message}`);
         }
         passed++;
       } else {
-        console.log(`  ✗ Fail`);
+        console.log(`  ✗ Incomplete`);
         if (testResult.message) {
           console.log(`    ${testResult.message}`);
         }
@@ -149,9 +161,9 @@ export async function skillTestCommand(
     console.log('\n═══════════════════════════════════════════════════');
     console.log('Summary');
     console.log('═══════════════════════════════════════════════════');
-    console.log(`Results: ${passed} passed, ${failed} failed`);
+    console.log(`Results: ${passed} complete, ${failed} incomplete`);
     console.log(
-      `Success Rate: ${((passed / (passed + failed)) * 100).toFixed(1)}%`
+      `Complete: ${((passed / (passed + failed)) * 100).toFixed(1)}%`
     );
 
     // Benchmark results
@@ -173,9 +185,13 @@ export async function skillTestCommand(
 }
 
 /**
- * Test an example code block
+ * Inspect one example code block.
+ *
+ * Three structural checks, no execution: the block carries a comment, enough
+ * content to be meaningful, and some grouping syntax. Two of the three must
+ * hold for the block to count as complete.
  */
-function testExample(
+function checkExampleBlock(
   code: string,
   verbose: boolean
 ): { success: boolean; message?: string } {
@@ -418,7 +434,7 @@ function displayBenchmarkResults(
 
   // Performance rating
   const totalTime = compileTime + exampleTime;
-  let rating = '';
+  let rating: string;
   if (totalTime < 50) {
     rating = '⚡ Excellent';
   } else if (totalTime < 100) {

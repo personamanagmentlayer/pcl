@@ -1,0 +1,25 @@
+@startuml
+!include <C4/C4_Container>
+
+title Shop — container view
+LAYOUT_LEFT_RIGHT()
+AddRelTag("async", $lineStyle = DashedLine(), $legendText = "asynchronous message")
+
+Person(customer, "Customer", "Buys products online")
+System_Boundary(shop, "Shop") {
+    Container(web, "Web App", "Next.js", "Catalogue, cart and checkout UI")
+    Container(api, "Orders API", "Go", "Validates and places orders")
+    ContainerDb(db, "Orders DB", "PostgreSQL 17", "Orders and order lines")
+    ContainerQueue(bus, "Order events", "Kafka", "OrderPlaced, OrderPaid")
+    Container(worker, "Fulfilment Worker", "Go", "Reserves stock, books shipping")
+}
+System_Ext(pay, "Payment Provider", "Card payments")
+Rel(customer, web, "Browses and orders using", "HTTPS")
+Rel(web, api, "Places orders", "HTTPS/JSON")
+Rel(api, db, "Reads and writes orders", "SQL/TLS")
+Rel(api, pay, "Authorises payment", "HTTPS/REST")
+Rel(api, bus, "Publishes OrderPlaced", "Kafka/TLS", $tags="async")
+Rel(bus, worker, "Delivers OrderPlaced", "Kafka/TLS", $tags="async")
+
+SHOW_LEGEND()
+@enduml

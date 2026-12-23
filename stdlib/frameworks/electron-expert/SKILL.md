@@ -17,6 +17,7 @@ tags: [desktop, electron, nodejs, cross-platform, windows, macos, linux]
 category: frameworks
 phase: 6
 author: PCL Stdlib Team
+license: Apache-2.0
 ---
 
 # Electron Expert

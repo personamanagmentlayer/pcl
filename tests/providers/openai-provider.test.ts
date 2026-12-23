@@ -143,7 +143,7 @@ describe('OpenAIProvider', () => {
       expect(caps.streaming).toBe(true);
       expect(caps.functionCalling).toBe(true);
       expect(caps.vision).toBe(true);
-      expect(caps.jsonMode).toBe(true);
+      expect(caps.jsonMode).toBe(false);
       expect(caps.systemMessages).toBe(true);
       expect(caps.maxContextTokens).toBe(128000);
       expect(caps.maxOutputTokens).toBe(16384);
@@ -436,12 +436,18 @@ describe('OpenAIProvider', () => {
             message: {
               role: 'assistant',
               content: null,
-              function_call: {
-                name: 'get_weather',
-                arguments: '{"location":"Paris"}',
-              },
+              tool_calls: [
+                {
+                  id: 'call_x',
+                  type: 'function',
+                  function: {
+                    name: 'get_weather',
+                    arguments: '{"location":"Paris"}',
+                  },
+                },
+              ],
             },
-            finish_reason: 'function_call',
+            finish_reason: 'tool_calls',
           },
         ],
         usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
@@ -574,7 +580,7 @@ describe('OpenAIProvider', () => {
       await expect(provider.complete(request)).rejects.toThrow();
     });
 
-    it('should convert tools to functions format', async () => {
+    it('should convert tools to the tools format', async () => {
       const mockResponse = {
         id: 'chatcmpl-123',
         object: 'chat.completion',
@@ -612,9 +618,18 @@ describe('OpenAIProvider', () => {
 
       const fetchCall = mockFetch.mock.calls[0];
       const body = JSON.parse(fetchCall[1].body);
-      expect(body.functions).toBeDefined();
-      expect(body.functions[0].name).toBe('test_function');
-      expect(body.function_call).toBe('auto');
+      expect(body.tools).toEqual([
+        {
+          type: 'function',
+          function: {
+            name: 'test_function',
+            description: 'Test',
+            parameters: { type: 'object', properties: {} },
+          },
+        },
+      ]);
+      expect(body).not.toHaveProperty('functions');
+      expect(body).not.toHaveProperty('function_call');
     });
   });
 

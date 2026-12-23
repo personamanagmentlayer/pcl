@@ -62,3 +62,7 @@ if (parseResult.ok) {
     console.log(`  - ${err.message}`);
   });
 }
+
+// Neither phase's failure reached the exit code before: a tokenizer or
+// parser regression printed "✗" and still exited 0.
+process.exit(tokenResult.ok && parseResult.ok ? 0 : 1);

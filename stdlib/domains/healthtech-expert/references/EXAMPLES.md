@@ -626,3 +626,144 @@ def example_rpm_workflow():
 if __name__ == "__main__":
     example_rpm_workflow()
 ```
+
+### FHIR Observation for a Blood-Pressure Reading
+
+Demonstrates the FHIR R4 blood-pressure panel as a device would post it — LOINC
+codes, UCUM units, and the patient named only by a logical id so no PHI rides in
+the Observation itself.
+
+```json
+{
+  "resourceType": "Observation",
+  "id": "obs-bp-20260610-0931",
+  "status": "final",
+  "category": [
+    {
+      "coding": [
+        {
+          "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+          "code": "vital-signs"
+        }
+      ]
+    }
+  ],
+  "code": {
+    "coding": [
+      {
+        "system": "http://loinc.org",
+        "code": "85354-9",
+        "display": "Blood pressure panel with all children optional"
+      }
+    ]
+  },
+  "subject": { "reference": "Patient/a7c41e2b-1f09-4d55-9a2c-3b8e0d6f1a44" },
+  "effectiveDateTime": "2026-06-10T09:31:00-04:00",
+  "device": { "reference": "Device/cuff-0912" },
+  "component": [
+    {
+      "code": {
+        "coding": [
+          {
+            "system": "http://loinc.org",
+            "code": "8480-6",
+            "display": "Systolic blood pressure"
+          }
+        ]
+      },
+      "valueQuantity": {
+        "value": 138,
+        "unit": "mm[Hg]",
+        "system": "http://unitsofmeasure.org",
+        "code": "mm[Hg]"
+      }
+    },
+    {
+      "code": {
+        "coding": [
+          {
+            "system": "http://loinc.org",
+            "code": "8462-4",
+            "display": "Diastolic blood pressure"
+          }
+        ]
+      },
+      "valueQuantity": {
+        "value": 86,
+        "unit": "mm[Hg]",
+        "system": "http://unitsofmeasure.org",
+        "code": "mm[Hg]"
+      }
+    }
+  ]
+}
+```
+
+Demonstrates reading that resource safely: the component lookup is by LOINC code
+rather than by array position, the unit is checked rather than assumed, and the
+payload is asserted to carry no direct identifier before it is forwarded.
+
+```python
+import json
+from typing import Dict
+
+LOINC_SYSTOLIC = "8480-6"
+LOINC_DIASTOLIC = "8462-4"
+UCUM_MMHG = "mm[Hg]"
+
+# Keys whose presence would carry PHI into an analytics or research extract.
+# The Observation names the patient only by logical id; the Patient resource
+# that re-identifies them stays behind the consent check.
+DIRECT_IDENTIFIER_KEYS = {"name", "telecom", "address", "birthDate", "identifier"}
+
+
+def component_value(observation: Dict, loinc_code: str) -> float:
+    # Index by code, never by position: a cuff that reports diastolic first,
+    # or adds a mean arterial pressure component, breaks component[0].
+    for component in observation.get("component", []):
+        codes = {coding["code"] for coding in component["code"]["coding"]}
+        if loinc_code in codes:
+            quantity = component["valueQuantity"]
+            if quantity.get("code") != UCUM_MMHG:
+                raise ValueError(
+                    f"{loinc_code} reported in {quantity.get('code')!r}, expected {UCUM_MMHG}"
+                )
+            return float(quantity["value"])
+    raise KeyError(f"Observation carries no component {loinc_code}")
+
+
+def phi_minimal(observation: Dict) -> bool:
+    return not DIRECT_IDENTIFIER_KEYS & observation.keys()
+
+
+def stage(observation: Dict) -> str:
+    # ACC/AHA 2017 categories, in one named place. A copy inlined at each call
+    # site is how two screens come to disagree about the same reading.
+    systolic = component_value(observation, LOINC_SYSTOLIC)
+    diastolic = component_value(observation, LOINC_DIASTOLIC)
+    if systolic >= 180 or diastolic >= 120:
+        return "hypertensive-crisis"
+    if systolic >= 140 or diastolic >= 90:
+        return "stage-2-hypertension"
+    if systolic >= 130 or diastolic >= 80:
+        return "stage-1-hypertension"
+    if systolic >= 120:
+        return "elevated"
+    return "normal"
+
+
+if __name__ == "__main__":
+    observation = json.loads(
+        '{"resourceType":"Observation","id":"obs-bp-20260610-0931","status":"final",'
+        '"code":{"coding":[{"system":"http://loinc.org","code":"85354-9"}]},'
+        '"subject":{"reference":"Patient/a7c41e2b-1f09-4d55-9a2c-3b8e0d6f1a44"},'
+        '"effectiveDateTime":"2026-06-10T09:31:00-04:00",'
+        '"component":[{"code":{"coding":[{"system":"http://loinc.org","code":"8480-6"}]},'
+        '"valueQuantity":{"value":138,"unit":"mm[Hg]","code":"mm[Hg]"}},'
+        '{"code":{"coding":[{"system":"http://loinc.org","code":"8462-4"}]},'
+        '"valueQuantity":{"value":86,"unit":"mm[Hg]","code":"mm[Hg]"}}]}'
+    )
+    print("PHI-minimal:", phi_minimal(observation))
+    print("systolic:", component_value(observation, LOINC_SYSTOLIC))
+    print("stage:", stage(observation))
+```

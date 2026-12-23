@@ -1,0 +1,32 @@
+// Attack tree — goal at the root, AND/OR refinements, leaves = concrete attacks with mitigations.
+digraph "attack-tree" {
+  label="Attack tree — steal customer card data (which paths, which controls?)"; labelloc=t; fontsize=16; fontname="Helvetica";
+  rankdir=TB; nodesep=0.4; ranksep=0.6;
+  node [fontname="Helvetica", fontsize=11, shape=box, style="rounded,filled", fillcolor="#FFFFFF", color="#1F2937"];
+  edge [color="#374151"];
+
+  goal [label="Steal card data", fillcolor="#B42318", fontcolor="#FFFFFF", color="#7A1A12"];
+  or1  [label="OR", shape=circle, width=0.4, fixedsize=true];
+  a1   [label="Compromise web tier"];
+  a2   [label="Read payments DB"];
+  a3   [label="Intercept traffic"];
+  and1 [label="AND", shape=doublecircle, width=0.45, fixedsize=true];
+  l1   [label="Steal DB credentials\n[mitigation: vault, rotation]"];
+  l2   [label="Reach DB network\n[mitigation: NetworkPolicy, no public IP]"];
+  l3   [label="XSS skimming script\n[mitigation: CSP, SRI]"];
+  l4   [label="TLS downgrade\n[mitigation: HSTS, TLS 1.2+]"];
+
+  goal -> or1;
+  or1 -> a1; or1 -> a2; or1 -> a3;
+  a1 -> l3;
+  a2 -> and1; and1 -> l1; and1 -> l2;
+  a3 -> l4;
+
+  subgraph cluster_legend {
+    label="Legend"; style="rounded"; color="#4B5563"; fontsize=11;
+    k1 [label="Attacker goal", fillcolor="#B42318", fontcolor="#FFFFFF"];
+    k2 [label="OR: any child suffices", shape=circle, fixedsize=false];
+    k3 [label="AND: all children needed", shape=doublecircle, fixedsize=false];
+    k1 -> k2 -> k3 [style=invis];
+  }
+}

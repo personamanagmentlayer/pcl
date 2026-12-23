@@ -11,7 +11,8 @@
  * @version 1.0.0
  */
 
-import { metrics, ValueType } from '@opentelemetry/api';
+import { type MeterProvider, metrics, ValueType } from '@opentelemetry/api';
+import { packageVersion } from '../package-version.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPES
@@ -20,6 +21,24 @@ import { metrics, ValueType } from '@opentelemetry/api';
 export interface MetricsCollectorOptions {
   readonly prefix?: string;
 }
+
+/** How a workflow run ended: its terminal `WorkflowState.status`. */
+export type WorkflowEndStatus =
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'skipped';
+
+/**
+ * Bucket bounds of every `_seconds` histogram, in seconds: from a cached
+ * answer (milliseconds) to a long model call or workflow (minutes). The SDK's
+ * default bounds (0, 5, 10, 25 … 10 000) are meant for milliseconds: in
+ * seconds, every model call fell in the first two buckets and no quantile
+ * could be read from them.
+ */
+export const SECONDS_BUCKETS: readonly number[] = Object.freeze([
+  0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300,
+]);
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              METRICS COLLECTOR
@@ -34,6 +53,7 @@ export class MetricsCollector {
 
   // Persona metrics
   private readonly personaActivations;
+  private readonly personaEscalations;
   private readonly personaMessages;
   private readonly personaTokens;
   private readonly personaResponseDuration;
@@ -53,6 +73,12 @@ export class MetricsCollector {
   // Provider metrics
   private readonly providerRequests;
   private readonly providerErrors;
+  private readonly retrievalFailures;
+  private readonly skillPathsNotListed;
+  private readonly memoryManageCapReached;
+  private readonly memoryManageFloorTouched;
+  private readonly memoryManageRefusalBursts;
+  private readonly memoryManageFloorFull;
   private readonly providerLatency;
   private readonly providerTokens;
   private readonly providerCost;
@@ -70,13 +96,22 @@ export class MetricsCollector {
 
   constructor(options: MetricsCollectorOptions = {}) {
     this.prefix = options.prefix || 'pcl';
-    this.meter = metrics.getMeter('pcl-runtime', '1.0.0');
+    this.meter = metrics.getMeter('pcl-runtime', packageVersion());
 
     // Initialize persona metrics
     this.personaActivations = this.meter.createCounter(
       `${this.prefix}_persona_activations_total`,
       {
         description: 'Total number of persona activations',
+        valueType: ValueType.INT,
+      }
+    );
+
+    this.personaEscalations = this.meter.createCounter(
+      `${this.prefix}_persona_escalations_total`,
+      {
+        description:
+          'Escalations on a low confidence (ADR-067 D10), by outcome: escalated or not-measured',
         valueType: ValueType.INT,
       }
     );
@@ -102,6 +137,7 @@ export class MetricsCollector {
       {
         description: 'Persona response time in seconds',
         valueType: ValueType.DOUBLE,
+        advice: { explicitBucketBoundaries: [...SECONDS_BUCKETS] },
       }
     );
 
@@ -127,6 +163,7 @@ export class MetricsCollector {
       {
         description: 'Team response time in seconds',
         valueType: ValueType.DOUBLE,
+        advice: { explicitBucketBoundaries: [...SECONDS_BUCKETS] },
       }
     );
 
@@ -152,6 +189,7 @@ export class MetricsCollector {
       {
         description: 'Workflow execution time in seconds',
         valueType: ValueType.DOUBLE,
+        advice: { explicitBucketBoundaries: [...SECONDS_BUCKETS] },
       }
     );
 
@@ -188,11 +226,71 @@ export class MetricsCollector {
       }
     );
 
+    // ADR-066 D6: a persona that declares retrieval { } does not answer when
+    // its retrieval fails — an alerting point (A09), by persona and outcome.
+    this.retrievalFailures = this.meter.createCounter(
+      `${this.prefix}_retrieval_failures_total`,
+      {
+        description:
+          'Sends refused because the persona’s declared retrieval failed',
+        valueType: ValueType.INT,
+      }
+    );
+
+    // ADR-053 A3 R1 D9: a model asking a skill for a file the skill does not
+    // list is either confused or steered by its input — counted by persona,
+    // the alert the review named, never with the path it asked for.
+    // ADR-020 A1.8: a persona reshaping its own view is watched where it
+    // could hide something — its cap reached, an operation reaching an entry
+    // the floor keeps, three or more refusals in one send. By persona only.
+    this.memoryManageCapReached = this.meter.createCounter(
+      `${this.prefix}_memory_manage_cap_reached_total`,
+      {
+        description:
+          'Memory tool calls refused because the persona reached its operation cap',
+        valueType: ValueType.INT,
+      }
+    );
+    this.memoryManageFloorTouched = this.meter.createCounter(
+      `${this.prefix}_memory_manage_floor_touched_total`,
+      {
+        description:
+          'Memory operations applied that reach an entry the floor keeps',
+        valueType: ValueType.INT,
+      }
+    );
+    this.memoryManageRefusalBursts = this.meter.createCounter(
+      `${this.prefix}_memory_manage_refusal_bursts_total`,
+      {
+        description:
+          'Sends in which three or more memory tool calls were refused',
+        valueType: ValueType.INT,
+      }
+    );
+    this.memoryManageFloorFull = this.meter.createCounter(
+      `${this.prefix}_memory_manage_floor_full_total`,
+      {
+        description:
+          'Memory tool calls refused, or entries not kept, because the floor reached its bound',
+        valueType: ValueType.INT,
+      }
+    );
+
+    this.skillPathsNotListed = this.meter.createCounter(
+      `${this.prefix}_skill_file_not_listed_total`,
+      {
+        description:
+          'load_skill_file calls refused because the path is not listed by the skill',
+        valueType: ValueType.INT,
+      }
+    );
+
     this.providerLatency = this.meter.createHistogram(
       `${this.prefix}_provider_latency_seconds`,
       {
         description: 'Provider API latency in seconds',
         valueType: ValueType.DOUBLE,
+        advice: { explicitBucketBoundaries: [...SECONDS_BUCKETS] },
       }
     );
 
@@ -250,6 +348,7 @@ export class MetricsCollector {
       {
         description: 'Task wait time in queue (seconds)',
         valueType: ValueType.DOUBLE,
+        advice: { explicitBucketBoundaries: [...SECONDS_BUCKETS] },
       }
     );
 
@@ -258,6 +357,7 @@ export class MetricsCollector {
       {
         description: 'Task execution time (seconds)',
         valueType: ValueType.DOUBLE,
+        advice: { explicitBucketBoundaries: [...SECONDS_BUCKETS] },
       }
     );
   }
@@ -265,6 +365,19 @@ export class MetricsCollector {
   // ═════════════════════════════════════════════════════════════════════════════
   //                              PERSONA METRICS
   // ═════════════════════════════════════════════════════════════════════════════
+
+  /**
+   * One `persona:escalation` (ADR-067 C8): an alert can count them, per
+   * origin and per target — both declared names, so the cardinality is the
+   * program's.
+   */
+  recordPersonaEscalation(
+    persona: string,
+    target: string,
+    outcome: 'escalated' | 'not-measured'
+  ): void {
+    this.personaEscalations.add(1, { persona_id: persona, target, outcome });
+  }
 
   recordPersonaActivation(personaId: string): void {
     this.personaActivations.add(1, { persona_id: personaId });
@@ -318,17 +431,29 @@ export class MetricsCollector {
     this.activeWorkflows.add(1, { workflow_name: workflowName });
   }
 
+  /**
+   * A run ended. `started` false for a run refused before it started (no
+   * `recordWorkflowStart`): counted, but not taken off the active gauge.
+   */
   recordWorkflowEnd(
     workflowName: string,
     durationMs: number,
-    status: 'success' | 'failure'
+    status: WorkflowEndStatus,
+    started = true
   ): void {
-    this.activeWorkflows.add(-1, { workflow_name: workflowName });
+    if (started) {
+      this.activeWorkflows.add(-1, { workflow_name: workflowName });
+    }
     this.workflowExecutions.add(1, { workflow_name: workflowName, status });
     this.workflowDuration.record(durationMs / 1000, {
       workflow_name: workflowName,
       status,
     });
+  }
+
+  /** Takes a run off the active gauge without counting it as an execution. */
+  releaseActiveWorkflow(workflowName: string): void {
+    this.activeWorkflows.add(-1, { workflow_name: workflowName });
   }
 
   recordWorkflowStep(workflowName: string, stepName: string): void {
@@ -353,6 +478,36 @@ export class MetricsCollector {
 
   recordProviderError(provider: string, errorType: string): void {
     this.providerErrors.add(1, { provider, error_type: errorType });
+  }
+
+  /** A retrieval that failed, so its send did not answer (ADR-066 D6). */
+  recordRetrievalFailure(persona: string, outcome: string): void {
+    this.retrievalFailures.add(1, { persona_id: persona, outcome });
+  }
+
+  /** A `load_skill_file` refused as `not-listed` (ADR-053 A3 R1 D9). */
+  /** A memory tool refused at its cap (ADR-020 A1.8). */
+  recordMemoryManageCapReached(persona: string): void {
+    this.memoryManageCapReached.add(1, { persona_id: persona });
+  }
+
+  /** A memory operation applied that reaches a floor entry (ADR-020 A1.8). */
+  recordMemoryManageFloorTouched(persona: string): void {
+    this.memoryManageFloorTouched.add(1, { persona_id: persona });
+  }
+
+  /** A send with three or more refused memory calls (ADR-020 A1.8). */
+  recordMemoryManageRefusalBurst(persona: string): void {
+    this.memoryManageRefusalBursts.add(1, { persona_id: persona });
+  }
+
+  /** The floor at its bound: a call refused or an entry not kept (ADR-020 A1.7). */
+  recordMemoryManageFloorFull(persona: string): void {
+    this.memoryManageFloorFull.add(1, { persona_id: persona });
+  }
+
+  recordSkillFileNotListed(persona: string): void {
+    this.skillPathsNotListed.add(1, { persona_id: persona });
   }
 
   recordProviderTokens(
@@ -395,6 +550,11 @@ export class MetricsCollector {
     this.schedulerExecutionTime.record(executionTimeMs / 1000, { priority });
   }
 
+  /** Takes a task off the running gauge without counting an outcome. */
+  releaseRunningTask(priority: string): void {
+    this.schedulerRunning.add(-1, { priority });
+  }
+
   recordTaskFailed(priority: string, waitTimeMs: number): void {
     this.schedulerRunning.add(-1, { priority });
     this.schedulerFailed.add(1, { priority });
@@ -407,13 +567,28 @@ export class MetricsCollector {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 let defaultCollector: MetricsCollector | null = null;
+/** The global provider the default collector's instruments were made on. */
+let defaultCollectorProvider: MeterProvider | null = null;
+let hostCollector = false;
 
 /**
- * Get the default metrics collector instance
+ * Get the default metrics collector instance.
+ *
+ * The OpenTelemetry metrics API has no proxy: instruments made before a
+ * meter provider is registered are no-ops for good. The default collector is
+ * therefore rebuilt whenever the global provider changed since it was made —
+ * a collector obtained before `initTelemetry` would otherwise record into
+ * nothing for the life of the process. A collector the host set is kept.
  */
 export function getMetricsCollector(): MetricsCollector {
-  if (!defaultCollector) {
+  const provider = metrics.getMeterProvider();
+  if (
+    !defaultCollector ||
+    (!hostCollector && defaultCollectorProvider !== provider)
+  ) {
     defaultCollector = new MetricsCollector();
+    defaultCollectorProvider = provider;
+    hostCollector = false;
   }
   return defaultCollector;
 }
@@ -423,6 +598,7 @@ export function getMetricsCollector(): MetricsCollector {
  */
 export function setMetricsCollector(collector: MetricsCollector): void {
   defaultCollector = collector;
+  hostCollector = true;
 }
 
 /**

@@ -7,11 +7,40 @@ import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { initCommand } from '../../../src/cli/commands/init';
+import { parseArgv } from '../../../src/cli/surface';
+import { parse } from '../../../src/parser';
+import { analyze } from '../../../src/semantic';
 import type { PCLPackage } from '../../../src/build/package-format';
 
 // Mock modules
 vi.mock('node:fs');
 vi.mock('node:fs/promises');
+
+describe('the command line — pcl init --verbose', () => {
+  it('takes --verbose as a bare flag', () => {
+    const parsed = parseArgv(['init', 'my-project', '--verbose']);
+
+    expect(parsed.kind).toBe('command');
+    if (parsed.kind !== 'command') return;
+    expect(parsed.options.verbose).toBe(true);
+  });
+
+  it('takes the short form -v', () => {
+    const parsed = parseArgv(['init', '-v']);
+
+    expect(parsed.kind).toBe('command');
+    if (parsed.kind !== 'command') return;
+    expect(parsed.options.verbose).toBe(true);
+  });
+
+  it('is unset, rather than false, when absent', () => {
+    const parsed = parseArgv(['init']);
+
+    expect(parsed.kind).toBe('command');
+    if (parsed.kind !== 'command') return;
+    expect(parsed.options.verbose).toBeUndefined();
+  });
+});
 
 describe('PCL Init Command', () => {
   const mockCwd = '/test/project';
@@ -109,7 +138,8 @@ describe('PCL Init Command', () => {
       const pkgContent = JSON.parse(writeFileCall![1] as string);
       expect(pkgContent.version).toBe('1.0.0');
       expect(pkgContent.license).toBe('MIT');
-      expect(pkgContent.main).toBe('index.pcl');
+      // Relative to the project root (ADR-078 D3): the file init creates.
+      expect(pkgContent.main).toBe('src/index.pcl');
     });
 
     it('should use provided name option', async () => {
@@ -121,17 +151,6 @@ describe('PCL Init Command', () => {
 
       const pkgContent = JSON.parse(writeFileCall![1] as string);
       expect(pkgContent.name).toBe('my-awesome-project');
-    });
-
-    it('should use provided version option', async () => {
-      await initCommand({ version: '2.0.0' });
-
-      const writeFileCall = vi
-        .mocked(writeFile)
-        .mock.calls.find((call) => call[0].toString().includes('pcl.json'));
-
-      const pkgContent = JSON.parse(writeFileCall![1] as string);
-      expect(pkgContent.version).toBe('2.0.0');
     });
 
     it('should use provided description option', async () => {
@@ -237,12 +256,77 @@ describe('PCL Init Command', () => {
       const indexPath = join(mockCwd, 'src', 'index.pcl');
       expect(writeFile).toHaveBeenCalledWith(
         indexPath,
-        expect.stringContaining('persona EXAMPLE'),
+        expect.stringContaining('persona Assistant'),
         'utf-8'
       );
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining('✓ Created src/index.pcl')
       );
+    });
+
+    /**
+     * The scaffold is the first PCL anybody reads, so it is held to the
+     * compiler rather than to a string match.
+     *
+     * It used to declare `config: { model, temperature }` and
+     * `prompts: { system: … }` — members the compiler reads as nothing. A new
+     * project's first `pcl check` answered with two E_SEMANTIC_021 warnings,
+     * and `pcl build` reported success while emitting a prompt whose only line
+     * was `Name: EXAMPLE`: the model, the temperature and the whole system
+     * prompt were dropped in silence. A `stringContaining('persona …')`
+     * assertion cannot see that, which is why it did not.
+     */
+    it('generates a template the compiler reads with no diagnostics', async () => {
+      await initCommand();
+
+      const written = vi
+        .mocked(writeFile)
+        .mock.calls.find((call) => call[0].toString().includes('index.pcl'));
+      const source = String(written![1]);
+
+      const parsed = parse(source);
+      if (!parsed.ok) {
+        throw new Error('parse() is expected to return Ok');
+      }
+      const analysis = analyze(parsed.value.program);
+      if (!analysis.ok) {
+        throw new Error('analyze() is expected to return Ok');
+      }
+
+      // Zero *diagnostics*, not zero errors — and narrowing on `ok` above
+      // proves neither: both phases return Ok while carrying findings. An
+      // unread member is reported as a *warning*, in a separate array, so
+      // asserting only `errors` would have passed against the broken scaffold.
+      const diagnostics = [
+        ...parsed.value.errors,
+        ...parsed.value.warnings,
+        ...analysis.value.errors,
+        ...analysis.value.warnings,
+      ];
+      expect(diagnostics.map((d) => `${d.code}: ${d.message}`)).toEqual([]);
+    });
+
+    it('declares only members the runtime applies or the registry publishes', async () => {
+      await initCommand();
+
+      const source = String(
+        vi
+          .mocked(writeFile)
+          .mock.calls.find((call) =>
+            call[0].toString().includes('index.pcl')
+          )![1]
+      );
+
+      // `model:` is not a PCL declaration at all — a persona declares a model
+      // *class* (`tier`) and the host maps it, which is what keeps a file
+      // portable across providers. A scaffold teaching `model:` teaches the
+      // one thing the language deliberately does not do.
+      expect(source).not.toMatch(/^\s*model:/m);
+      expect(source).not.toMatch(/^\s*config:/m);
+      expect(source).not.toMatch(/^\s*prompts:/m);
+
+      expect(source).toMatch(/^\s*intent:/m);
+      expect(source).toMatch(/^\s*tier:/m);
     });
 
     it('should include project name in template', async () => {
@@ -334,6 +418,10 @@ describe('PCL Init Command', () => {
 
       const gitignoreContent = gitignoreCall![1] as string;
       expect(gitignoreContent).toContain('node_modules/');
+      // `pcl install` writes every resolved package under `pcl_modules/`
+      // (ADR-006): a generated .gitignore that omitted it committed a
+      // project's entire dependency tree on the first `pcl install`.
+      expect(gitignoreContent).toContain('pcl_modules/');
       expect(gitignoreContent).toContain('.env');
       expect(gitignoreContent).toContain('coverage/');
       expect(gitignoreContent).toContain('.DS_Store');
@@ -354,31 +442,6 @@ describe('PCL Init Command', () => {
     });
   });
 
-  describe('Interactive Mode', () => {
-    beforeEach(() => {
-      vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(mkdir).mockResolvedValue(undefined);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
-    });
-
-    it('should display warning for unimplemented interactive mode', async () => {
-      await initCommand({ interactive: true });
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Interactive mode not yet implemented')
-      );
-    });
-
-    it('should still initialize project in interactive mode', async () => {
-      await initCommand({ interactive: true });
-
-      expect(writeFile).toHaveBeenCalled();
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Project initialized successfully')
-      );
-    });
-  });
-
   describe('Validation Warnings', () => {
     beforeEach(() => {
       vi.mocked(existsSync).mockReturnValue(false);
@@ -388,7 +451,7 @@ describe('PCL Init Command', () => {
 
     it('should warn on validation issues but continue', async () => {
       // Create a package that might have validation warnings
-      await initCommand({ name: 'test-project', version: '1.0.0' });
+      await initCommand({ name: 'test-project' });
 
       // Should complete successfully even if there are warnings
       expect(consoleLogSpy).toHaveBeenCalledWith(
@@ -498,6 +561,83 @@ describe('PCL Init Command', () => {
     });
   });
 
+  describe('Verbose Output', () => {
+    beforeEach(() => {
+      vi.mocked(existsSync).mockReturnValue(false);
+      vi.mocked(mkdir).mockResolvedValue(undefined);
+      vi.mocked(writeFile).mockResolvedValue(undefined);
+    });
+
+    it('is silent about paths without --verbose', async () => {
+      await initCommand();
+
+      expect(consoleLogSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining('Working directory:')
+      );
+    });
+
+    it('prints the working directory and manifest path with --verbose', async () => {
+      await initCommand({ verbose: true });
+
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`Working directory: ${mockCwd}`)
+      );
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`Package manifest:  ${mockPackagePath}`)
+      );
+    });
+
+    it('says whether the name was given or inferred', async () => {
+      await initCommand({ verbose: true, name: 'given-name' });
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Package name: "given-name" (from the name given on the command line)'
+        )
+      );
+
+      consoleLogSpy.mockClear();
+      await initCommand({ verbose: true });
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining('(inferred from the directory name)')
+      );
+    });
+
+    it('announces every file it writes', async () => {
+      await initCommand({ verbose: true });
+
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`Writing ${join(mockCwd, 'src', 'index.pcl')}`)
+      );
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`Writing ${join(mockCwd, '.gitignore')}`)
+      );
+    });
+
+    it('says why a file was left alone when it already exists', async () => {
+      vi.mocked(existsSync).mockImplementation(
+        (path) => !path.toString().endsWith('pcl.json')
+      );
+
+      await initCommand({ verbose: true });
+
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `${join(mockCwd, 'src')} already exists; left as it is.`
+        )
+      );
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `${join(mockCwd, 'src', 'index.pcl')} already exists; left as it is.`
+        )
+      );
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `${join(mockCwd, '.gitignore')} already exists; left as it is.`
+        )
+      );
+    });
+  });
+
   describe('Edge Cases', () => {
     beforeEach(() => {
       vi.mocked(existsSync).mockReturnValue(false);
@@ -534,7 +674,6 @@ describe('PCL Init Command', () => {
     it('should handle all options simultaneously', async () => {
       await initCommand({
         name: 'full-project',
-        version: '3.0.0',
         description: 'Full test',
         author: 'Jane Doe',
         license: 'BSD-3-Clause',
@@ -547,7 +686,6 @@ describe('PCL Init Command', () => {
 
       const pkgContent = JSON.parse(writeFileCall![1] as string);
       expect(pkgContent.name).toBe('full-project');
-      expect(pkgContent.version).toBe('3.0.0');
       expect(pkgContent.description).toBe('Full test');
       expect(pkgContent.author).toBe('Jane Doe');
       expect(pkgContent.license).toBe('BSD-3-Clause');

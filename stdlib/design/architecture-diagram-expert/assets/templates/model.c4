@@ -1,0 +1,85 @@
+// LikeC4 model — one model, many views (validate with: npx likec4 validate .)
+specification {
+  element person {
+    style {
+      shape person
+    }
+  }
+  element system
+  element container
+  element database {
+    style {
+      shape storage
+    }
+  }
+  element queue {
+    style {
+      shape queue
+    }
+  }
+  tag external
+  relationship async {
+    line dashed
+  }
+}
+
+model {
+  customer = person 'Customer' {
+    description 'Buys products online'
+  }
+  shop = system 'Shop' {
+    description 'Catalogue, checkout and order tracking'
+    web = container 'Web App' {
+      technology 'Next.js'
+      description 'Catalogue, cart and checkout UI'
+    }
+    api = container 'Orders API' {
+      technology 'Go'
+      description 'Validates and places orders'
+    }
+    db = database 'Orders DB' {
+      technology 'PostgreSQL'
+    }
+    topic = queue 'order-events' {
+      technology 'Kafka'
+    }
+  }
+  psp = system 'Payment provider' {
+    #external
+    description 'Card payments'
+  }
+
+  customer -> shop.web 'browses and orders using' {
+    technology 'HTTPS'
+  }
+  shop.web -> shop.api 'places orders' {
+    technology 'HTTPS/JSON'
+  }
+  shop.api -> shop.db 'reads and writes orders' {
+    technology 'SQL/TLS'
+  }
+  shop.api -> psp 'authorises payment' {
+    technology 'HTTPS/REST'
+  }
+  shop.api -[async]-> shop.topic 'publishes OrderPlaced' {
+    technology 'Kafka/TLS'
+  }
+}
+
+views {
+  view index {
+    title 'System context — Shop'
+    include *
+  }
+  view containers of shop {
+    title 'Containers — Shop'
+    include *
+  }
+  dynamic view checkout {
+    title 'Checkout — place an order'
+    customer -> shop.web 'submits cart'
+    shop.web -> shop.api 'POST /orders'
+    shop.api -> psp 'authorises payment'
+    shop.api -> shop.db 'stores order'
+  }
+}

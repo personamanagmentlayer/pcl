@@ -110,90 +110,6 @@ export interface SkillMetadata extends ArtifactMetadata {
 }
 
 /**
- * Skill usage metrics
- */
-export interface SkillUsageMetrics {
-  /** Skill ID */
-  skillId: string;
-  /** Total activations */
-  activations: number;
-  /** Successful uses */
-  successCount: number;
-  /** Failed uses */
-  failureCount: number;
-  /** Average response quality (0-100) */
-  avgQuality?: number;
-  /** Total token usage */
-  totalTokens: number;
-  /** Average tokens per use */
-  avgTokens: number;
-  /** Last used timestamp */
-  lastUsed: Date;
-  /** Usage trend (increasing, stable, decreasing) */
-  trend?: 'increasing' | 'stable' | 'decreasing';
-}
-
-/**
- * Skill relationship types
- */
-export enum SkillRelationType {
-  /** Skill depends on another */
-  DEPENDS_ON = 'depends_on',
-  /** Skill conflicts with another */
-  CONFLICTS_WITH = 'conflicts_with',
-  /** Skill extends another */
-  EXTENDS = 'extends',
-  /** Skill supersedes another (newer version) */
-  SUPERSEDES = 'supersedes',
-  /** Skill is similar to another */
-  SIMILAR_TO = 'similar_to',
-  /** Skill is bundled with others */
-  BUNDLED_WITH = 'bundled_with',
-}
-
-/**
- * Skill relationship
- */
-export interface SkillRelationship {
-  /** Source skill ID */
-  fromSkillId: string;
-  /** Target skill ID */
-  toSkillId: string;
-  /** Relationship type */
-  type: SkillRelationType;
-  /** Optional version constraint */
-  versionConstraint?: string;
-  /** Additional metadata */
-  metadata?: Record<string, unknown>;
-}
-
-/**
- * Skill bundle (collection of related skills)
- */
-export interface SkillBundle {
-  /** Bundle ID */
-  id: string;
-  /** Bundle name */
-  name: string;
-  /** Bundle description */
-  description: string;
-  /** Included skill IDs */
-  skillIds: string[];
-  /** Bundle category */
-  category: SkillCategory;
-  /** Bundle tags */
-  tags: string[];
-  /** Bundle author */
-  author?: string;
-  /** Bundle version */
-  version: string;
-  /** Created timestamp */
-  createdAt: Date;
-  /** Updated timestamp */
-  updatedAt: Date;
-}
-
-/**
  * Skill search filters (extended)
  */
 export interface SkillSearchFilters {
@@ -205,8 +121,6 @@ export interface SkillSearchFilters {
   tools?: string[];
   /** Filter by complexity level */
   complexity?: SkillComplexity;
-  /** Filter by minimum rating */
-  minRating?: number;
   /** Filter by compatibility status */
   compatibility?: SkillCompatibility;
   /** Filter by token count range */
@@ -219,8 +133,6 @@ export interface SkillSearchFilters {
   hasDependencies?: boolean;
   /** Exclude skills with conflicts */
   excludeConflicts?: boolean;
-  /** Only trending skills */
-  trendingOnly?: boolean;
   /** Only curated skills */
   curatedOnly?: boolean;
 }
@@ -233,10 +145,11 @@ export interface SkillSearchResult {
   skill: Artifact;
   /** Extended metadata */
   metadata: SkillMetadata;
-  /** Relevance score (0-1) */
-  relevance: number;
-  /** Usage metrics */
-  metrics?: SkillUsageMetrics;
+  /**
+   * Relevance in ]0, 1], relative to the best match of the same search;
+   * absent when the skills were listed without words to rank against.
+   */
+  relevance?: number;
   /** Related skills */
   related?: string[];
   /** Highlighted matches (for search term highlighting) */
@@ -266,26 +179,6 @@ export interface SkillCompatibilityCheck {
 }
 
 /**
- * Skill versioning info
- */
-export interface SkillVersion {
-  /** Version number (semver) */
-  version: string;
-  /** Skill ID for this version */
-  skillId: string;
-  /** Release date */
-  releasedAt: Date;
-  /** Change log */
-  changelog?: string;
-  /** Breaking changes flag */
-  breaking: boolean;
-  /** Previous version */
-  previousVersion?: string;
-  /** Download count for this version */
-  downloads: number;
-}
-
-/**
  * Skill migration guide
  */
 export interface SkillMigrationGuide {
@@ -308,108 +201,11 @@ export interface SkillMigrationGuide {
 }
 
 /**
- * Skill trending data
- */
-export interface SkillTrending {
-  /** Skill ID */
-  skillId: string;
-  /** Skill name */
-  name: string;
-  /** Category */
-  category: SkillCategory;
-  /** Trending score (0-100) */
-  trendingScore: number;
-  /** Downloads in period */
-  downloads: number;
-  /** Growth rate (percentage) */
-  growthRate: number;
-  /** Period (e.g., "week", "month") */
-  period: string;
-  /** Rank in category */
-  rank: number;
-}
-
-/**
- * Skill recommendations
- */
-export interface SkillRecommendation {
-  /** Recommended skill ID */
-  skillId: string;
-  /** Skill name */
-  name: string;
-  /** Recommendation reason */
-  reason: string;
-  /** Relevance score (0-1) */
-  relevance: number;
-  /** Recommendation type */
-  type:
-    | 'based-on-usage'
-    | 'similar-skills'
-    | 'frequently-bundled'
-    | 'trending'
-    | 'curated';
-}
-
-/**
- * Curated skill collection
- */
-export interface CuratedCollection {
-  /** Collection ID */
-  id: string;
-  /** Collection name */
-  name: string;
-  /** Description */
-  description: string;
-  /** Curator name */
-  curator: string;
-  /** Skill IDs in collection */
-  skillIds: string[];
-  /** Collection tags */
-  tags: string[];
-  /** Created timestamp */
-  createdAt: Date;
-  /** Featured flag */
-  featured: boolean;
-  /** Order (for display) */
-  order?: number;
-}
-
-/**
- * Skill quality metrics
- */
-export interface SkillQualityMetrics {
-  /** Skill ID */
-  skillId: string;
-  /** Documentation score (0-100) */
-  documentationScore: number;
-  /** Example quality score (0-100) */
-  exampleScore: number;
-  /** Instruction clarity score (0-100) */
-  clarityScore: number;
-  /** Completeness score (0-100) */
-  completenessScore: number;
-  /** Overall quality score (0-100) */
-  overallScore: number;
-  /** Quality tier */
-  tier: 'bronze' | 'silver' | 'gold' | 'platinum';
-  /** Last assessed */
-  assessedAt: Date;
-}
-
-/**
  * Extended artifact interface for skills
  */
 export interface SkillArtifact extends Artifact {
   type: ArtifactType.SKILL;
   metadata: SkillMetadata;
-  /** Usage metrics */
-  metrics?: SkillUsageMetrics;
-  /** Quality metrics */
-  quality?: SkillQualityMetrics;
-  /** Relationships */
-  relationships?: SkillRelationship[];
-  /** Version history */
-  versions?: SkillVersion[];
 }
 
 /**
@@ -472,16 +268,4 @@ export function calculateCompatibilityScore(
   score -= complexityDiff * 5;
 
   return Math.max(0, Math.min(100, score));
-}
-
-/**
- * Helper: Determine skill quality tier
- */
-export function determineQualityTier(
-  score: number
-): 'bronze' | 'silver' | 'gold' | 'platinum' {
-  if (score >= 90) return 'platinum';
-  if (score >= 75) return 'gold';
-  if (score >= 60) return 'silver';
-  return 'bronze';
 }

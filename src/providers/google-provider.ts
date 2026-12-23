@@ -11,8 +11,10 @@ import type {
   ModelInfo,
   CompletionRequest,
   CompletionResponse,
+  Message,
   StreamChunk,
 } from './provider-interface';
+import { packageVersion } from '../package-version.js';
 
 /**
  * Google API configuration
@@ -20,6 +22,72 @@ import type {
 interface GoogleConfig extends ProviderConfig {
   apiKey: string;
   baseUrl?: string;
+}
+
+interface GooglePart {
+  text?: string;
+  functionCall?: { name: string; args?: Record<string, unknown> };
+  functionResponse?: { name: string; response: Record<string, unknown> };
+}
+
+interface GoogleContent {
+  role: 'user' | 'model';
+  parts: GooglePart[];
+}
+
+interface GoogleGenerateResponse {
+  candidates?: Array<{
+    content?: { parts?: GooglePart[] };
+    finishReason?: string;
+  }>;
+  promptFeedback?: { blockReason?: string };
+  usageMetadata?: {
+    promptTokenCount: number;
+    candidatesTokenCount: number;
+    totalTokenCount: number;
+  };
+}
+
+function textOf(content: Message['content']): string {
+  return typeof content === 'string' ? content : JSON.stringify(content);
+}
+
+/** Gemini takes a call's arguments as an object; the history carries them as JSON text. */
+function functionCallArgs(call: {
+  name: string;
+  arguments: string;
+}): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(call.arguments);
+  } catch {
+    parsed = undefined;
+  }
+  if (!isPlainObject(parsed)) {
+    throw new Error(
+      `Provider google: the arguments of function call "${call.name}" in the history are not a JSON object`
+    );
+  }
+  return parsed;
+}
+
+/**
+ * Gemini takes a function result as an object. A result that is a JSON object
+ * is sent as that object; anything else as `{ result }`, the text parsed when
+ * it is JSON and kept as text otherwise.
+ */
+function functionResponseObject(content: string): Record<string, unknown> {
+  let parsed: unknown = content;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    // Plain text result.
+  }
+  return isPlainObject(parsed) ? parsed : { result: parsed };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -34,7 +102,7 @@ const GOOGLE_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 1000000, // 1M context
       maxOutputTokens: 8192,
@@ -56,7 +124,7 @@ const GOOGLE_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 2000000, // 2M context
       maxOutputTokens: 8192,
@@ -78,7 +146,7 @@ const GOOGLE_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 1000000, // 1M context
       maxOutputTokens: 8192,
@@ -100,7 +168,7 @@ const GOOGLE_MODELS: ModelInfo[] = [
 export class GoogleProvider extends BaseProvider {
   readonly name = 'google';
   readonly displayName = 'Google';
-  readonly version = '1.0.0';
+  readonly version = packageVersion();
 
   private apiKey: string = '';
   private baseUrl: string = 'https://generativelanguage.googleapis.com/v1beta';
@@ -129,12 +197,23 @@ export class GoogleProvider extends BaseProvider {
     return GOOGLE_MODELS;
   }
 
+  /**
+   * The key travels in the `x-goog-api-key` header, never in the URL: a query
+   * string is written to proxy and server access logs.
+   */
+  private requestHeaders(): Record<string, string> {
+    return {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': this.apiKey,
+    };
+  }
+
   getCapabilities(): ProviderCapabilities {
     return {
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 2000000,
       maxOutputTokens: 8192,
@@ -152,12 +231,10 @@ export class GoogleProvider extends BaseProvider {
     const googleRequest = this.convertRequest(request);
 
     const response = await this.fetch(
-      `${this.baseUrl}/models/${request.model}:generateContent?key=${this.apiKey}`,
+      `${this.baseUrl}/models/${encodeURIComponent(request.model)}:generateContent`,
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: this.requestHeaders(),
         body: JSON.stringify(googleRequest),
       }
     );
@@ -166,35 +243,31 @@ export class GoogleProvider extends BaseProvider {
       await this.handleErrorResponse(response);
     }
 
-    const googleResponse = await this.parseJsonResponse<{
-      candidates: Array<{
-        content: {
-          parts: Array<{ text?: string }>;
-        };
-        finishReason: string;
-      }>;
-      usageMetadata?: {
-        promptTokenCount: number;
-        candidatesTokenCount: number;
-        totalTokenCount: number;
-      };
-    }>(response);
+    const googleResponse =
+      await this.parseJsonResponse<GoogleGenerateResponse>(response);
 
     return this.convertResponse(googleResponse, request.model);
   }
 
+  /**
+   * Refuses a request with tools: a `StreamChunk` has no field for a function
+   * call, so streaming it would end a turn on a call the caller never sees.
+   */
   protected async *doStream(
     request: CompletionRequest
   ): AsyncIterable<StreamChunk> {
+    if (request.tools && request.tools.length > 0) {
+      throw new Error(
+        "Provider google: a streamed response cannot carry a function call; send a request with tools through complete(), or use the runtime's GeminiProvider"
+      );
+    }
     const googleRequest = this.convertRequest(request);
 
     const response = await this.fetch(
-      `${this.baseUrl}/models/${request.model}:streamGenerateContent?key=${this.apiKey}&alt=sse`,
+      `${this.baseUrl}/models/${encodeURIComponent(request.model)}:streamGenerateContent?alt=sse`,
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: this.requestHeaders(),
         body: JSON.stringify(googleRequest),
       }
     );
@@ -235,7 +308,7 @@ export class GoogleProvider extends BaseProvider {
             const event = JSON.parse(data) as {
               candidates: Array<{
                 content: {
-                  parts: Array<{ text?: string }>;
+                  parts: GooglePart[];
                 };
                 finishReason?: string;
               }>;
@@ -246,7 +319,9 @@ export class GoogleProvider extends BaseProvider {
 
             const candidate = event.candidates?.[0];
             if (candidate) {
-              const text = candidate.content?.parts?.[0]?.text;
+              const text = (candidate.content?.parts ?? [])
+                .map((part) => part.text ?? '')
+                .join('');
 
               if (text) {
                 yield {
@@ -276,10 +351,10 @@ export class GoogleProvider extends BaseProvider {
                 };
               }
             }
-          } catch (error) {
-            if (this.config.debug) {
-              console.error('[google] Failed to parse SSE event:', error);
-            }
+          } catch {
+            // A dropped event is a hole in the answer that would pass as
+            // whole. The parse error is not carried: it quotes the body.
+            throw new Error('Provider google: unreadable stream event');
           }
         }
       }
@@ -294,43 +369,85 @@ export class GoogleProvider extends BaseProvider {
   }
 
   /**
-   * Convert PCL request to Google format
+   * Convert PCL request to Google format.
+   *
+   * A tool round trip travels as Gemini spells it: the model's call as a
+   * `functionCall` part of a `model` turn, the host's result as a
+   * `functionResponse` part of a `user` turn. A `system` message in the
+   * history joins the system instruction rather than being dropped.
    */
   private convertRequest(request: CompletionRequest) {
-    const contents = [];
+    const contents: GoogleContent[] = [];
+    const systemTexts: string[] = request.system ? [request.system] : [];
 
-    // Add system instruction if present
-    let systemInstruction;
-    if (request.system) {
-      systemInstruction = {
-        parts: [{ text: request.system }],
-      };
-    }
-
-    // Convert messages
     for (const message of request.messages) {
-      if (message.role === 'system') {
-        continue; // Already handled above
+      switch (message.role) {
+        case 'system':
+          systemTexts.push(textOf(message.content));
+          break;
+        case 'function': {
+          const result = message.functionResponse;
+          if (!result) {
+            throw new Error(
+              "Provider google: a 'function' message must carry functionResponse { name, content }"
+            );
+          }
+          contents.push({
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  name: result.name,
+                  response: functionResponseObject(result.content),
+                },
+              },
+            ],
+          });
+          break;
+        }
+        case 'assistant': {
+          const parts: GooglePart[] = [];
+          const text = textOf(message.content);
+          if (text || !message.functionCall) parts.push({ text });
+          if (message.functionCall) {
+            parts.push({
+              functionCall: {
+                name: message.functionCall.name,
+                args: functionCallArgs(message.functionCall),
+              },
+            });
+          }
+          contents.push({ role: 'model', parts });
+          break;
+        }
+        default:
+          contents.push({
+            role: 'user',
+            parts: [{ text: textOf(message.content) }],
+          });
       }
-
-      const role = message.role === 'assistant' ? 'model' : 'user';
-      const text =
-        typeof message.content === 'string'
-          ? message.content
-          : JSON.stringify(message.content);
-
-      contents.push({
-        role,
-        parts: [{ text }],
-      });
     }
 
     const googleRequest: Record<string, unknown> = {
       contents,
     };
 
-    if (systemInstruction) {
-      googleRequest.systemInstruction = systemInstruction;
+    if (systemTexts.length > 0) {
+      googleRequest.systemInstruction = {
+        parts: systemTexts.map((text) => ({ text })),
+      };
+    }
+
+    if (request.tools && request.tools.length > 0) {
+      googleRequest.tools = [
+        {
+          functionDeclarations: request.tools.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.inputSchema,
+          })),
+        },
+      ];
     }
 
     const generationConfig: Record<string, unknown> = {};
@@ -366,27 +483,39 @@ export class GoogleProvider extends BaseProvider {
    * Convert Google response to PCL format
    */
   private convertResponse(
-    response: {
-      candidates: Array<{
-        content: {
-          parts: Array<{ text?: string }>;
-        };
-        finishReason: string;
-      }>;
-      usageMetadata?: {
-        promptTokenCount: number;
-        candidatesTokenCount: number;
-        totalTokenCount: number;
-      };
-    },
+    response: GoogleGenerateResponse,
     model: string
   ): CompletionResponse {
-    const candidate = response.candidates[0];
-    const text = candidate.content.parts.map((p) => p.text || '').join('');
+    const candidate = response.candidates?.[0];
+    if (!candidate) {
+      // A prompt blocked before generation has no candidate at all.
+      throw new Error(
+        `Provider google: the response carries no candidate${response.promptFeedback?.blockReason ? ` (prompt blocked: ${response.promptFeedback.blockReason})` : ''}`
+      );
+    }
 
-    return {
+    let text = '';
+    const calls: Array<{ name: string; args?: Record<string, unknown> }> = [];
+    for (const part of candidate.content?.parts ?? []) {
+      if (typeof part.text === 'string') text += part.text;
+      if (part.functionCall) calls.push(part.functionCall);
+    }
+    // This interface carries one call per turn; keeping the first and
+    // dropping the rest would answer a model that asked for actions never run.
+    if (calls.length > 1) {
+      throw new Error(
+        `Provider google: the model requested ${calls.length} function calls in one turn; this provider interface carries one. Use the runtime's GeminiProvider, which carries several.`
+      );
+    }
+
+    const finishReason = this.convertFinishReason(candidate.finishReason);
+    const result: CompletionResponse = {
       content: text,
-      finishReason: this.convertFinishReason(candidate.finishReason),
+      // Gemini reports STOP for a turn that ends on a function call.
+      finishReason:
+        calls.length === 1 && finishReason === 'stop'
+          ? 'function_call'
+          : finishReason,
       usage: {
         inputTokens: response.usageMetadata?.promptTokenCount || 0,
         outputTokens: response.usageMetadata?.candidatesTokenCount || 0,
@@ -394,14 +523,23 @@ export class GoogleProvider extends BaseProvider {
       },
       model,
     };
+    if (calls.length === 1) {
+      result.functionCall = {
+        name: calls[0].name,
+        arguments: JSON.stringify(calls[0].args ?? {}),
+      };
+    }
+    return result;
   }
 
   /**
    * Convert Google finish reason to PCL format
    */
   private convertFinishReason(
-    reason: string
+    reason: string | null | undefined
   ): 'stop' | 'length' | 'function_call' | 'content_filter' | 'error' {
+    // Allowlist: a reason this client does not know (absent, new, filtered)
+    // is an error, never a silent `stop` that would pass a cut answer as whole.
     switch (reason) {
       case 'STOP':
         return 'stop';
@@ -412,7 +550,7 @@ export class GoogleProvider extends BaseProvider {
       case 'RECITATION':
         return 'content_filter';
       default:
-        return 'stop';
+        return 'error';
     }
   }
 }

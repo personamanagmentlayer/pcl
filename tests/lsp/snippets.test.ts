@@ -54,17 +54,19 @@ describe('PCL Snippets', () => {
       const snippet = PCL_SNIPPETS.find((s) => s.label === 'persona');
       expect(snippet).toBeDefined();
       expect(snippet?.snippet).toContain('persona');
-      expect(snippet?.snippet).toContain('metadata');
-      expect(snippet?.snippet).toContain('config');
-      expect(snippet?.snippet).toContain('prompts');
+      expect(snippet?.snippet).toContain('intent:');
+      expect(snippet?.snippet).toContain('tier:');
+      // Refused persona properties (E_SEMANTIC_138) — the snippet inserted all three.
+      expect(snippet?.snippet).not.toContain('metadata');
+      expect(snippet?.snippet).not.toContain('config');
+      expect(snippet?.snippet).not.toContain('prompts');
     });
 
     it('should include minimal persona snippet', () => {
       const snippet = PCL_SNIPPETS.find((s) => s.label === 'persona-minimal');
       expect(snippet).toBeDefined();
       expect(snippet?.snippet).toContain('persona');
-      expect(snippet?.snippet).toContain('config');
-      expect(snippet?.snippet).toContain('prompts');
+      expect(snippet?.snippet).toContain('intent:');
     });
 
     it('should have placeholders in persona snippet', () => {
@@ -116,7 +118,8 @@ describe('PCL Snippets', () => {
       const snippet = PCL_SNIPPETS.find((s) => s.label === 'team-consensus');
       expect(snippet).toBeDefined();
       expect(snippet?.snippet).toContain('team');
-      expect(snippet?.snippet).toContain('Consensus');
+      // Lower-case: `Consensus` is not a merge mode, and was refused.
+      expect(snippet?.snippet).toContain('merge: consensus');
       expect(snippet?.snippet).toContain('quorum');
     });
 
@@ -211,55 +214,51 @@ describe('PCL Snippets', () => {
   });
 
   describe('Property Block Snippets', () => {
-    it('should include config snippet', () => {
-      const snippet = PCL_SNIPPETS.find((s) => s.label === 'config');
+    it('should include settings snippet', () => {
+      const snippet = PCL_SNIPPETS.find((s) => s.label === 'settings');
       expect(snippet).toBeDefined();
-      expect(snippet?.snippet).toContain('config:');
-      expect(snippet?.snippet).toContain('model');
+      expect(snippet?.snippet).toContain('tier:');
       expect(snippet?.snippet).toContain('temperature');
       expect(snippet?.snippet).toContain('max_tokens');
+      // `model:` is refused (E_SEMANTIC_138): the host maps the tier.
+      expect(snippet?.snippet).not.toContain('model');
     });
 
     it('should include metadata snippet', () => {
       const snippet = PCL_SNIPPETS.find((s) => s.label === 'metadata');
       expect(snippet).toBeDefined();
       expect(snippet?.snippet).toContain('metadata:');
-      expect(snippet?.snippet).toContain('category');
-      expect(snippet?.snippet).toContain('description');
-      expect(snippet?.snippet).toContain('tags');
+      // What the ARAL metadata section requires of a persona.
+      expect(snippet?.snippet).toContain('id:');
+      expect(snippet?.snippet).toContain('name:');
+      expect(snippet?.snippet).toContain('version:');
     });
 
-    it('should include prompts snippet', () => {
-      const snippet = PCL_SNIPPETS.find((s) => s.label === 'prompts');
+    it('should include intent snippet', () => {
+      const snippet = PCL_SNIPPETS.find((s) => s.label === 'intent');
       expect(snippet).toBeDefined();
-      expect(snippet?.snippet).toContain('prompts:');
-      expect(snippet?.snippet).toContain('system');
+      expect(snippet?.snippet).toContain('intent:');
       expect(snippet?.snippet).toContain('"""');
     });
 
-    it('should have default model in config', () => {
-      const snippet = PCL_SNIPPETS.find((s) => s.label === 'config');
-      expect(snippet?.snippet).toContain('claude-sonnet-4');
-    });
-
-    it('should have default temperature in config', () => {
-      const snippet = PCL_SNIPPETS.find((s) => s.label === 'config');
+    it('should have default temperature in settings', () => {
+      const snippet = PCL_SNIPPETS.find((s) => s.label === 'settings');
       expect(snippet?.snippet).toMatch(/temperature:.*0\.7/);
     });
 
     it('should be in persona context', () => {
-      const configSnippet = PCL_SNIPPETS.find((s) => s.label === 'config');
-      expect(configSnippet?.contexts).toContain('persona');
-
-      const promptsSnippet = PCL_SNIPPETS.find((s) => s.label === 'prompts');
-      expect(promptsSnippet?.contexts).toContain('persona');
+      for (const label of ['settings', 'intent']) {
+        const snippet = PCL_SNIPPETS.find((s) => s.label === label);
+        expect(snippet?.contexts).toContain('persona');
+      }
     });
 
-    it('should be in multiple contexts for metadata', () => {
+    it('should offer metadata in a persona and a workflow, never a team', () => {
       const snippet = PCL_SNIPPETS.find((s) => s.label === 'metadata');
       expect(snippet?.contexts).toContain('persona');
-      expect(snippet?.contexts).toContain('team');
       expect(snippet?.contexts).toContain('workflow');
+      // A team has no property (E_SEMANTIC_139).
+      expect(snippet?.contexts).not.toContain('team');
     });
   });
 
@@ -331,8 +330,8 @@ describe('PCL Snippets', () => {
     it('should return persona-specific snippets', () => {
       const snippets = getSnippetsForContext('persona');
       const labels = snippets.map((s) => s.label);
-      expect(labels).toContain('config');
-      expect(labels).toContain('prompts');
+      expect(labels).toContain('settings');
+      expect(labels).toContain('intent');
     });
 
     it('should return team-specific snippets', () => {
@@ -373,8 +372,9 @@ describe('PCL Snippets', () => {
     it('should not return context-specific snippets in wrong context', () => {
       const snippets = getSnippetsForContext('team');
       const labels = snippets.map((s) => s.label);
-      // Prompts is persona-only, should not be in team context
-      expect(labels).not.toContain('prompts');
+      // Persona-only snippets are not offered in a team
+      expect(labels).not.toContain('settings');
+      expect(labels).not.toContain('intent');
     });
   });
 
@@ -506,9 +506,12 @@ describe('PCL Snippets', () => {
 
     it('should cover common property blocks', () => {
       const labels = PCL_SNIPPETS.map((s) => s.label);
-      expect(labels).toContain('config');
+      expect(labels).toContain('settings');
       expect(labels).toContain('metadata');
-      expect(labels).toContain('prompts');
+      expect(labels).toContain('intent');
+      // Both inserted refused persona properties (E_SEMANTIC_138).
+      expect(labels).not.toContain('config');
+      expect(labels).not.toContain('prompts');
     });
 
     it('should cover workflow patterns', () => {

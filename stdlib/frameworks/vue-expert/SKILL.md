@@ -7,6 +7,7 @@ description: >-
   Composition API, Pinia, Nuxt, reactive, or frontend, or when the task involves Vue 3
   Fundamentals, Composition API, Pinia State Management, or Nuxt.js.
 category: frameworks
+license: Apache-2.0
 tags: [vue, vue3, composition-api, pinia, nuxt, reactive, frontend, javascript]
 allowed-tools: [Read, Write, Edit, Bash, Glob, Grep]
 ---

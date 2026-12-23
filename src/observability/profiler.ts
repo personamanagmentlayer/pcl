@@ -194,6 +194,22 @@ export class PerformanceProfiler {
     } else {
       performance.measure(name, startMark);
     }
+
+    // Record synchronously as well. `PerformanceObserver` delivers its entries
+    // on a later turn of the event loop, so a caller that measured and then
+    // read `getMarks()` saw the measure only if the runtime happened to have
+    // drained the queue first — an observability API whose reads lag its own
+    // writes, non-deterministically and more often under load. The observer
+    // still runs, and keys by name, so an entry recorded twice is one entry.
+    const entries = performance.getEntriesByName(name, 'measure');
+    const entry = entries[entries.length - 1];
+    if (entry) {
+      this.performanceMarks.set(entry.name, {
+        name: entry.name,
+        startTime: entry.startTime,
+        duration: entry.duration,
+      });
+    }
   }
 
   /**

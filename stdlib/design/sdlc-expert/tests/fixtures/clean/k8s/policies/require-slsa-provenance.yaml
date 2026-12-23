@@ -1,0 +1,26 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-slsa-provenance
+spec:
+  validationFailureAction: Enforce
+  rules:
+    - name: verify-invoice-service-provenance
+      match:
+        any:
+          - resources: { kinds: [Pod], namespaces: ["billing-*"] }
+      verifyImages:
+        - imageReferences: ["ghcr.io/acme/invoice-service*"]
+          attestations:
+            - predicateType: https://slsa.dev/provenance/v1
+              attestors:
+                - entries:
+                    - keyless:
+                        issuer: https://token.actions.githubusercontent.com
+                        subject: https://github.com/acme/invoice-service/.github/workflows/pipeline.yml@refs/heads/main
+                        rekor: { url: https://rekor.sigstore.dev }
+              conditions:
+                - all:
+                    - key: "{{ buildDefinition.buildType }}"
+                      operator: Equals
+                      value: https://actions.github.io/buildtypes/workflow/v1

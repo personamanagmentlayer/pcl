@@ -1,0 +1,29 @@
+---
+title: Payment flow — DFD for STRIDE threat modelling
+config:
+  look: classic
+  theme: default
+---
+flowchart LR
+    accTitle: Payment data flow diagram
+    accDescr: Data flows from the customer browser across the internet trust boundary to the web tier, then across the internal boundary to the payment service, its database and an external payment provider.
+    cust["Customer browser<br/>[External entity]"]
+    psp["Payment provider<br/>[External entity]"]
+    subgraph tb1["Trust boundary: DMZ"]
+        web(("1. Web tier<br/>[Process]"))
+    end
+    subgraph tb2["Trust boundary: internal network"]
+        paysvc(("2. Payment service<br/>[Process]"))
+        db[("D1 Payments DB<br/>[Data store]")]
+    end
+    cust -->|"DF1 card data [HTTPS]"| web
+    web -->|"DF2 tokenised card [mTLS]"| paysvc
+    paysvc -->|"DF3 payment record [SQL/TLS]"| db
+    paysvc -->|"DF4 auth request [HTTPS]"| psp
+    psp -->|"DF5 auth result [HTTPS]"| paysvc
+    classDef boundary fill:transparent,stroke:#B42318,color:#B42318,stroke-dasharray:6 4
+    class tb1,tb2 boundary
+    subgraph legend["Legend — arrows show DATA direction (not initiator)"]
+        direction LR
+        l1[External entity] ~~~ l2((Process)) ~~~ l3[(Data store)] ~~~ l4["Red dashed box = trust boundary<br/>apply STRIDE to every flow crossing it"]
+    end

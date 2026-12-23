@@ -9,6 +9,7 @@ import * as readline from 'readline';
 import { createRegistry } from '../../config/registry';
 import { formatSuccess, formatError, formatWarning } from '../../utils/output';
 import { chalk } from '../../utils/colors';
+import { lookupArtifact } from './lookup';
 
 export interface DeleteOptions {
   backend?: string;
@@ -26,83 +27,68 @@ export async function deleteCommand(
   const { backend, purge = false, force = false } = options;
 
   try {
-    // Connect to registry
     const registry = await createRegistry(backend);
 
-    // Find artifact
-    console.log(`Looking up artifact: ${idOrSlug}`);
-    let result = await registry.read(idOrSlug);
-
-    // If not found, try by slug/name
-    if (!result.ok || !result.value) {
-      const findResult = await registry.find({
-        filter: { deleted: false },
-      });
-
-      if (findResult.ok) {
-        const artifact = findResult.value.find(
-          (a) => a.metadata.slug === idOrSlug || a.metadata.name === idOrSlug
-        );
-        result = artifact ? { ok: true as const, value: artifact } : result;
-      }
+    // A soft-deleted artefact is found by its slug too: looking up live
+    // artefacts only answered "not found" for exactly the artefact a purge of
+    // something already deleted is about. A live one holding the same slug
+    // is preferred.
+    const found = await lookupArtifact(registry, idOrSlug, {
+      includeDeleted: true,
+    });
+    if (!found.ok) {
+      console.error(formatError(found.error.message));
+      process.exit(1);
     }
-
-    if (!result.ok || !result.value) {
+    if (found.value === null) {
       console.error(formatError(`Artifact not found: ${idOrSlug}`));
       process.exit(1);
     }
+    const artifact = found.value;
 
-    const artifact = result.value;
-
-    // Check if already deleted
     if (artifact.deleted && !purge) {
-      console.log(
+      console.error(
         formatWarning(
           `Artifact is already deleted: ${artifact.metadata.name} (${artifact.id})`
         )
       );
-      console.log('Use --purge to permanently delete');
-      // await registry.close(); // Not needed - auto-closes on process exit
+      console.error('Use --purge to permanently delete');
       return;
     }
 
-    // Confirm deletion
     if (!force) {
       const action = purge ? 'PERMANENTLY DELETE' : 'delete';
       const warning = purge
         ? chalk.red('This action CANNOT be undone!')
-        : 'This artifact can be recovered later.';
+        : 'This artifact can be recovered later with pcl registry restore.';
 
-      console.log(
+      console.error(
         formatWarning(`You are about to ${action} the following artifact:`)
       );
-      console.log(`  Name:    ${chalk.cyan(artifact.metadata.name)}`);
-      console.log(`  Type:    ${chalk.yellow(artifact.type)}`);
-      console.log(`  Version: ${chalk.green(artifact.metadata.version)}`);
-      console.log(`  ID:      ${chalk.dim(artifact.id)}`);
-      console.log(`\n${warning}`);
+      console.error(`  Name:    ${chalk.cyan(artifact.metadata.name)}`);
+      console.error(`  Type:    ${chalk.yellow(artifact.type)}`);
+      console.error(`  Version: ${chalk.green(artifact.metadata.version)}`);
+      console.error(`  ID:      ${chalk.dim(artifact.id)}`);
+      console.error(`\n${warning}`);
 
       const confirmed = await confirm(
         `\nAre you sure you want to ${action} this artifact?`
       );
-
       if (!confirmed) {
-        console.log('Cancelled');
-        // await registry.close(); // Not needed - auto-closes on process exit
+        console.error('Cancelled');
         return;
       }
     }
 
-    // Delete or purge artifact
-    let deleteResult;
-    if (purge) {
-      console.log('Permanently deleting artifact...');
-      // Purge = permanent delete
-      deleteResult = await registry.delete(artifact.id);
-    } else {
-      console.log('Deleting artifact (soft delete)...');
-      deleteResult = await registry.delete(artifact.id);
-    }
+    // `purge` physically removes the row (RGPD erasure); `delete` only flags it.
+    console.error(
+      purge
+        ? 'Permanently deleting artifact...'
+        : 'Deleting artifact (soft delete)...'
+    );
+    const deleteResult = purge
+      ? await registry.purge(artifact.id)
+      : await registry.delete(artifact.id);
 
     if (!deleteResult.ok) {
       console.error(
@@ -122,15 +108,12 @@ export async function deleteCommand(
       console.log(
         formatSuccess(`Deleted ${artifact.metadata.name} (${artifact.id})`)
       );
-      console.log(
+      console.error(
         formatWarning(
-          'This is a soft delete. Use --purge to permanently delete.'
+          'This is a soft delete: pcl registry restore undoes it, --purge makes it permanent.'
         )
       );
     }
-
-    // Close registry connection
-    // await registry.close(); // Not needed - auto-closes on process exit
   } catch (error) {
     console.error(
       formatError(
@@ -142,12 +125,13 @@ export async function deleteCommand(
 }
 
 /**
- * Prompt user for confirmation
+ * Prompt user for confirmation, on stderr: stdout stays the command's result.
+ * Shared with `registry account delete`.
  */
-function confirm(message: string): Promise<boolean> {
+export function confirm(message: string): Promise<boolean> {
   const rl = readline.createInterface({
     input: process.stdin,
-    output: process.stdout,
+    output: process.stderr,
   });
 
   return new Promise((resolve) => {

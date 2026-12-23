@@ -5,17 +5,21 @@
 
 import { OpenAIProvider } from '../../../src/runtime/providers/openai';
 import type { GenerationRequest } from '../../../src/runtime/providers';
+import { ModelNotOwnedError } from '../../../src/runtime/providers';
+import { message } from '../../helpers/result';
 
 // Mock OpenAI SDK
 vi.mock('openai', () => {
   return {
-    default: vi.fn().mockImplementation(() => ({
-      chat: {
-        completions: {
-          create: vi.fn(),
+    default: vi.fn().mockImplementation(function () {
+      return {
+        chat: {
+          completions: {
+            create: vi.fn(),
+          },
         },
-      },
-    })),
+      };
+    }),
   };
 });
 
@@ -224,13 +228,16 @@ describe('OpenAIProvider', () => {
 
       mockCreate.mockResolvedValueOnce(mockResponse);
 
+      // Messages produced by the persona are assistant turns; everything the
+      // persona received is a user turn.
       await provider.generateResponse({
         prompt: 'Follow-up question',
         systemPrompt: 'System',
         history: [
-          { from: 'user', content: 'First', timestamp: Date.now() },
-          { from: 'assistant', content: 'Answer', timestamp: Date.now() },
+          message({ from: 'user', content: 'First' }),
+          message({ from: 'Assistant', content: 'Answer' }),
         ],
+        metadata: { persona: 'Assistant' },
       });
 
       expect(mockCreate).toHaveBeenCalledWith(
@@ -469,7 +476,7 @@ describe('OpenAIProvider', () => {
       mockCreate.mockResolvedValueOnce(mockStream);
 
       const iterator = provider.streamResponse(request);
-      await iterator.next();
+      await iterator[Symbol.asyncIterator]().next();
 
       expect(mockCreate).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -552,7 +559,7 @@ describe('OpenAIProvider', () => {
       mockCreate.mockRejectedValueOnce(new Error('Stream connection lost'));
 
       const iterator = provider.streamResponse(request);
-      await expect(iterator.next()).rejects.toThrow(
+      await expect(iterator[Symbol.asyncIterator]().next()).rejects.toThrow(
         'OpenAI streaming error: Stream connection lost'
       );
     });
@@ -586,10 +593,24 @@ describe('OpenAIProvider', () => {
       expect(provider.getDefaultModel()).toBe('gpt-4');
     });
 
-    it('should throw for unsupported model', () => {
+    it('should throw for a model that is not an OpenAI model', () => {
+      // Checked against the provider's **namespace**, not against
+      // `capabilities.models`: that list stops at `gpt-4-turbo-preview`, so the
+      // catalogue check refused current models and let a vendor mismatch
+      // through the constructor. The refusal names the scheme it applied.
       expect(() => {
         provider.setDefaultModel('unknown-model');
-      }).toThrow("Model 'unknown-model' not supported by OpenAI provider");
+      }).toThrow(ModelNotOwnedError);
+      expect(() => {
+        provider.setDefaultModel('claude-haiku-4-5');
+      }).toThrow(/not one of its own/);
+    });
+
+    it('should accept a current model the catalogue does not list', () => {
+      expect(provider.capabilities.models).not.toContain('gpt-4o-mini');
+
+      expect(() => provider.setDefaultModel('gpt-4o-mini')).not.toThrow();
+      expect(provider.getDefaultModel()).toBe('gpt-4o-mini');
     });
 
     it('should accept all supported models', () => {

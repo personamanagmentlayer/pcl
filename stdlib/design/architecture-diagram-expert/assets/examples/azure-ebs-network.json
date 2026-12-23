@@ -1,0 +1,321 @@
+{
+  "title": "Oracle E-Business Suite on Azure — network view",
+  "question": "How do users and administrators reach EBS, which subnets and zones hold each tier, and which flows cross which boundary?",
+  "audience": "Network, security, DBA",
+  "level": "network",
+  "direction": "LR",
+  "owner": "cloud-platform",
+  "version": "2.1",
+  "updated": "2026-10-18",
+  "status": "current",
+  "elements": [
+    {
+      "id": "onprem",
+      "kind": "region",
+      "name": "Customer data centre",
+      "technology": "On-premises"
+    },
+    {
+      "id": "users",
+      "kind": "person",
+      "name": "Business users",
+      "description": "Use EBS from the office or the internet",
+      "parent": "onprem"
+    },
+    {
+      "id": "admins",
+      "kind": "person",
+      "name": "Administrators",
+      "description": "Operate VMs and databases",
+      "parent": "onprem"
+    },
+    {
+      "id": "idcs",
+      "kind": "system",
+      "external": true,
+      "name": "Oracle IDCS",
+      "description": "Oracle identity cloud (federated)"
+    },
+    {
+      "id": "azure",
+      "kind": "region",
+      "name": "Azure",
+      "technology": "West Europe"
+    },
+    {
+      "id": "er",
+      "kind": "gateway",
+      "name": "ExpressRoute",
+      "technology": "Private peering",
+      "icon": "azure/expressroute",
+      "parent": "azure"
+    },
+    {
+      "id": "publb",
+      "kind": "loadbalancer",
+      "name": "Public load balancer",
+      "technology": "Standard SKU",
+      "icon": "azure/load-balancer",
+      "parent": "azure"
+    },
+    {
+      "id": "entra",
+      "kind": "service",
+      "name": "Microsoft Entra ID",
+      "technology": "SAML federation",
+      "icon": "azure/entra-id",
+      "parent": "azure"
+    },
+    {
+      "id": "vnet",
+      "kind": "network",
+      "name": "Azure Virtual Network",
+      "cidr": "10.20.0.0/16",
+      "parent": "azure"
+    },
+    {
+      "id": "gwsub",
+      "kind": "network",
+      "name": "GatewaySubnet",
+      "cidr": "10.20.255.0/27",
+      "parent": "vnet"
+    },
+    {
+      "id": "ergw",
+      "kind": "vpn",
+      "name": "ExpressRoute gateway",
+      "technology": "ErGw1AZ",
+      "icon": "azure/vpn-gateway",
+      "parent": "gwsub"
+    },
+    {
+      "id": "bastsub",
+      "kind": "network",
+      "name": "Bastion tier subnet",
+      "cidr": "10.20.1.0/24",
+      "badges": ["azure/nsg"],
+      "parent": "vnet"
+    },
+    {
+      "id": "bastion",
+      "kind": "vm",
+      "name": "Bastion host",
+      "technology": "Linux VM",
+      "ip": "10.20.1.4",
+      "icon": "azure/vm",
+      "parent": "bastsub"
+    },
+    {
+      "id": "appsub",
+      "kind": "network",
+      "name": "Application tier subnet",
+      "cidr": "10.20.2.0/24",
+      "badges": ["azure/nsg"],
+      "parent": "vnet"
+    },
+    {
+      "id": "app_az1",
+      "kind": "region",
+      "name": "Availability zone 1",
+      "parent": "appsub"
+    },
+    {
+      "id": "app1",
+      "kind": "vm",
+      "name": "EBS app VM 1",
+      "technology": "Oracle Linux",
+      "ip": "10.20.2.10",
+      "icon": "azure/vm",
+      "parent": "app_az1"
+    },
+    {
+      "id": "store1",
+      "kind": "storage",
+      "name": "Application storage 1",
+      "technology": "Azure Files",
+      "icon": "azure/storage-account",
+      "parent": "app_az1"
+    },
+    {
+      "id": "app_az2",
+      "kind": "region",
+      "name": "Availability zone 2",
+      "parent": "appsub"
+    },
+    {
+      "id": "app2",
+      "kind": "vm",
+      "name": "EBS app VM 2",
+      "technology": "Oracle Linux",
+      "ip": "10.20.2.11",
+      "icon": "azure/vm",
+      "parent": "app_az2"
+    },
+    {
+      "id": "store2",
+      "kind": "storage",
+      "name": "Application storage 2",
+      "technology": "Azure Files",
+      "icon": "azure/storage-account",
+      "parent": "app_az2"
+    },
+    {
+      "id": "idsub",
+      "kind": "network",
+      "name": "Identity subnet",
+      "cidr": "10.20.3.0/24",
+      "badges": ["azure/nsg"],
+      "parent": "vnet"
+    },
+    {
+      "id": "asserter",
+      "kind": "vm",
+      "name": "EBS Asserter",
+      "technology": "WebLogic, 2 VMs across zones",
+      "ip": "10.20.3.10-11",
+      "icon": "azure/vm",
+      "parent": "idsub"
+    },
+    {
+      "id": "dbsub",
+      "kind": "network",
+      "name": "Database subnet",
+      "cidr": "10.20.4.0/24",
+      "badges": ["azure/nsg"],
+      "parent": "vnet"
+    },
+    {
+      "id": "db1",
+      "kind": "database",
+      "name": "Oracle Database (primary)",
+      "technology": "Oracle 19c on VM",
+      "ip": "10.20.4.10",
+      "description": "Availability zone 1",
+      "parent": "dbsub"
+    },
+    {
+      "id": "db2",
+      "kind": "database",
+      "name": "Oracle Database (standby)",
+      "technology": "Oracle 19c on VM",
+      "ip": "10.20.4.11",
+      "description": "Availability zone 2",
+      "parent": "dbsub"
+    }
+  ],
+  "relations": [
+    {
+      "from": "users",
+      "to": "publb",
+      "label": "Use EBS (public internet)",
+      "technology": "HTTPS",
+      "port": "443",
+      "category": "application"
+    },
+    {
+      "from": "publb",
+      "to": "app1",
+      "label": "Balance sessions",
+      "technology": "HTTPS",
+      "port": "8000",
+      "category": "application"
+    },
+    {
+      "from": "publb",
+      "to": "app2",
+      "label": "Balance sessions",
+      "technology": "HTTPS",
+      "port": "8000",
+      "category": "application"
+    },
+    {
+      "from": "admins",
+      "to": "er",
+      "label": "Private administration",
+      "technology": "ExpressRoute",
+      "encrypted": false,
+      "category": "admin"
+    },
+    {
+      "from": "er",
+      "to": "ergw",
+      "label": "Terminates the circuit",
+      "technology": "BGP",
+      "category": "admin"
+    },
+    {
+      "from": "ergw",
+      "to": "bastion",
+      "label": "Admin sessions",
+      "technology": "SSH",
+      "port": "22",
+      "category": "admin"
+    },
+    {
+      "from": "bastion",
+      "to": "app1",
+      "label": "Administer",
+      "technology": "SSH",
+      "port": "22",
+      "category": "admin"
+    },
+    {
+      "from": "bastion",
+      "to": "db1",
+      "label": "Administer",
+      "technology": "SSH",
+      "port": "22",
+      "category": "admin"
+    },
+    {
+      "from": "app1",
+      "to": "db1",
+      "label": "Queries",
+      "technology": "Oracle Net",
+      "port": "1521",
+      "category": "database"
+    },
+    {
+      "from": "app2",
+      "to": "db1",
+      "label": "Queries",
+      "technology": "Oracle Net",
+      "port": "1521",
+      "category": "database"
+    },
+    {
+      "from": "db1",
+      "to": "db2",
+      "label": "Ships redo (Data Guard, sync)",
+      "technology": "Oracle Net",
+      "port": "1521",
+      "interaction": "data",
+      "category": "database"
+    },
+    {
+      "from": "store1",
+      "to": "store2",
+      "label": "Replicates files (rsync)",
+      "technology": "SSH",
+      "port": "22",
+      "interaction": "data"
+    },
+    {
+      "from": "asserter",
+      "to": "entra",
+      "label": "Authenticates users",
+      "technology": "SAML/HTTPS",
+      "port": "443",
+      "category": "identity"
+    },
+    {
+      "from": "entra",
+      "to": "idcs",
+      "label": "Federates identities",
+      "technology": "SAML/HTTPS",
+      "port": "443",
+      "category": "identity"
+    }
+  ],
+  "layout": "balanced"
+}

@@ -549,3 +549,81 @@ def demo_quantum_algorithms():
 if __name__ == '__main__':
     demo_quantum_algorithms()
 ```
+
+### Circuit Resource Accounting: Depth, Two-Qubit Count and Shots
+
+Demonstrates what a circuit actually costs on a NISQ device: a GHZ register is
+transpiled onto a linear coupling map, and depth and two-qubit gate count are
+read _after_ routing, then sampled for a fixed number of shots.
+
+```python
+# Requires: qiskit >= 1.0, qiskit-aer. The modern import path for the Aer
+# simulator is `qiskit_aer`; `qiskit.providers.aer` was removed in Qiskit 1.0.
+from qiskit import QuantumCircuit, transpile
+from qiskit.transpiler import CouplingMap
+from qiskit_aer import AerSimulator
+
+SHOTS = 4096
+# Gates that cost two qubits on real hardware. Their count, not the total gate
+# count, is what the error budget is spent on.
+TWO_QUBIT_GATES = {"cx", "cz", "ecr", "swap", "iswap"}
+
+
+def ghz(num_qubits: int) -> QuantumCircuit:
+    # A GHZ state built as a chain: each CX entangles the next qubit onto the
+    # register, so the logical circuit needs num_qubits - 1 two-qubit gates.
+    qc = QuantumCircuit(num_qubits, num_qubits)
+    qc.h(0)
+    for qubit in range(num_qubits - 1):
+        qc.cx(qubit, qubit + 1)
+    qc.measure(range(num_qubits), range(num_qubits))
+    return qc
+
+
+def hardware_cost(qc: QuantumCircuit, basis_gates, coupling_map) -> dict:
+    # Depth and gate counts on the logical circuit say little about runtime.
+    # Routing to a restricted coupling map inserts SWAPs - three CX gates
+    # each - so the honest figures are the ones taken after transpilation,
+    # with the seed pinned so the numbers are reproducible.
+    native = transpile(
+        qc,
+        basis_gates=basis_gates,
+        coupling_map=coupling_map,
+        optimization_level=3,
+        seed_transpiler=11,
+    )
+    ops = dict(native.count_ops())
+    return {
+        "logical_depth": qc.depth(),
+        "native_depth": native.depth(),
+        "logical_two_qubit": sum(n for g, n in qc.count_ops().items() if g in TWO_QUBIT_GATES),
+        "native_two_qubit": sum(n for g, n in ops.items() if g in TWO_QUBIT_GATES),
+        "native_ops": ops,
+    }
+
+
+def sample(qc: QuantumCircuit, shots: int = SHOTS) -> dict:
+    # Shots are the measurement budget: a sampled probability carries a
+    # standard error of roughly sqrt(p(1-p)/shots), so quoting a distribution
+    # without its shot count states no precision at all.
+    counts = AerSimulator().run(qc, shots=shots, seed_simulator=7).result().get_counts()
+    width = qc.num_clbits
+    # An ideal GHZ state puts all weight on the all-zeros and all-ones strings.
+    # Everything else is noise or a routing bug, which makes its share a cheap
+    # fidelity check against a known answer.
+    expected = {"0" * width, "1" * width}
+    off_support = sum(n for outcome, n in counts.items() if outcome not in expected)
+    return {
+        "shots": shots,
+        "counts": counts,
+        "off_support_fraction": off_support / shots,
+    }
+
+
+if __name__ == "__main__":
+    circuit = ghz(5)
+    # A line topology is the worst realistic case for a chain circuit; compare
+    # with CouplingMap.from_full(5) to see the routing cost disappear.
+    print(hardware_cost(circuit, ["rz", "sx", "x", "cx"], CouplingMap.from_line(5)))
+    print(sample(circuit))
+```

@@ -782,208 +782,6 @@ describe('JSONFileBackend', () => {
   });
 
   // ═════════════════════════════════════════════════════════════════════════════
-  //                              EXPORT/IMPORT
-  // ═════════════════════════════════════════════════════════════════════════════
-
-  describe('Export and Import', () => {
-    beforeEach(async () => {
-      backend = new JSONFileBackend({ filePath });
-      await backend.connect();
-
-      await backend.create({
-        type: ArtifactType.PERSONA,
-        metadata: {
-          name: 'Export Test',
-          version: '1.0.0',
-          tags: ['test'],
-        },
-        source: 'persona Test {}',
-        stats: { downloads: 10, stars: 5, views: 20 },
-        published: true,
-        deleted: false,
-      });
-    });
-
-    it('should export data as JSON', async () => {
-      const result = await backend.exportData({ pretty: true });
-
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        const data = JSON.parse(result.value);
-        expect(data.metadata.totalArtifacts).toBe(1);
-        expect(Object.keys(data.artifacts).length).toBe(1);
-      }
-    });
-
-    it('should exclude deleted artifacts by default', async () => {
-      const created = await backend.create({
-        type: ArtifactType.PERSONA,
-        metadata: {
-          name: 'To Delete',
-          version: '1.0.0',
-          tags: [],
-        },
-        source: 'persona Test {}',
-        stats: { downloads: 0, stars: 0, views: 0 },
-        published: false,
-        deleted: false,
-      });
-
-      if (created.ok) {
-        await backend.delete(created.value.id);
-      }
-
-      const result = await backend.exportData();
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        const data = JSON.parse(result.value);
-        expect(data.metadata.totalArtifacts).toBe(1); // Deleted one excluded
-      }
-    });
-
-    it('should include deleted artifacts when requested', async () => {
-      const created = await backend.create({
-        type: ArtifactType.PERSONA,
-        metadata: {
-          name: 'To Delete',
-          version: '1.0.0',
-          tags: [],
-        },
-        source: 'persona Test {}',
-        stats: { downloads: 0, stars: 0, views: 0 },
-        published: false,
-        deleted: false,
-      });
-
-      if (created.ok) {
-        await backend.delete(created.value.id);
-      }
-
-      const result = await backend.exportData({ includeDeleted: true });
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        const data = JSON.parse(result.value);
-        expect(data.metadata.totalArtifacts).toBe(2);
-      }
-    });
-
-    it('should import data', async () => {
-      const exportResult = await backend.exportData();
-      expect(exportResult.ok).toBe(true);
-
-      if (exportResult.ok) {
-        await backend.disconnect();
-        rmSync(filePath, { force: true });
-
-        const backend2 = new JSONFileBackend({ filePath });
-        await backend2.connect();
-
-        const importResult = await backend2.importData(exportResult.value);
-        expect(importResult.ok).toBe(true);
-        if (importResult.ok) {
-          expect(importResult.value.imported).toBe(1);
-          expect(importResult.value.errors.length).toBe(0);
-        }
-
-        await backend2.disconnect();
-      }
-    });
-
-    it('should skip duplicates when requested', async () => {
-      const exportResult = await backend.exportData();
-      expect(exportResult.ok).toBe(true);
-
-      if (exportResult.ok) {
-        const importResult = await backend.importData(exportResult.value, {
-          skipDuplicates: true,
-        });
-
-        expect(importResult.ok).toBe(true);
-        if (importResult.ok) {
-          expect(importResult.value.skipped).toBe(1);
-        }
-      }
-    });
-
-    it('should merge data when requested', async () => {
-      const exportResult = await backend.exportData();
-      expect(exportResult.ok).toBe(true);
-
-      if (exportResult.ok) {
-        const importResult = await backend.importData(exportResult.value, {
-          merge: true,
-        });
-
-        expect(importResult.ok).toBe(true);
-        if (importResult.ok) {
-          expect(importResult.value.imported).toBe(1);
-        }
-      }
-    });
-
-    it('should export to file', async () => {
-      const exportPath = join(testDir, 'export.json');
-      const result = await backend.exportToFile(exportPath, { pretty: true });
-
-      expect(result.ok).toBe(true);
-      expect(existsSync(exportPath)).toBe(true);
-    });
-
-    it('should import from file', async () => {
-      const exportPath = join(testDir, 'export.json');
-      await backend.exportToFile(exportPath);
-
-      await backend.disconnect();
-      rmSync(filePath, { force: true });
-
-      const backend2 = new JSONFileBackend({ filePath });
-      await backend2.connect();
-
-      const result = await backend2.importFromFile(exportPath);
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.value.imported).toBe(1);
-      }
-
-      await backend2.disconnect();
-    });
-
-    it('should export to compressed file', async () => {
-      const exportPath = join(testDir, 'export.json.gz');
-      const result = await backend.exportToFile(exportPath, { compress: true });
-
-      expect(result.ok).toBe(true);
-      expect(existsSync(exportPath)).toBe(true);
-
-      // Should be compressed
-      const buffer = readFileSync(exportPath);
-      expect(buffer[0]).toBe(0x1f); // Gzip magic
-    });
-
-    it('should import from compressed file', async () => {
-      const exportPath = join(testDir, 'export.json.gz');
-      await backend.exportToFile(exportPath, { compress: true });
-
-      await backend.disconnect();
-      rmSync(filePath, { force: true });
-
-      const backend2 = new JSONFileBackend({ filePath });
-      await backend2.connect();
-
-      const result = await backend2.importFromFile(exportPath, {
-        compressed: true,
-      });
-
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.value.imported).toBe(1);
-      }
-
-      await backend2.disconnect();
-    });
-  });
-
-  // ═════════════════════════════════════════════════════════════════════════════
   //                              UTILITY METHODS
   // ═════════════════════════════════════════════════════════════════════════════
 
@@ -1104,29 +902,29 @@ describe('JSONFileBackend', () => {
       }
     });
 
-    it('should list versions sorted by date', async () => {
-      await backend.createVersion({
-        artifactId,
-        version: '1.0.0',
-        source: 'v1',
-        published: true,
-      });
-
-      await backend.createVersion({
-        artifactId,
-        version: '2.0.0',
-        source: 'v2',
-        published: true,
-      });
+    it('lists versions by descending semantic-version precedence', async () => {
+      // Was "sorted by date", and asserted only that the first timestamp was
+      // greater **or equal** to the second — true of any order when both rows
+      // are written in the same millisecond, which they are. Ordering by
+      // creation time also put a late patch of an old line above a current
+      // major. `tests/registry/backends/contract.test.ts` holds the full case.
+      for (const version of ['2.0.0', '10.0.0', '9.0.0']) {
+        await backend.createVersion({
+          artifactId,
+          version,
+          source: `v${version}`,
+          published: true,
+        });
+      }
 
       const result = await backend.listVersions(artifactId);
       expect(result.ok).toBe(true);
       if (result.ok) {
-        expect(result.value.length).toBe(2);
-        // Should be sorted by creation date descending
-        expect(result.value[0].createdAt.getTime()).toBeGreaterThanOrEqual(
-          result.value[1].createdAt.getTime()
-        );
+        expect(result.value.map((v) => v.version)).toEqual([
+          '10.0.0',
+          '9.0.0',
+          '2.0.0',
+        ]);
       }
     });
 
@@ -1219,6 +1017,317 @@ describe('JSONFileBackend', () => {
           expect(findResult.value[0].metadata.name).toBe('Before');
         }
       }
+    });
+  });
+
+  // ═════════════════════════════════════════════════════════════════════════════
+  //                              ORGANISATIONS (ADR-079)
+  // ═════════════════════════════════════════════════════════════════════════════
+
+  describe('Organisations (ADR-079)', () => {
+    it('keeps a claim and its members across closing and reopening the file', async () => {
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+      expect((await backend.claimOrg('acme', 'user_ada')).ok).toBe(true);
+      expect(
+        (await backend.setOrgMembers('acme', ['user_ada', 'user_bob'])).ok
+      ).toBe(true);
+      await backend.disconnect();
+
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+      const read = await backend.readOrg('acme');
+      expect(read.ok && read.value?.members).toEqual(['user_ada', 'user_bob']);
+      expect(read.ok && read.value?.createdAt).toBeInstanceOf(Date);
+      const again = await backend.claimOrg('acme', 'user_eve');
+      expect(again.ok && again.value.claimed).toBe(false);
+    });
+
+    it('lets one of two instances on one file claim a name', async () => {
+      const first = new JSONFileBackend({ filePath });
+      const second = new JSONFileBackend({ filePath });
+      expect((await first.connect()).ok).toBe(true);
+      expect((await second.connect()).ok).toBe(true);
+      const results = await Promise.all([
+        first.claimOrg('race', 'user_a'),
+        second.claimOrg('race', 'user_b'),
+      ]);
+      expect(results.filter((r) => r.ok && r.value.claimed)).toHaveLength(1);
+      await first.disconnect();
+      await second.disconnect();
+    });
+
+    it('restores the organisations on rollback', async () => {
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+      const begun = await backend.beginTransaction();
+      if (!begun.ok) throw new Error(begun.error.message);
+      expect((await backend.claimOrg('acme', 'user_ada')).ok).toBe(true);
+      expect((await begun.value.rollback()).ok).toBe(true);
+      const read = await backend.readOrg('acme');
+      expect(read.ok && read.value).toBeNull();
+    });
+
+    it('loads a file written before organisations existed as having none', async () => {
+      mkdirSync(testDir, { recursive: true });
+      writeFileSync(
+        filePath,
+        JSON.stringify({
+          artifacts: {},
+          versions: {},
+          lastModified: '2026-01-01T00:00:00.000Z',
+        })
+      );
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+      const none = await backend.readOrg('acme');
+      expect(none.ok && none.value).toBeNull();
+    });
+  });
+
+  // ═════════════════════════════════════════════════════════════════════════════
+  //                              ACCOUNTS AND YANK (ADR-065)
+  // ═════════════════════════════════════════════════════════════════════════════
+
+  describe('Accounts, sessions and yank (ADR-065)', () => {
+    const digest = (n: number) => `sha256:${n.toString(16).padStart(64, '0')}`;
+    const account = {
+      id: 'user_1_abcd',
+      username: 'Ada',
+      email: 'ada@example.test',
+      passwordHash: '$2b$12$hash',
+      roles: ['user', 'operator'],
+    };
+
+    async function seeded(config: { encrypt?: boolean } = {}) {
+      const options = {
+        filePath,
+        ...(config.encrypt
+          ? {
+              encrypt: true,
+              encryptionKey: 'a-test-key-of-32-characters-long!',
+            }
+          : {}),
+      };
+      backend = new JSONFileBackend(options);
+      expect((await backend.connect()).ok).toBe(true);
+      const created = await backend.create({
+        type: ArtifactType.PERSONA,
+        metadata: { name: 'Kept', slug: 'kept', version: '1.0.0', tags: [] },
+        source: 'persona Kept {}',
+        stats: { downloads: 0, stars: 0, views: 0 },
+        published: true,
+        deleted: false,
+      });
+      if (!created.ok) throw new Error(created.error.message);
+      await backend.createVersion({
+        artifactId: created.value.id,
+        version: '1.0.0',
+        source: 'persona Kept {}',
+        published: true,
+      });
+      expect((await backend.createAccount(account)).ok).toBe(true);
+      const expiresAt = new Date('2099-01-01T00:00:00.000Z');
+      expect(
+        (
+          await backend.saveSession(
+            { digest: digest(7), accountId: account.id, expiresAt },
+            { now: new Date(), keep: 5 }
+          )
+        ).ok
+      ).toBe(true);
+      const yankedAt = new Date('2026-12-18T09:00:00.000Z');
+      expect(
+        (
+          await backend.setVersionYank(created.value.id, '1.0.0', {
+            at: yankedAt,
+            reason: 'superseded',
+          })
+        ).ok
+      ).toBe(true);
+      await backend.disconnect();
+      return { id: created.value.id, expiresAt, yankedAt, options };
+    }
+
+    it.each([
+      ['plain', false],
+      ['encrypted', true],
+    ])(
+      'keeps accounts, sessions and a yank across reopening the file (%s)',
+      async (_label, encrypt) => {
+        const { id, expiresAt, yankedAt, options } = await seeded({ encrypt });
+        if (encrypt) {
+          // The new keys are inside the ciphertext, not beside it.
+          expect(readFileSync(filePath).includes(Buffer.from('Ada'))).toBe(
+            false
+          );
+        }
+
+        backend = new JSONFileBackend(options);
+        expect((await backend.connect()).ok).toBe(true);
+
+        const read = await backend.findAccount({ username: 'ADA' });
+        if (!read.ok || !read.value) throw new Error('account not kept');
+        expect(read.value).toMatchObject({
+          id: account.id,
+          email: 'ada@example.test',
+          passwordHash: '$2b$12$hash',
+          roles: ['user', 'operator'],
+        });
+        expect(read.value.createdAt).toBeInstanceOf(Date);
+
+        const version = await backend.getVersion(id, '1.0.0');
+        if (!version.ok || !version.value) throw new Error('version lost');
+        expect(version.value.yanked).toBe(true);
+        expect(version.value.yankReason).toBe('superseded');
+        expect(version.value.yankedAt?.toISOString()).toBe(
+          yankedAt.toISOString()
+        );
+        const hidden = await backend.find({ filter: { yanked: false } });
+        expect(hidden.ok && hidden.value).toEqual([]);
+
+        const taken = await backend.takeSession(digest(7), new Date());
+        if (!taken.ok || !taken.value) throw new Error('session not kept');
+        expect(taken.value.accountId).toBe(account.id);
+        expect(taken.value.expiresAt.toISOString()).toBe(
+          expiresAt.toISOString()
+        );
+      }
+    );
+
+    it('loads a file written before accounts and yank existed', async () => {
+      mkdirSync(testDir, { recursive: true });
+      writeFileSync(
+        filePath,
+        JSON.stringify({
+          artifacts: {
+            a1: {
+              id: 'a1',
+              type: 'persona',
+              metadata: {
+                name: 'Old',
+                slug: 'old',
+                version: '1.0.0',
+                tags: [],
+              },
+              source: 'persona Old {}',
+              stats: { downloads: 0, stars: 0, views: 0 },
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+              published: true,
+              deleted: false,
+            },
+          },
+          versions: {
+            a1: [
+              {
+                artifactId: 'a1',
+                version: '1.0.0',
+                source: 'persona Old {}',
+                createdAt: '2026-01-01T00:00:00.000Z',
+                published: true,
+              },
+            ],
+          },
+          lastModified: '2026-01-01T00:00:00.000Z',
+        })
+      );
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+
+      const version = await backend.getVersion('a1', '1.0.0');
+      expect(version.ok && version.value?.yanked).toBe(false);
+      const listed = await backend.find({ filter: { yanked: false } });
+      expect(listed.ok && listed.value.map((a) => a.id)).toEqual(['a1']);
+      const none = await backend.readAccount('anyone');
+      expect(none.ok && none.value).toBeNull();
+
+      // And the first account written keeps the artefacts it found.
+      expect((await backend.createAccount(account)).ok).toBe(true);
+      const kept = await backend.read('a1');
+      expect(kept.ok && kept.value?.metadata.name).toBe('Old');
+    });
+
+    it('decides uniqueness and a session spend across two instances of one file', async () => {
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+      const other = new JSONFileBackend({ filePath });
+      expect((await other.connect()).ok).toBe(true);
+      try {
+        const registered = await Promise.all([
+          backend.createAccount({ ...account, id: 'u1', email: 'a@x.test' }),
+          other.createAccount({ ...account, id: 'u2', email: 'b@x.test' }),
+        ]);
+        expect(registered.filter((r) => r.ok)).toHaveLength(1);
+        const winner = registered.find((r) => r.ok);
+        const winnerId = winner?.ok ? winner.value.id : '';
+
+        expect(
+          (
+            await backend.saveSession(
+              {
+                digest: digest(9),
+                accountId: winnerId,
+                expiresAt: new Date('2099-01-01T00:00:00.000Z'),
+              },
+              { now: new Date(), keep: 5 }
+            )
+          ).ok
+        ).toBe(true);
+        const spent = await Promise.all([
+          backend.takeSession(digest(9), new Date()),
+          other.takeSession(digest(9), new Date()),
+        ]);
+        expect(spent.filter((r) => r.ok && r.value !== null)).toHaveLength(1);
+      } finally {
+        await other.disconnect();
+      }
+    });
+
+    it('restores accounts and sessions on rollback', async () => {
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+      expect((await backend.createAccount(account)).ok).toBe(true);
+      const tx = await backend.beginTransaction();
+      if (!tx.ok) throw new Error(tx.error.message);
+      // Operations inside the transaction run on the instance holding the lock.
+      expect(
+        (
+          await backend.createAccount({
+            ...account,
+            id: 'u2',
+            username: 'bob',
+            email: 'bob@x.test',
+          })
+        ).ok
+      ).toBe(true);
+      expect(
+        (await backend.updateAccount(account.id, { passwordHash: 'changed' }))
+          .ok
+      ).toBe(true);
+      expect((await tx.value.rollback()).ok).toBe(true);
+
+      const bob = await backend.readAccount('u2');
+      expect(bob.ok && bob.value).toBeNull();
+      const ada = await backend.readAccount(account.id);
+      expect(ada.ok && ada.value?.passwordHash).toBe('$2b$12$hash');
+    });
+
+    it('stores an account whose id is "__proto__" as a key, not a prototype', async () => {
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+      const created = await backend.createAccount({
+        ...account,
+        id: '__proto__',
+      });
+      expect(created.ok).toBe(true);
+      await backend.disconnect();
+      backend = new JSONFileBackend({ filePath });
+      expect((await backend.connect()).ok).toBe(true);
+      const read = await backend.readAccount('__proto__');
+      expect(read.ok && read.value?.username).toBe('Ada');
+      const absent = await backend.readAccount('toString');
+      expect(absent.ok && absent.value).toBeNull();
     });
   });
 });

@@ -1,380 +1,135 @@
-# Audit Expert — Compliance Auditing
+# Compliance Auditing
 
 Reference material for the `audit-expert` skill. See [SKILL.md](../SKILL.md).
 
-## Compliance Auditing
+Technical audits and code reviews produce evidence that compliance frameworks
+consume. This file maps that evidence to ISO/IEC 27001:2022, SOC 2, PCI DSS
+v4.0.1 and NIS2 so the same work serves several assessors. It deliberately stops
+at the mapping: control design, attestation scoping, regulatory obligations and
+deadlines are governed by each framework's primary text and its assessor.
 
-### GDPR Compliance Checklist
+| Framework     | Version (2026-10)                                                                                                                                    | Assessor and primary source                                             |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| ISO/IEC 27001 | 2022 (transition from 2013 ended 31 Oct 2025); controls in Annex A, guidance in ISO/IEC 27002:2022                                                   | Accredited certification body; ISO/IEC 27002:2022 control guidance      |
+| SOC 2         | AICPA Trust Services Criteria 2017, revised points of focus 2022; Type I or Type II                                                                  | Licensed CPA firm; AICPA Trust Services Criteria (TSP section 100)      |
+| PCI DSS       | v4.0.1; all future-dated requirements mandatory since 31 Mar 2025                                                                                    | — (this file)                                                           |
+| NIS2          | Directive (EU) 2022/2555; Implementing Regulation (EU) 2024/2690 for digital providers; France: loi « Résilience » not yet promulgated as of 2026-10 | National competent authority (France: ANSSI); directive text on EUR-Lex |
+| GDPR          | Regulation (EU) 2016/679, Art. 32 security of processing                                                                                             | Supervisory authority (France: CNIL); EDPB guidelines                   |
 
-```javascript
-// GDPR Requirements Audit
+## What Assessors Look For
 
-// 1. Lawful Basis for Processing
-// ✓ Explicit consent obtained
-// ✓ Purpose clearly stated
-// ✓ Option to withdraw consent
+Every framework asks the same three questions, in different vocabulary:
 
-// 2. Data Minimization
-// Review: Are we collecting only necessary data?
-async function createUser(data) {
-  // ❌ Collecting too much
-  const user = {
-    email: data.email,
-    password: data.password,
-    ssn: data.ssn, // Unnecessary!
-    medicalHistory: data.medical, // Unnecessary!
-    location: data.location, // May be unnecessary
-  };
+1. **Is the control defined?** A policy or standard that says what must happen
+   (for example "all releases of in-scope software undergo security review").
+2. **Is it designed to work?** The process and tooling would achieve the
+   objective if followed (Type I in SOC 2 terms).
+3. **Did it operate?** Evidence over the period that it was followed every time,
+   with exceptions explained (Type II; ISO surveillance; PCI per-release evidence).
 
-  // ✅ Only essential data
-  const user = {
-    email: data.email,
-    passwordHash: await hashPassword(data.password),
-  };
-}
+A code review report answers question 3 for one point in time. To support a
+period-based assessment, keep the **process evidence**: tickets showing reviews
+happened per release, SAST/SCA results per build, findings tracked to closure
+within the policy's timelines, and risk acceptances with approvers.
 
-// 3. Right to Access (Subject Access Request)
-app.get('/api/gdpr/data', authenticate, async (req, res) => {
-  const userData = {
-    personalInfo: await User.findById(req.user.id),
-    posts: await Post.findByUserId(req.user.id),
-    comments: await Comment.findByUserId(req.user.id),
-    loginHistory: await LoginHistory.findByUserId(req.user.id),
-  };
+## Mapping Audit Activities to Controls
 
-  res.json(userData);
-});
+| Audit activity / evidence                                              | ISO/IEC 27001:2022 Annex A                                  | SOC 2 TSC    | PCI DSS v4.0.1                                | NIS2 Art. 21(2) |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------- | ------------ | --------------------------------------------- | --------------- |
+| Secure development lifecycle defined and followed                      | 8.25 Secure development life cycle                          | CC8.1        | 6.2.1                                         | (e)             |
+| Security requirements per application (ASVS level)                     | 8.26 Application security requirements                      | CC8.1        | 6.2.1                                         | (e)             |
+| Secure architecture review, threat model                               | 8.27 Secure system architecture and engineering principles  | CC3.2, CC8.1 | 6.2.1                                         | (a), (e)        |
+| Secure code review before release                                      | 8.28 Secure coding                                          | CC8.1        | 6.2.3, 6.2.3.1                                | (e)             |
+| Attack-prevention techniques in code (injection, access control, etc.) | 8.28 Secure coding                                          | CC8.1        | 6.2.4                                         | (e)             |
+| SAST, DAST, security testing in CI                                     | 8.29 Security testing in development and acceptance         | CC7.1, CC8.1 | 6.2.3, 6.2.4                                  | (e), (f)        |
+| Vulnerability identification and risk ranking (CVSS, EPSS, KEV)        | 8.8 Management of technical vulnerabilities                 | CC7.1        | 6.3.1                                         | (e)             |
+| Patch timelines met                                                    | 8.8                                                         | CC7.1        | 6.3.3 (critical/high within one month)        | (e)             |
+| Inventory of bespoke software and third-party components (SBOM)        | 5.9 Inventory of information and other associated assets    | CC7.1        | 6.3.2                                         | (d), (e)        |
+| Public-facing web application protection                               | 8.20 Networks security, 8.26                                | CC6.6        | 6.4.1, 6.4.2                                  | (e)             |
+| Payment-page script control and tamper detection                       | 8.26, 8.16                                                  | CC7.1        | 6.4.3, 11.6.1                                 | —               |
+| Configuration and hardening review                                     | 8.9 Configuration management                                | CC7.1        | 2.2                                           | (e), (g)        |
+| Access-control and authentication review                               | 5.15, 8.2, 8.3, 8.5                                         | CC6.1–CC6.3  | 7, 8 (MFA 8.4)                                | (i), (j)        |
+| Cryptography review                                                    | 8.24 Use of cryptography                                    | CC6.1, CC6.7 | 3, 4                                          | (h)             |
+| Logging and alerting review                                            | 8.15 Logging, 8.16 Monitoring activities                    | CC7.2        | 10                                            | (b)             |
+| Internal vulnerability scans, penetration tests                        | 8.8, 8.29                                                   | CC4.1, CC7.1 | 11.3, 11.4                                    | (f)             |
+| Independent review of security                                         | 5.35 Independent review of information security             | CC4.1        | 11.4.1 (testers organisationally independent) | (f)             |
+| Remediation tracking and deficiency reporting                          | 5.36 Compliance with policies, rules and standards          | CC4.2        | 6.3.1, 6.3.3                                  | (f)             |
+| Protecting systems during the audit (rules of engagement)              | 8.34 Protection of information systems during audit testing | CC8.1        | 11.4.1 (methodology)                          | —               |
+| Supplier and dependency risk                                           | 5.19–5.22                                                   | CC9.2        | 12.8                                          | (d)             |
 
-// 4. Right to Erasure (Right to be Forgotten)
-app.delete('/api/gdpr/delete-account', authenticate, async (req, res) => {
-  const userId = req.user.id;
+ISO/IEC 27001 also requires an **internal audit programme** (clause 9.2) and
+management review (clause 9.3): a security audit can be one input, provided the
+auditor is independent of the area audited.
 
-  await db.transaction(async (tx) => {
-    // Anonymize or delete personal data
-    await User.anonymize(userId, tx);
-    await Post.anonymizeByUser(userId, tx);
-    await Comment.anonymizeByUser(userId, tx);
+## Framework Notes for Technical Auditors
 
-    // Keep audit logs (legal requirement)
-    await AuditLog.create(
-      {
-        action: 'account_deletion',
-        userId,
-        timestamp: new Date(),
-      },
-      tx
-    );
-  });
+**ISO/IEC 27001:2022.** Certification audits sample evidence that Annex A
+controls selected in the Statement of Applicability operate. Bring the code
+review policy, a sample of reviewed releases, the vulnerability register with
+remediation dates, and evidence that results feed risk treatment.
 
-  res.status(204).send();
-});
+**SOC 2.** Type II reports cover a period (commonly 3–12 months). The service
+auditor samples from populations (all production changes, all releases) — a
+single annual code review rarely satisfies CC8.1 on its own; per-change review
+evidence does. Control design and mapping: AICPA Trust Services Criteria (TSP section 100).
 
-// 5. Right to Data Portability
-app.get('/api/gdpr/export', authenticate, async (req, res) => {
-  const data = await exportUserData(req.user.id);
+**PCI DSS v4.0.1.** Requirement 6.2.3 expects bespoke and custom software to be
+reviewed before release to production, and 6.2.3.1 sets criteria for manual
+reviews (reviewer other than the author, knowledgeable in code review, approved
+by management before release). Requirement 6.2.4 lists attack classes the
+engineering techniques must address; map findings to it. Requirement 6.4.2
+(an automated solution in front of public-facing web applications) and 6.4.3 /
+11.6.1 (payment-page scripts and tamper detection) became mandatory on
+31 March 2025. Targeted risk analyses (12.3.1) justify the frequencies you
+choose for periodic activities.
 
-  res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Content-Disposition', 'attachment; filename="my-data.json"');
-  res.json(data);
-});
+**NIS2.** Article 21(2)(e) requires security in acquisition, development and
+maintenance including vulnerability handling and disclosure; (f) requires
+procedures to assess the effectiveness of the measures, which is what an audit
+evidences. Essential entities face supervisory audits (Art. 32). National
+transposition differs; in France the transposing loi « Résilience » is still
+before Parliament as of 2026-10, and ANSSI's ReCyF reference framework exists as
+a working version. Reporting clocks (Art. 23): 24-hour early warning, 72-hour
+incident notification, final report within one month.
 
-// 6. Breach Notification (72 hours)
-async function handleDataBreach(breach) {
-  // Log breach
-  await SecurityIncident.create({
-    type: 'data_breach',
-    severity: breach.severity,
-    affectedUsers: breach.userIds.length,
-    detectedAt: new Date(),
-  });
+**GDPR.** Article 32 requires a process for regularly testing, assessing and
+evaluating the effectiveness of security measures. Audit evidence of access
+control, encryption and logging around personal data supports it; if the audit
+uncovers a personal-data breach, the controller must notify the supervisory
+authority within 72 hours of becoming aware of it (Art. 33). DPIAs (Art. 35)
+are a separate exercise.
 
-  // Notify authorities within 72 hours if high risk
-  if (breach.severity === 'high') {
-    await notifyDataProtectionAuthority(breach);
-  }
+**Cyber Resilience Act.** Manufacturers of products with digital elements must
+report actively exploited vulnerabilities and severe incidents from
+11 September 2026 (24-hour early warning, 72-hour notification). If an audit
+finds an actively exploited vulnerability in such a product, flag the reporting
+obligation to the manufacturer immediately: notifications go through ENISA's
+Single Reporting Platform, with a final report within 14 days of a corrective
+measure being available.
 
-  // Notify affected users
-  for (const userId of breach.userIds) {
-    await notifyUserOfBreach(userId, breach);
-  }
-}
+## Evidence Index Template
 
-// 7. Privacy by Design
-// - Encryption at rest and in transit
-// - Access controls
-// - Audit logging
-// - Data retention policies
+Keep one index per engagement so any assessor can trace a control to its
+evidence without re-running the audit.
 
-// 8. Data Processing Agreement
-// - Document third-party processors
-// - Ensure processor compliance
-// - Review contracts
-```
+| Evidence ID | Description                                    | Source                  | Collected (UTC)   | SHA-256 | Controls supported                           |
+| ----------- | ---------------------------------------------- | ----------------------- | ----------------- | ------- | -------------------------------------------- |
+| EV-001      | Semgrep and CodeQL SARIF for commit `4f9c2e1`  | CI artefact, build 1832 | 2026-09-16T09:12Z | `3a7b…` | ISO 8.29 · CC8.1 · PCI 6.2.3 · NIS2 21(2)(e) |
+| EV-002      | ASVS 5.0 L2 matrix, signed off                 | Audit workspace         | 2026-09-25T16:40Z | `91cd…` | ISO 8.26, 5.35 · CC4.1 · NIS2 21(2)(f)       |
+| EV-003      | Remediation tracker export with retest results | Issue tracker           | 2026-10-08T08:00Z | `f02e…` | ISO 8.8, 5.36 · CC4.2 · PCI 6.3.1            |
 
-### SOC 2 Compliance Audit
+## Anti-Patterns
 
-```javascript
-// SOC 2 Trust Service Criteria
+- **Writing the audit to the framework instead of the risk** — a checklist pass on Annex A 8.28 with an unauthenticated SQL injection still in production.
+- **One-off evidence for period-based attestations** — SOC 2 Type II and PCI need evidence that the control operated every time, not once.
+- **Claiming compliance from a technical audit** — a code review supports certification evidence; it does not certify anything.
+- **Treating draft or pending law as in force** — check transposition status (for example French NIS2 transposition) before stating obligations.
 
-// 1. Security - Access Control
-class AccessControlAudit {
-  async auditUserAccess() {
-    // Review user permissions
-    const users = await User.findAll();
-    const issues = [];
+## Sources
 
-    for (const user of users) {
-      // Check for overprivileged users
-      if (user.role === 'admin' && !user.adminJustification) {
-        issues.push({
-          type: 'excessive_privilege',
-          user: user.email,
-          message: 'Admin access without justification',
-        });
-      }
-
-      // Check for inactive users with access
-      const daysSinceLogin = daysBetween(user.lastLoginAt, new Date());
-      if (daysSinceLogin > 90) {
-        issues.push({
-          type: 'stale_access',
-          user: user.email,
-          message: `No login for ${daysSinceLogin} days`,
-        });
-      }
-    }
-
-    return issues;
-  }
-
-  async auditAPIKeys() {
-    const apiKeys = await APIKey.findAll();
-    const issues = [];
-
-    for (const key of apiKeys) {
-      // Check for keys without expiration
-      if (!key.expiresAt) {
-        issues.push({
-          type: 'no_expiration',
-          keyId: key.id,
-          message: 'API key has no expiration',
-        });
-      }
-
-      // Check for unused keys
-      if (!key.lastUsedAt || daysBetween(key.lastUsedAt, new Date()) > 90) {
-        issues.push({
-          type: 'unused_key',
-          keyId: key.id,
-          message: 'API key not used in 90 days',
-        });
-      }
-    }
-
-    return issues;
-  }
-}
-
-// 2. Availability - Monitoring
-class AvailabilityAudit {
-  async auditMonitoring() {
-    const checks = [
-      { name: 'Health checks configured', check: this.hasHealthChecks },
-      { name: 'Uptime monitoring active', check: this.hasUptimeMonitoring },
-      { name: 'Alert policies defined', check: this.hasAlertPolicies },
-      { name: 'On-call rotation configured', check: this.hasOnCallRotation },
-      { name: 'Backup systems tested', check: this.hasBackupTesting },
-    ];
-
-    const results = await Promise.all(
-      checks.map(async (check) => ({
-        name: check.name,
-        passed: await check.check(),
-      }))
-    );
-
-    return results;
-  }
-}
-
-// 3. Processing Integrity - Data Validation
-class ProcessingIntegrityAudit {
-  async auditDataValidation() {
-    // Review all API endpoints for input validation
-    const endpoints = [
-      { path: '/api/users', method: 'POST' },
-      { path: '/api/posts', method: 'POST' },
-      // ... all endpoints
-    ];
-
-    const issues = [];
-
-    for (const endpoint of endpoints) {
-      const hasValidation = await this.checkValidation(endpoint);
-      if (!hasValidation) {
-        issues.push({
-          endpoint: `${endpoint.method} ${endpoint.path}`,
-          message: 'Missing input validation',
-        });
-      }
-    }
-
-    return issues;
-  }
-}
-
-// 4. Confidentiality - Encryption Audit
-class ConfidentialityAudit {
-  async auditEncryption() {
-    const issues = [];
-
-    // Check encryption at rest
-    const tables = await this.getDatabaseTables();
-    for (const table of tables) {
-      if (table.containsSensitiveData && !table.encrypted) {
-        issues.push({
-          type: 'encryption_at_rest',
-          table: table.name,
-          message: 'Sensitive data not encrypted',
-        });
-      }
-    }
-
-    // Check TLS configuration
-    const tlsConfig = await this.getTLSConfig();
-    if (tlsConfig.version < '1.2') {
-      issues.push({
-        type: 'weak_tls',
-        message: 'TLS version below 1.2',
-      });
-    }
-
-    // Check for hardcoded secrets
-    const secrets = await this.scanForHardcodedSecrets();
-    if (secrets.length > 0) {
-      issues.push({
-        type: 'hardcoded_secrets',
-        count: secrets.length,
-        message: 'Found hardcoded secrets in code',
-      });
-    }
-
-    return issues;
-  }
-}
-
-// 5. Privacy - Data Retention
-class PrivacyAudit {
-  async auditDataRetention() {
-    // Check for data retention policies
-    const policies = await DataRetentionPolicy.findAll();
-    const issues = [];
-
-    if (policies.length === 0) {
-      issues.push({
-        type: 'no_retention_policy',
-        message: 'No data retention policies defined',
-      });
-    }
-
-    // Check for old data
-    const oldRecords = await this.findOldRecords();
-    for (const record of oldRecords) {
-      issues.push({
-        type: 'old_data',
-        table: record.table,
-        count: record.count,
-        message: `${record.count} records older than retention period`,
-      });
-    }
-
-    return issues;
-  }
-}
-```
-
-### PCI-DSS Compliance
-
-```javascript
-// PCI-DSS Requirements for Payment Card Data
-
-// 1. Never store sensitive authentication data after authorization
-// ❌ Don't store:
-// - Full magnetic stripe data
-// - CVV2/CVC2/CID
-// - PIN/PIN blocks
-
-// ✅ Can store (encrypted):
-// - Primary Account Number (PAN)
-// - Cardholder name
-// - Expiration date
-// - Service code
-
-class PCICompliantPayment {
-  async processPayment(cardData) {
-    // ❌ Never log card data
-    // console.log('Processing card:', cardData); // VIOLATION!
-
-    // ✅ Use payment processor (tokenization)
-    const token = await stripe.tokens.create({
-      card: {
-        number: cardData.number,
-        exp_month: cardData.expMonth,
-        exp_year: cardData.expYear,
-        cvc: cardData.cvc,
-      },
-    });
-
-    // Store only token, not actual card data
-    await Payment.create({
-      userId: cardData.userId,
-      amount: cardData.amount,
-      stripeToken: token.id,
-      last4: cardData.number.slice(-4), // OK to store
-      // ❌ Don't store: cardNumber, cvv, etc.
-    });
-
-    const charge = await stripe.charges.create({
-      amount: cardData.amount,
-      currency: 'usd',
-      source: token.id,
-    });
-
-    return charge;
-  }
-
-  async auditCardDataStorage() {
-    // Scan database for potential card data
-    const suspiciousColumns = ['card_number', 'cvv', 'pin', 'magnetic_stripe'];
-
-    const issues = [];
-    const tables = await this.getDatabaseTables();
-
-    for (const table of tables) {
-      for (const column of table.columns) {
-        if (suspiciousColumns.includes(column.name.toLowerCase())) {
-          issues.push({
-            type: 'potential_card_data_storage',
-            table: table.name,
-            column: column.name,
-            message: 'Possible storage of prohibited card data',
-          });
-        }
-      }
-    }
-
-    return issues;
-  }
-}
-
-// 2. Mask PAN when displayed
-function maskCardNumber(pan) {
-  // Show only last 4 digits
-  return `****-****-****-${pan.slice(-4)}`;
-}
-
-// 3. Encryption of cardholder data
-// - Use strong cryptography (AES-256)
-// - Secure key management
-// - Keys separate from data
-```
+- [ISO/IEC 27001:2022](https://www.iso.org/standard/27001) and [ISO/IEC 27002:2022](https://www.iso.org/standard/75652.html)
+- [AICPA Trust Services Criteria](https://www.aicpa-cima.com/resources/download/2017-trust-services-criteria-with-revised-points-of-focus-2022)
+- [PCI DSS v4.0.1 document library](https://www.pcisecuritystandards.org/document_library/)
+- [NIS2 Directive (EU) 2022/2555](https://eur-lex.europa.eu/eli/dir/2022/2555/oj) and [Implementing Regulation (EU) 2024/2690](https://eur-lex.europa.eu/eli/reg_impl/2024/2690/oj)
+- [Cyber Resilience Act, Regulation (EU) 2024/2847](https://eur-lex.europa.eu/eli/reg/2024/2847/oj)
+- [GDPR, Regulation (EU) 2016/679](https://eur-lex.europa.eu/eli/reg/2016/679/oj)

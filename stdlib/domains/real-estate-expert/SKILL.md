@@ -7,6 +7,7 @@ description: >-
   listings, or when the task involves Real Estate Systems, PropTech Solutions, Standards
   and Regulations, or Listing Management.
 category: domains
+license: Apache-2.0
 tags: [real-estate, property, mls, crm, proptech, listings]
 allowed-tools:
   - Read

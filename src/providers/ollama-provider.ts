@@ -13,6 +13,7 @@ import type {
   CompletionResponse,
   StreamChunk,
 } from './provider-interface';
+import { packageVersion } from '../package-version.js';
 
 /**
  * Ollama API configuration
@@ -28,7 +29,7 @@ interface OllamaConfig extends ProviderConfig {
 export class OllamaProvider extends BaseProvider {
   readonly name = 'ollama';
   readonly displayName = 'Ollama';
-  readonly version = '1.0.0';
+  readonly version = packageVersion();
 
   private baseUrl: string = 'http://localhost:11434';
   private availableModels: ModelInfo[] = [];
@@ -74,7 +75,7 @@ export class OllamaProvider extends BaseProvider {
       streaming: true,
       functionCalling: false, // Most local models don't support this
       vision: false, // Depends on model
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 4096, // Varies by model
       maxOutputTokens: 2048, // Varies by model
@@ -109,6 +110,7 @@ export class OllamaProvider extends BaseProvider {
         content: string;
       };
       done: boolean;
+      done_reason?: string;
       total_duration?: number;
       load_duration?: number;
       prompt_eval_count?: number;
@@ -169,6 +171,7 @@ export class OllamaProvider extends BaseProvider {
                 content: string;
               };
               done: boolean;
+              done_reason?: string;
               prompt_eval_count?: number;
               eval_count?: number;
             };
@@ -191,7 +194,7 @@ export class OllamaProvider extends BaseProvider {
               yield {
                 content: '',
                 done: true,
-                finishReason: 'stop',
+                finishReason: convertDoneReason(event.done, event.done_reason),
                 usage: {
                   inputTokens: totalInputTokens,
                   outputTokens: totalOutputTokens,
@@ -247,7 +250,7 @@ export class OllamaProvider extends BaseProvider {
         streaming: true,
         functionCalling: false,
         vision: model.name.includes('llava') || model.name.includes('vision'),
-        jsonMode: true,
+        jsonMode: false,
         systemMessages: true,
         maxContextTokens: this.estimateContextSize(model.name),
         maxOutputTokens: 2048,
@@ -366,6 +369,7 @@ export class OllamaProvider extends BaseProvider {
         content: string;
       };
       done: boolean;
+      done_reason?: string;
       prompt_eval_count?: number;
       eval_count?: number;
     },
@@ -373,7 +377,7 @@ export class OllamaProvider extends BaseProvider {
   ): CompletionResponse {
     return {
       content: response.message.content,
-      finishReason: 'stop',
+      finishReason: convertDoneReason(response.done, response.done_reason),
       usage: {
         inputTokens: response.prompt_eval_count || 0,
         outputTokens: response.eval_count || 0,
@@ -382,5 +386,26 @@ export class OllamaProvider extends BaseProvider {
       },
       model,
     };
+  }
+}
+
+/**
+ * Ollama's end of generation, as an allowlist: `stop` (or no reason, which
+ * older servers send) and `length` are known; anything else, or a response not
+ * marked done, is an error rather than a silent `stop`.
+ */
+function convertDoneReason(
+  done: boolean,
+  reason: string | undefined
+): 'stop' | 'length' | 'error' {
+  if (done !== true) return 'error';
+  switch (reason) {
+    case undefined:
+    case 'stop':
+      return 'stop';
+    case 'length':
+      return 'length';
+    default:
+      return 'error';
   }
 }

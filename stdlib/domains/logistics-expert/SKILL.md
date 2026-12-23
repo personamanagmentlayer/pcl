@@ -6,6 +6,7 @@ description: >-
   fleet management. Use when the user mentions supply chain, warehouse, fleet, or
   optimization, or when the task involves Supply Chain Management or Technologies.
 category: domains
+license: Apache-2.0
 tags: [logistics, supply-chain, warehouse, fleet, optimization]
 allowed-tools:
   - Read

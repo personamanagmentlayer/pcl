@@ -181,9 +181,9 @@ describe('AST Node Creation', () => {
         modifiers: [],
         id: AST.AST.identifier('Test', makeSpan()),
         typeParameters: [],
-        extends: [],
+        extends: null,
         implements: [],
-        capabilities: [],
+        requires: [],
         body: {
           kind: 'PersonaBody',
           members: [],
@@ -245,6 +245,7 @@ describe('AST Node Creation', () => {
               kind: 'WorkflowStepsDeclaration',
               steps: {
                 kind: 'WorkflowPersonaRef',
+                arguments: [],
                 ref: {
                   kind: 'PersonaReference',
                   ref: {
@@ -366,44 +367,6 @@ describe('AST Node Creation', () => {
       expect(tupleType.kind).toBe('TupleType');
       expect(tupleType.elements).toHaveLength(2);
     });
-
-    it('should create FunctionType', () => {
-      const funcType: AST.FunctionType = {
-        kind: 'FunctionType',
-        typeParameters: [],
-        parameters: [
-          {
-            kind: 'ParameterType',
-            name: AST.AST.identifier('x', makeSpan()),
-            type: {
-              kind: 'TypeReference',
-              typeName: {
-                kind: 'QualifiedIdentifier',
-                parts: [AST.AST.identifier('String', makeSpan())],
-                span: makeSpan(),
-              },
-              typeArguments: [],
-              span: makeSpan(),
-            },
-            span: makeSpan(),
-          },
-        ],
-        returnType: {
-          kind: 'TypeReference',
-          typeName: {
-            kind: 'QualifiedIdentifier',
-            parts: [AST.AST.identifier('Int', makeSpan())],
-            span: makeSpan(),
-          },
-          typeArguments: [],
-          span: makeSpan(),
-        },
-        span: makeSpan(),
-      };
-
-      expect(funcType.kind).toBe('FunctionType');
-      expect(funcType.parameters).toHaveLength(1);
-    });
   });
 
   describe('Expression Nodes', () => {
@@ -488,6 +451,7 @@ describe('AST Node Creation', () => {
         steps: [
           {
             kind: 'WorkflowPersonaRef',
+            arguments: [],
             ref: {
               kind: 'PersonaReference',
               ref: { type: 'id', id: AST.AST.identifier('A', makeSpan()) },
@@ -497,6 +461,7 @@ describe('AST Node Creation', () => {
           },
           {
             kind: 'WorkflowPersonaRef',
+            arguments: [],
             ref: {
               kind: 'PersonaReference',
               ref: { type: 'id', id: AST.AST.identifier('B', makeSpan()) },
@@ -518,6 +483,7 @@ describe('AST Node Creation', () => {
         branches: [
           {
             kind: 'WorkflowPersonaRef',
+            arguments: [],
             ref: {
               kind: 'PersonaReference',
               ref: { type: 'id', id: AST.AST.identifier('A', makeSpan()) },
@@ -539,6 +505,7 @@ describe('AST Node Creation', () => {
         kind: 'WorkflowLoopExpr',
         body: {
           kind: 'WorkflowPersonaRef',
+          arguments: [],
           ref: {
             kind: 'PersonaReference',
             ref: { type: 'id', id: AST.AST.identifier('Worker', makeSpan()) },

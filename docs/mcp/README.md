@@ -1,661 +1,293 @@
-# Model Context Protocol (MCP) Integration
+# PCL and the Model Context Protocol
 
-PCL now supports the **Model Context Protocol (MCP)**, enabling seamless integration with Claude Code, Cursor, VS Code, and other MCP-compatible AI tools.
+`pcl serve mcp <file.pcl>` compiles a PCL file and serves its personas, teams
+and workflows to an MCP client over **stdio**. This page is the reference for
+what that server speaks. For setup, see the
+[MCP Integration Guide](../MCP_INTEGRATION_GUIDE.md), which also covers client
+configuration (Claude Code, Claude Desktop, Cursor, VS Code).
 
-## What is MCP?
+Facts below were checked against the code and by running the launcher on
+2026-10-17, and re-checked against the current build on 2026-12-18.
 
-The **Model Context Protocol** is Anthropic's open standard for connecting AI applications to external data sources and tools. It provides a universal way to:
+## What is provided, and what is not
 
-- **Expose capabilities** as discoverable tools
-- **Share data** as accessible resources
-- **Enable integration** with any MCP-compatible client
+| Provided                                                                       | Not provided                                                      |
+| ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| stdio transport (the server side)                                              | Remote MCP over HTTP: only stdio is provided                      |
+| Tools: `persona_list`, `persona_get`, `team_list`, `team_get`, `workflow_list` | Prompts (the server declares none)                                |
+| Tools with a provider: `persona_execute`, `team_execute`, `workflow_run`       | Logging capability, resource subscriptions                        |
+| Resources `pcl://persona/<name>`, `pcl://team/<name>`                          | A `shutdown` method (MCP ends a session by closing the transport) |
+| Cancellation through `notifications/cancelled`                                 | JSON-RPC batches (refused)                                        |
 
-With MCP, your PCL personas become first-class tools that AI assistants can discover and use automatically.
+A remote MCP server would need the MCP authorization flow (OAuth 2.1). That is
+deferred to the Enterprise edition (user decision D2, 2026-10-17); nothing in
+the open edition implements it.
 
----
-
-## Why Use MCP with PCL?
-
-### Before MCP
-
-```typescript
-// Manual persona execution
-const compiler = new Compiler();
-const ast = compiler.compile(source);
-const runtime = new Runtime();
-const result = await runtime.execute(ast);
-```
-
-**Limitations:**
-
-- Manual integration required for each tool
-- No standardized discovery mechanism
-- Custom protocols for each AI assistant
-- Difficult to share personas across tools
-
-### After MCP
-
-```
-User: "Claude Code, use the CodeReviewer persona on this file"
-Claude Code: *discovers PCL MCP server*
-Claude Code: *executes persona/execute tool*
-Claude Code: Here's the code review...
-```
-
-**Benefits:**
-
-- ✅ **Automatic discovery**: AI tools find your personas instantly
-- ✅ **Standardized protocol**: One implementation works everywhere
-- ✅ **Zero configuration**: No custom integrations needed
-- ✅ **Universal compatibility**: Works with Claude Code, Cursor, VS Code, etc.
-
----
-
-## Quick Start
-
-### 1. Install Dependencies
+## Launcher
 
 ```bash
-npm install @pcl/sdk @modelcontextprotocol/sdk
+pcl serve mcp <file.pcl> [--provider <type>] [--model <model>] \
+  [--provider-name <name>=<type>]... [--tier <tier>=<model>]... \
+  [--verifiers <path|id=builtin[:args]>]... [--workspace <dir>] [--strict] \
+  [--max-message-bytes <n>] [--audit <dir>] \
+  [--signatures <file.sig>]... [--trusted-signer <label>=<public-key.pem>]... \
+  [--require-hybrid] [--approve-via-client [--approver-role <role>]...] \
+  [--allow-agent-approval]
 ```
 
-### 2. Create MCP Server
+`<type>` is one of `anthropic`, `openai`, `gemini`, `mistral`, `deepseek`,
+`groq`, `cohere`, `azure`, `bedrock` or `ollama` (verified 2026-12-18,
+`PROVIDER_TYPES` in `src/cli/commands/run.ts`). `--provider-name` attaches an
+additional, named provider of a given type for a persona's `providers { }`
+block to select — see [the command line](../providers/README.md#from-the-command-line)
+in the Providers guide.
 
-```typescript
-import { PclServer, StdioTransport } from '@pcl/sdk/mcp';
-import { Runtime } from '@pcl/sdk/runtime';
+The file is compiled exactly as `pcl run` compiles it: parse, semantic
+analysis, and the project's capability implementations. The result is loaded
+into a runtime and served.
 
-const runtime = new Runtime({
-  personas: [...], // Your personas
-  teams: [...],    // Your teams
-});
+- **stdout carries JSON-RPC frames only.** Every human-readable line
+  (diagnostics, warnings, the "serving ..." line) goes to stderr, so a client
+  that reads stdout never sees text that is not a frame.
+- **Stopping.** The server stops when the client closes stdin (exit 0), or on
+  Ctrl+C / SIGTERM.
+- **Exit codes.** `0` stopped; `1` failed (the file does not compile);
+  `2` usage or configuration error (file not found, bad verifier
+  configuration, a provider named with `--provider` whose key is missing).
+- `--workspace <dir>` defaults to the directory of the PCL file.
+- `--max-message-bytes <n>` is the longest message read from stdin, 4 MiB by
+  default and 160 MiB at most. A message is buffered whole before it is
+  parsed, so this is memory one call may hold; a longer one is discarded and
+  answered `-32700`. Raise it to send images larger than about 3 MiB in all.
 
-const server = new PclServer({
-  name: 'My PCL Server',
-  version: '1.0.0',
-  runtime,
-});
+### Provider
 
-const transport = new StdioTransport();
-await server.start(transport);
+Credentials are read from the environment only, never from arguments. With
+no `--provider`, the server auto-detects from `ANTHROPIC_API_KEY` or
+`OPENAI_API_KEY`. Any of the other eight types needs `--provider <type>`
+(or a persona's `providers { }` block plus `--provider-name`) and its own
+environment variable: `GOOGLE_API_KEY` (gemini), `MISTRAL_API_KEY`,
+`DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `COHERE_API_KEY`, `AZURE_OPENAI_API_KEY`
+(azure), `AWS_REGION` plus AWS's own credential chain (bedrock), or nothing
+required at all — `OLLAMA_BASE_URL` optional — for a local `ollama` server
+(verified 2026-12-18, `PROVIDER_ENVIRONMENT` in `src/cli/commands/run.ts`).
+
+Without a key the server still starts and serves **discovery only**:
+`persona_execute`, `team_execute` and `workflow_run` are not offered, and
+stderr says so:
+
+```
+No provider: set ANTHROPIC_API_KEY or OPENAI_API_KEY, or name one with --provider, to offer persona_execute, team_execute and workflow_run. Serving discovery only.
 ```
 
-### 3. Configure AI Tool
+### Audit, signatures and approvals
 
-**Claude Code** (`~/.config/claude/mcp.json`):
+A persona's risk level is held at load here as everywhere
+([E_SEMANTIC_091](../reference/ERROR-CODES.md#e_semantic_091-risk-requirement-unmet)):
+
+- `--audit <dir>` writes the sealed audit log, as for `pcl run`; every level
+  from `high` up is refused at load without one.
+- `--signatures` / `--trusted-signer` / `--require-hybrid`, as for `pcl run`:
+  given, every persona must verify; a `critical` one never loads without them.
+- stdio is the protocol, so no terminal is asked. With `--approve-via-client`,
+  an approval is put to the client's user as an MCP **elicitation**
+  (`elicitation/create`, revision `2025-06-18`): a form with one field,
+  `decision: "approve" | "refuse"`. `PCL_AUDIT_SALT` is required (the user is
+  recorded as a pseudonym); `--approver-role` declares, at start, the roles
+  that user holds, self-attested; a role nobody declared is refused without a
+  question. Only an explicit approve approves: a decline, a dismissal, a
+  malformed answer, a timeout, or a client that did not declare elicitation
+  refuse. It trusts the client to show the form to a human and not to its
+  model — PCL cannot check that, so it is opt-in and the log says
+  `attestation: "self"`.
+- `--allow-agent-approval` opens `agent(P)` deciders, as for `pcl run`.
+
+Without an approver, a program that declares a human approval is refused at
+load, and stderr says to pass `--approve-via-client`.
+
+## Protocol
+
+Revisions spoken: `2025-06-18` (preferred) and `2024-11-05`. A client that asks
+for another revision is answered with `2025-06-18` and decides whether to
+continue.
+
+Real handshake against a two-persona, one-team file, no provider
+(2026-10-17, `pcl` 26.2.2):
 
 ```json
 {
-  "mcpServers": {
-    "pcl": {
-      "command": "node",
-      "args": ["./dist/mcp-server.js"]
-    }
-  }
-}
-```
-
-### 4. Use Your Personas
-
-```
-Ask Claude Code:
-  "List available PCL personas"
-  "Execute CodeReviewer on this file"
-  "Run the ResearchTeam on topic X"
-```
-
-Done! Your personas are now available to any MCP-compatible tool.
-
----
-
-## Architecture
-
-### MCP Components
-
-```
-┌─────────────────────┐
-│   AI Assistant      │  (Claude Code, Cursor, VS Code)
-│   (MCP Client)      │
-└──────────┬──────────┘
-           │ JSON-RPC 2.0 over stdio/HTTP
-           ↓
-┌─────────────────────┐
-│   PCL MCP Server    │
-│                     │
-│  ┌───────────────┐  │
-│  │ Tool Handlers │  │  persona/execute
-│  │               │  │  persona/list
-│  │               │  │  team/execute
-│  └───────────────┘  │
-│                     │
-│  ┌───────────────┐  │
-│  │  Resources    │  │  persona://definition/{name}
-│  │               │  │  team://definition/{name}
-│  └───────────────┘  │
-│                     │
-│  ┌───────────────┐  │
-│  │ PCL Runtime   │  │  Execute personas & workflows
-│  └───────────────┘  │
-└─────────────────────┘
-```
-
-### Communication Flow
-
-1. **Discovery**: Client sends `initialize` request
-2. **Tool Listing**: Client calls `tools/list` to get available tools
-3. **Execution**: Client calls `tools/call` with parameters
-4. **Result**: Server returns tool execution results
-5. **Resources**: Client can read `resources/read` for additional data
-
----
-
-## Core Features
-
-### 1. Persona Execution
-
-Execute any PCL persona as an MCP tool.
-
-**Tool:** `persona/execute`
-
-**Parameters:**
-
-- `persona` (string): Persona name or ID
-- `input` (string): Input message/prompt
-- `context` (object, optional): Context variables
-
-**Example:**
-
-```typescript
-await client.callTool('persona/execute', {
-  persona: 'CodeReviewer',
-  input: 'function add(a, b) { return a + b }',
-  context: { language: 'javascript' },
-});
-```
-
-**Result:**
-
-```json
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "Code Review:\n- Good: Simple, pure function\n- Improvement: Add JSDoc comments\n- Security: No issues"
-    }
-  ]
-}
-```
-
-### 2. Persona Discovery
-
-List and inspect available personas.
-
-**Tool:** `persona/list`
-
-**Example:**
-
-```typescript
-await client.callTool('persona/list', {});
-```
-
-**Result:**
-
-```json
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "Available Personas:\n- CodeReviewer: Expert code reviewer\n- DocumentationWriter: Technical writer\n- SecurityAnalyst: Security expert"
-    }
-  ]
-}
-```
-
-**Tool:** `persona/info`
-
-**Parameters:**
-
-- `persona` (string): Persona name or ID
-
-**Example:**
-
-```typescript
-await client.callTool('persona/info', {
-  persona: 'CodeReviewer',
-});
-```
-
-### 3. Team Execution
-
-Execute multi-persona teams.
-
-**Tool:** `team/execute`
-
-**Parameters:**
-
-- `team` (string): Team name or ID
-- `input` (string): Input for the team
-- `context` (object, optional): Context variables
-
-**Example:**
-
-```typescript
-await client.callTool('team/execute', {
-  team: 'ResearchTeam',
-  input: 'Analyze AI safety concerns',
-  context: { depth: 'comprehensive' },
-});
-```
-
-### 4. Workflow Execution
-
-Execute complex PCL workflows.
-
-**Tool:** `workflow/execute`
-
-**Parameters:**
-
-- `workflow` (string): Workflow name or ID
-- `input` (object): Input data
-
-**Example:**
-
-```typescript
-await client.callTool('workflow/execute', {
-  workflow: 'CodeReviewWorkflow',
-  input: {
-    repository: 'github.com/user/repo',
-    prNumber: 123,
-  },
-});
-```
-
-### 5. Resource Access
-
-Access persona definitions and outputs as resources.
-
-**Resources:**
-
-- `persona://definition/{name}` - Persona source code
-- `team://definition/{name}` - Team source code
-- `workflow://definition/{name}` - Workflow source code
-
-**Example:**
-
-```typescript
-const definition = await client.readResource(
-  'persona://definition/CodeReviewer'
-);
-
-console.log(definition.text);
-// persona CodeReviewer {
-//   role: "Expert code reviewer"
-//   instructions: "..."
-// }
-```
-
----
-
-## Transport Options
-
-PCL MCP Server supports multiple transports:
-
-### 1. Stdio Transport (CLI Tools)
-
-**Use for:** Claude Code, command-line tools
-
-**Setup:**
-
-```typescript
-import { StdioTransport } from '@pcl/sdk/mcp';
-
-const transport = new StdioTransport({ debug: false });
-await server.start(transport);
-```
-
-**Communication:** JSON-RPC messages via stdin/stdout
-
-### 2. HTTP + SSE Transport (Web Apps)
-
-**Use for:** Web applications, remote servers
-
-**Setup:**
-
-```typescript
-import { HttpSseTransport } from '@pcl/sdk/mcp';
-
-const transport = new HttpSseTransport({
-  baseUrl: 'https://api.example.com',
-  headers: { Authorization: 'Bearer token' },
-});
-await server.start(transport);
-```
-
-**Communication:**
-
-- HTTP POST for requests
-- Server-Sent Events (SSE) for notifications
-
-### 3. WebSocket Transport (Real-time)
-
-**Use for:** Real-time applications, collaborative tools
-
-**Coming Soon:** Full-duplex WebSocket transport
-
----
-
-## Integration Guides
-
-### Claude Code
-
-[Complete Guide →](./claude-code-integration.md)
-
-**Quick Start:**
-
-```json
-// ~/.config/claude/mcp.json
-{
-  "mcpServers": {
-    "pcl": {
-      "command": "node",
-      "args": ["./dist/mcp-server.js"]
-    }
-  }
-}
-```
-
-### VS Code
-
-[Complete Guide →](./vscode-integration.md)
-
-**Extension:** Install `pcl-vscode` extension
-
-**Features:**
-
-- Syntax highlighting
-- IntelliSense
-- MCP server management
-- One-click persona execution
-
-### Cursor
-
-[Complete Guide →](./cursor-integration.md)
-
-**Setup:** Same as Claude Code configuration
-
-**Features:**
-
-- AI-powered code generation with PCL personas
-- Context-aware suggestions
-- Inline persona execution
-
----
-
-## Examples
-
-### Basic Server
-
-```typescript
-import { PclServer, StdioTransport } from '@pcl/sdk/mcp';
-import { Runtime, Compiler } from '@pcl/sdk';
-
-// Compile PCL source
-const compiler = new Compiler();
-const ast = compiler.compile(`
-  persona CodeReviewer {
-    role: "Expert code reviewer"
-    instructions: "Review code for best practices"
-  }
-`);
-
-// Create runtime
-const runtime = new Runtime({
-  personas: [ast.persona],
-});
-
-// Create MCP server
-const server = new PclServer({
-  name: 'PCL Server',
-  version: '1.0.0',
-  runtime,
-});
-
-// Start with stdio transport
-const transport = new StdioTransport();
-await server.start(transport);
-```
-
-### HTTP Server
-
-```typescript
-import { PclServer } from '@pcl/sdk/mcp';
-import { createServer } from 'http';
-
-const server = new PclServer({ name: 'PCL HTTP', version: '1.0.0', runtime });
-
-// Handle HTTP requests
-const httpServer = createServer(async (req, res) => {
-  if (req.method === 'POST' && req.url === '/mcp/request') {
-    const body = await readBody(req);
-    const request = JSON.parse(body);
-    const response = await server.handleRequest(request);
-
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(response));
-  }
-});
-
-httpServer.listen(3000);
-```
-
-### Custom Tools
-
-```typescript
-// Register custom tool
-server.registerTool(
-  {
-    name: 'custom/analyze',
-    description: 'Custom analysis tool',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        data: { type: 'string' },
-      },
-      required: ['data'],
+  "jsonrpc": "2.0",
+  "result": {
+    "protocolVersion": "2025-06-18",
+    "capabilities": {
+      "tools": { "listChanged": false },
+      "resources": { "subscribe": false, "listChanged": false }
     },
+    "serverInfo": { "name": "pcl", "version": "26.2.2" },
+    "instructions": "Each persona, team and workflow of a PCL program is available here. ..."
   },
-  async (params) => {
-    const result = await customAnalyze(params.arguments.data);
-
-    return {
-      content: [{ type: 'text', text: result }],
-    };
-  }
-);
+  "id": 1
+}
 ```
 
----
+## Tools
 
-## Best Practices
+| Tool              | Arguments                                               | Offered         |
+| ----------------- | ------------------------------------------------------- | --------------- |
+| `persona_list`    | none                                                    | always          |
+| `persona_get`     | `persona`                                               | always          |
+| `team_list`       | none                                                    | always          |
+| `team_get`        | `team`                                                  | always          |
+| `workflow_list`   | none                                                    | always          |
+| `persona_execute` | `persona`, `input`, `args`?, `images`?                  | with a provider |
+| `team_execute`    | `team`, `input`, `images`?                              | with a provider |
+| `workflow_run`    | `workflow`, `input` or `input_json`, `args`?, `images`? | with a provider |
 
-### 1. Error Handling
+Arguments are validated before anything runs:
 
-Always wrap tool handlers in try-catch:
+- every required argument must be present;
+- strings must be strings (no coercion);
+- names are 1 to 256 characters; `input` is 1 to 1,048,576 characters;
+- any undeclared argument is refused with JSON-RPC error `-32602`;
+- `images` is a list of at most 20 MCP image contents, `{ "type": "image",
+"data": "<base64>", "mimeType": "image/png" | "image/jpeg" | "image/webp" }`
+  — the shape MCP gives an image wherever it carries one, since MCP defines no
+  image _argument_. Inline bytes only, never a URL; `annotations` and `_meta`
+  are refused rather than ignored. Each image is at most 5 MiB decoded and
+  8000 pixels a side, and its bytes must be what `mimeType` says (a tool
+  error naming the rule otherwise). The images go to the persona, every
+  member of the team, every persona and team the workflow invokes; a target
+  with a model that cannot be shown images answers the tool error `The images
+were refused: a model the call would reach cannot be shown images.` before
+  any model is called — the provider is named only in the server's log.
 
-```typescript
-server.registerTool(tool, async (params) => {
-  try {
-    const result = await execute(params);
-    return { content: [{ type: 'text', text: result }] };
-  } catch (error) {
-    return {
-      content: [{ type: 'text', text: error.message }],
-      isError: true,
-    };
-  }
-});
-```
-
-### 2. Input Validation
-
-Validate all inputs:
-
-```typescript
-server.registerTool(tool, async (params) => {
-  if (!params.arguments.persona) {
-    return {
-      content: [{ type: 'text', text: 'Missing persona name' }],
-      isError: true,
-    };
-  }
-
-  // Continue with valid input...
-});
-```
-
-### 3. Logging
-
-Use stderr for logging (stdout is for MCP messages):
-
-```typescript
-console.error('[MCP] Server started');
-console.error('[MCP] Processing request:', request.method);
-```
-
-### 4. Graceful Shutdown
-
-Handle shutdown signals:
-
-```typescript
-process.on('SIGINT', async () => {
-  console.error('[MCP] Shutting down...');
-  await server.stop();
-  process.exit(0);
-});
-```
-
-### 5. Security
-
-- Validate all inputs
-- Sanitize outputs
-- Use environment variables for sensitive data
-- Implement authentication if needed
-
----
-
-## Troubleshooting
-
-### Server Not Starting
-
-**Check build:**
-
-```bash
-npm run build
-ls dist/mcp-server.js
-```
-
-**Test directly:**
-
-```bash
-node dist/mcp-server.js
-```
-
-### Client Not Connecting
-
-**Verify configuration path is absolute:**
+Failures inside a tool come back as a tool result with `isError: true`. The
+client never receives an internal error message, a file path or a stack.
 
 ```json
-{
-  "command": "node",
-  "args": ["/full/path/to/dist/mcp-server.js"]
-}
+{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"Persona not found: Nope"}],"isError":true},"id":3}
+{"jsonrpc":"2.0","error":{"code":-32602,"message":"Unknown argument \"x\" for persona_get"},"id":4}
 ```
 
-**Check logs:**
-
-```bash
-tail -f ~/.config/claude/logs/mcp.log
-```
-
-### Tools Not Working
-
-**Enable debug mode:**
-
-```typescript
-const transport = new StdioTransport({ debug: true });
-```
-
-**Check tool registration:**
-
-```typescript
-const tools = await server.handleRequest({
-  jsonrpc: '2.0',
-  method: 'tools/list',
-  id: 1,
-});
-console.error('Available tools:', tools);
-```
-
----
-
-## API Reference
-
-### PclServer
-
-```typescript
-class PclServer {
-  constructor(config: PclMcpServerConfig);
-
-  registerTool(
-    tool: McpTool,
-    handler: (params: McpToolCallParams) => Promise<McpToolCallResult>
-  ): void;
-
-  registerResource(
-    resource: McpResource,
-    provider: (uri: string) => Promise<McpResourceContent>
-  ): void;
-
-  start(transport: McpTransport): Promise<void>;
-  stop(): Promise<void>;
-  handleRequest(request: McpRequest): Promise<McpResponse>;
-}
-```
-
-### Transports
-
-```typescript
-class StdioTransport implements McpTransport {
-  constructor(config?: StdioTransportConfig);
-  send(message: McpRequest | McpResponse): Promise<void>;
-  onMessage(handler: (message: McpResponse) => void): void;
-  close(): Promise<void>;
-  isConnected(): boolean;
-}
-
-class HttpSseTransport implements McpTransport {
-  constructor(config: HttpSseTransportConfig);
-  send(message: McpRequest): Promise<void>;
-  onMessage(handler: (message: McpResponse) => void): void;
-  close(): Promise<void>;
-  isConnected(): boolean;
-}
-```
-
----
+`notifications/cancelled` cancels a running call; a running workflow is
+aborted.
 
 ## Resources
 
-- **MCP Specification**: https://modelcontextprotocol.io/
-- **Claude Code Integration**: [claude-code-integration.md](./claude-code-integration.md)
-- **Examples**: [examples.md](./examples.md)
-- **Troubleshooting**: [troubleshooting.md](./troubleshooting.md)
-- **GitHub**: https://github.com/pcl-lang/pcl
+One resource per loaded persona and team, `application/json` (the
+configuration and statistics). A persona's configuration includes its
+[`meta { }`](../reference/LANGUAGE.md#metadata-meta) — author, `authorEmail`,
+organization, license and dates as the file states them — so a client that
+reads the resource sees them; leave a key out of the file to keep it from
+clients:
 
----
+- `pcl://persona/<name>`
+- `pcl://team/<name>`
 
-**Questions or Issues?**
+`resources/list` lists them; `resources/templates/list` returns the templates
+`pcl://persona/{name}` and `pcl://team/{name}`. An unknown URI answers
+JSON-RPC `-32002`.
 
-- [GitHub Issues](https://github.com/pcl-lang/pcl/issues)
-- [Discord Community](https://discord.gg/pcl)
-- [Documentation](../README.md)
+## Library API
+
+`@pcl/sdk/mcp` (also re-exported from `@pcl/sdk`):
+
+- `PclServer` - `new PclServer({ name, version, runtime, execution?, workspace?, title?, instructions?, log? })`;
+  `await server.start(transport)`; `server.onStop(listener)`; `await server.stop()`;
+  `server.handleMessage(message)`. `execution` defaults to `true`; pass `false`
+  when the runtime has no provider.
+- `PclMcpServer` - the protocol layer. `registerTool(tool, handler)` with
+  `handler: async (args, { signal }) => ({ content: [{ type: 'text', text }], isError? })`;
+  tool names must match `^[A-Za-z0-9_-]{1,64}$`; `inputSchema` properties may
+  only be of type `string`, `number`, `integer`, `boolean` or `object`.
+  `registerResource(resource, read)` and
+  `registerResourceTemplate(template, { list, read })`.
+- `StdioTransport` - `new StdioTransport({ input?, output?, maxMessageBytes?, debug? })`;
+  `maxMessageBytes` defaults to 4 MiB.
+- `StreamableHttpTransport` - **client side only**, to connect a `PclMcpClient`
+  to a remote MCP server: `new StreamableHttpTransport({ url, headers?, maxResponseBytes?, fetch? })`.
+  `https` only, except `http` to `localhost` / `127.0.0.1`.
+- `PclMcpClient` - `new PclMcpClient({ name, version, requestTimeoutMs? })`,
+  `connect(transport)`, `listTools()`, `callTool(name, args)`, `listResources()`,
+  `readResource(uri)`, `listPrompts()`, `getPrompt(name, args?)`, `disconnect()`.
+- `elicitationApprover({ roles, salt, user, server, saltName?, roleOption? })` -
+  the approver `pcl serve mcp --approve-via-client` installs, for a host that
+  serves `PclServer` itself: returns `{ approver, pseudonym, roles }`, or
+  `{ unavailable }` (no salt of at least 16 bytes, a role that is not a role
+  name). `server` is a function, because the runtime is built before the
+  server; the rules and the trust are those of the section above. A server
+  also answers `PclMcpServer.clientDeclares(capability)` and
+  `requestClient(method, params, signal)`, the requests it sends the client.
+
+`HttpSseTransport` no longer exists: it targeted endpoints that no MCP server
+exposes.
+
+A hand-built server (prefer `pcl serve mcp`; this is for hosts that must own
+the runtime):
+
+```typescript
+import { readFileSync } from 'node:fs';
+import { parse } from '@pcl/sdk/parser';
+import { createRuntime } from '@pcl/sdk/runtime';
+import { PclServer, StdioTransport } from '@pcl/sdk/mcp';
+
+const parsed = parse(readFileSync('team.pcl', 'utf8'));
+// parse() returns ok: true even when it produced diagnostics: check value.errors.
+if (!parsed.ok || parsed.value.errors.length > 0)
+  throw new Error('team.pcl does not parse');
+
+const runtime = createRuntime();
+runtime.load(parsed.value.program);
+
+const server = new PclServer({
+  name: 'my-pcl',
+  version: '1.0.0',
+  runtime,
+  execution: false, // no provider attached
+  log: (line) => process.stderr.write(line + '\n'),
+});
+await server.start(new StdioTransport());
+```
+
+Run on 2026-10-17 against a file with one team, `team_list` answered
+`Available Teams:\n- Review (2 members, merge: chain)`. This form does not run
+the semantic analyzer or load the project's capability implementations; the
+launcher does.
+
+A hand-built server that runs a program needing approvals, an audit log or
+signatures gives them to `createRuntime` itself:
+
+```typescript
+import { createAuditLog, DirectoryAuditSink } from '@pcl/sdk';
+import { createRuntime } from '@pcl/sdk/runtime';
+import { elicitationApprover, PclServer, StdioTransport } from '@pcl/sdk/mcp';
+
+let server: PclServer | null = null;
+const built = elicitationApprover({
+  roles: ['ops'],
+  salt: process.env.PCL_AUDIT_SALT,
+  user: 'the-operator',
+  server: () => server,
+});
+if ('unavailable' in built) throw new Error(built.unavailable);
+
+const runtime = createRuntime({
+  approvals: built.approver,
+  audit: createAuditLog({ sink: new DirectoryAuditSink('audit') }),
+  // signatures, trustedSigners, requireSignatures — as for any host
+});
+runtime.load(program);
+server = new PclServer({ name: 'my-pcl', version: '1.0.0', runtime });
+await server.start(new StdioTransport());
+```
+
+The package ships no **server-side** HTTP transport: `StreamableHttpTransport`
+is a client. A host that serves MCP over HTTP writes its own `McpTransport`
+for `PclServer`; the approver works the same over it, since it asks through
+the server, not through the transport.
+
+## See also
+
+- [MCP Integration Guide](../MCP_INTEGRATION_GUIDE.md) — configuring `pcl serve mcp` in a client, and checking it by hand.
+- [The Providers guide](../providers/README.md) and [provider troubleshooting](../providers/troubleshooting.md) — the provider `pcl serve mcp` uses for `persona_execute`, `team_execute` and `workflow_run` is attached from the environment, auto-detected from `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` or named with `--provider`; these guides cover keys, models and provider errors across all ten provider types.
+- [MCP specification](https://modelcontextprotocol.io/)

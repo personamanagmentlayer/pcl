@@ -6,6 +6,7 @@ description: >-
   user mentions edge computing, CDN, workers, or WAF, or when the task involves Cloudflare
   Services or Developer Tools.
 category: cloud
+license: Apache-2.0
 tags: [cloudflare, edge-computing, cdn, workers, waf]
 allowed-tools:
   - Read

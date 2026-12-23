@@ -8,10 +8,14 @@
  */
 
 import { Parser } from '../../src/parser';
+import { analyze } from '../../src/semantic';
+import { diagnosticsOf } from '../helpers/diagnostics';
 
 describe('Parser Complex Structures', () => {
   describe('Nested Personas', () => {
-    it('should parse persona with nested persona', () => {
+    it('refuses a persona declared inside another (E_SEMANTIC_126)', () => {
+      // Parsed, kept and read by nothing before ADR-039: Inner reached no
+      // runtime and no target. It is parsed whole for recovery, then dropped.
       const input = `
       persona Outer {
         intent: "outer persona"
@@ -21,18 +25,25 @@ describe('Parser Complex Structures', () => {
           skills { "data-analysis" }
         }
       }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
+      const result = new Parser(input).parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_SEMANTIC_126',
+          at: '5:9',
+          message:
+            'a persona cannot be declared inside another persona (persona Inner inside persona Outer)',
+        },
+      ]);
       if (result.ok) {
-        expect(result.value.program.statements).toHaveLength(1);
-        const persona = result.value.program.statements[0];
-        expect(persona.kind).toBe('PersonaDeclaration');
+        const [outer] = result.value.program.statements as any[];
+        expect(outer.body.members.map((m: any) => m.kind)).toEqual([
+          'PropertyDeclaration',
+        ]);
       }
     });
 
-    it('should parse multiple levels of nesting', () => {
+    it('refuses each level of nesting, naming its own outer persona', () => {
       const input = `
       persona Level1 {
         intent: "level 1"
@@ -43,10 +54,22 @@ describe('Parser Complex Structures', () => {
           }
         }
       }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
+      const result = new Parser(input).parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_SEMANTIC_126',
+          at: '6:11',
+          message:
+            'a persona cannot be declared inside another persona (persona Level3 inside persona Level2)',
+        },
+        {
+          code: 'E_SEMANTIC_126',
+          at: '4:9',
+          message:
+            'a persona cannot be declared inside another persona (persona Level2 inside persona Level1)',
+        },
+      ]);
     });
   });
 
@@ -59,7 +82,7 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
 
     it('should parse complex union types', () => {
@@ -71,7 +94,7 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
 
     it('should parse complex intersection types', () => {
@@ -82,10 +105,10 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
 
-    it('should parse function types with generics', () => {
+    it('refuses a generic function type', () => {
       const input = `
       persona Test {
         transform: <T>(input: T) -> Array<T>
@@ -93,34 +116,31 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:20',
+          message: 'Unexpected token: LT at 3:20',
+        },
+      ]);
     });
 
-    it('should parse conditional types', () => {
-      const input = `
-      type ExtractValue<T> = T extends { value: infer V } ? V : never`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
-    });
-
-    it('should parse mapped types', () => {
-      const input = `
-      type Readonly<T> = { readonly [K in keyof T]: T[K] }`;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
-    });
-
-    it('should parse template literal types', () => {
-      const input = `
-      type EventName = \`on\${string}\``;
-      const parser = new Parser(input);
-      const result = parser.parse();
-
-      expect(result.ok).toBe(true);
+    // Conditional, mapped and template literal types are not PCL types: the
+    // analyzer resolved every one to `Any`, so they read as precise and
+    // checked nothing. These tests used to assert `result.ok`, which parse()
+    // returns whatever it found. They now assert the refusal
+    // (tests/parser/type-operators-refused.test.ts holds the spans).
+    it.each([
+      [
+        'conditional',
+        'type ExtractValue<T> = T extends { value: String } ? T : Never',
+      ],
+      ['mapped', 'type Copy = { [K in Keys]: String }'],
+      ['template literal', 'type EventName = `on${String}`'],
+    ])('refuses %s types (E_PARSE_003)', (_, input) => {
+      const result = new Parser(input).parse();
+      if (!result.ok) throw new Error('parse() is expected to return Ok');
+      expect(result.value.errors.map((e) => e.code)).toEqual(['E_PARSE_003']);
     });
   });
 
@@ -142,7 +162,7 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
 
     it('should parse complex array expressions', () => {
@@ -157,10 +177,10 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
 
-    it('should parse nested function calls', () => {
+    it('refuses a type keyword called as a function (String(x))', () => {
       const input = `
       persona Test {
         result: transform(
@@ -174,10 +194,16 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '8:18',
+          message: 'Unexpected token: KEYWORD at 8:18',
+        },
+      ]);
     });
 
-    it('should parse complex ternary expressions', () => {
+    it('refuses a parenthesised ternary at the parenthesis', () => {
       const input = `
       persona Test {
         value: condition1 ? (
@@ -189,7 +215,28 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '4:24',
+          message: 'Expected ")" at 4:24',
+        },
+      ]);
+    });
+
+    it('a parenthesised ternary reaches the analyzer and is refused there (E_SEMANTIC_063)', () => {
+      // ADR-025 D2: a ternary is refused by the analyzer, "pas lexical", so
+      // the diagnostic carries the construct's exact span. `v: a ? b : c` is;
+      // `v: (a ? b : c)` stops at the parser with "Expected ")"" instead.
+      const parsed = new Parser(`persona T {
+  description: (a ? b : c)
+}`).parse();
+      expect(diagnosticsOf(parsed)).toEqual([]);
+      if (!parsed.ok) return;
+
+      expect(
+        diagnosticsOf(analyze(parsed.value.program)).map((error) => error.code)
+      ).toEqual(['E_SEMANTIC_063']);
     });
   });
 
@@ -202,10 +249,10 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
 
-    it('should parse workflow with all operator types', () => {
+    it('refuses a bracketed list among the workflow operators', () => {
       const input = `
       workflow AllOperators {
         steps: A -> B ~> C <-> D >>> [E, F] :: [G, H]
@@ -213,7 +260,13 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:38',
+          message: 'Expected identifier at 3:38',
+        },
+      ]);
     });
 
     it('should parse workflow with nested conditionals', () => {
@@ -228,10 +281,10 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
 
-    it('should parse workflow with nested loops', () => {
+    it('refuses block loops nested in a workflow', () => {
       const input = `
       workflow NestedLoops {
         steps: loop 3 times {
@@ -243,10 +296,17 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:23',
+          message:
+            '"3 times" puts the bound before the body: a loop is written loop <steps> times 3, and a { } block is not a step at 3:23',
+        },
+      ]);
     });
 
-    it('should parse workflow with for loops', () => {
+    it('refuses a for-in block as a workflow step', () => {
       const input = `
       workflow ForLoop {
         steps: for item in items {
@@ -256,10 +316,17 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:25',
+          message:
+            'Unexpected identifier "item" in workflow body: expected a property with a value at 3:25',
+        },
+      ]);
     });
 
-    it('should parse workflow with break and continue', () => {
+    it('refuses block loops with break and continue', () => {
       const input = `
       workflow LoopControl {
         steps: loop while condition {
@@ -271,12 +338,19 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:37',
+          message:
+            'Unexpected identifier "condition" in workflow body: expected a property with a value at 3:37',
+        },
+      ]);
     });
   });
 
   describe('Complex Team Declarations', () => {
-    it('should parse team with all configuration options', () => {
+    it('refuses "2 of 3" as a quorum, among other team options', () => {
       const input = `
       team FullConfig {
         members: [Developer, Reviewer, Tester]
@@ -293,10 +367,44 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '6:19',
+          message: '`quorum` is a share of the team, not a count at 6:19',
+        },
+        // Read past the quorum now, the body's other faults are reported.
+        {
+          code: 'E_PARSE_001',
+          at: '7:19',
+          message: 'Expected identifier at 7:19',
+        },
+        {
+          code: 'E_PARSE_001',
+          at: '10:9',
+          message:
+            '@onActivate names the capability it triggers, e.g. @onActivate(notify) at 10:9',
+        },
+        // A team body has no `fn` member: it is read as properties.
+        {
+          code: 'E_PARSE_003',
+          at: '10:9',
+          message: 'Property "fn" has no value at 10:9',
+        },
+        {
+          code: 'E_PARSE_003',
+          at: '10:12',
+          message: 'Property "init" has no value at 10:12',
+        },
+        {
+          code: 'E_PARSE_001',
+          at: '10:16',
+          message: 'Expected property name at 10:16',
+        },
+      ]);
     });
 
-    it('should parse team with complex merge configuration', () => {
+    it('refuses a merge with a block body', () => {
       const input = `
       team Weighted {
         members: [A, B, C]
@@ -308,10 +416,16 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '4:25',
+          message: 'Expected property name at 4:25',
+        },
+      ]);
     });
 
-    it('should parse team with spawned members', () => {
+    it('refuses "spawn N of" members; spawn is NxPersona', () => {
       const input = `
       team Parallel {
         members: [spawn 5 of Worker, Coordinator]
@@ -320,12 +434,18 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:25',
+          message: 'Expected "]" after members list at 3:25',
+        },
+      ]);
     });
   });
 
   describe('Decorators and Modifiers', () => {
-    it('should parse multiple decorators', () => {
+    it('refuses decorator arguments written as name: value', () => {
       const input = `
       @cache(ttl: 3600)
       @validate
@@ -336,10 +456,16 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '2:17',
+          message: 'Expected ")" at 2:17',
+        },
+      ]);
     });
 
-    it('should parse decorators with complex arguments', () => {
+    it('parses decorators with complex arguments, and the analyzer refuses them (E_SEMANTIC_124)', () => {
       const input = `
       @configure({
         timeout: 30s,
@@ -356,10 +482,21 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      // Parsed whole — the refusal carries the decorator's span — and refused
+      // where it is analyzed: no target emitted it, no runtime read it.
+      expect(diagnosticsOf(result)).toEqual([]);
+      if (!result.ok) throw new Error('parse() is expected to return Ok');
+      expect(diagnosticsOf(analyze(result.value.program))).toEqual([
+        {
+          code: 'E_SEMANTIC_124',
+          at: '2:7',
+          message:
+            '`@configure` is not part of PCL: a declaration carries no annotations',
+        },
+      ]);
     });
 
-    it('should parse all modifier combinations', () => {
+    it('refuses readonly, which is not a modifier: it reads as a property with no value', () => {
       const input = `
       persona Test {
         pub static readonly data: String = "test"
@@ -372,7 +509,38 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_003',
+          at: '3:20',
+          message: 'Property "readonly" has no value at 3:20',
+        },
+      ]);
+    });
+
+    it('priv, mut and static on a persona property are refused (E_SEMANTIC_106)', () => {
+      // LANGUAGE.md "Modifiers": `priv` is refused, and so are `mut`,
+      // `static`, `abstract`, `final` and `async` on any declaration but a
+      // `fn`. On a persona property they analyzed clean until 2026-10-18.
+      const parsed = new Parser(`persona Test {
+  priv mut counter: Int = 0
+  static data: String = "x"
+}`).parse();
+      expect(diagnosticsOf(parsed)).toEqual([]);
+      if (!parsed.ok) return;
+
+      expect(
+        diagnosticsOf(analyze(parsed.value.program)).map(
+          (error) => `${error.code}@${error.at}`
+        )
+      ).toEqual([
+        'E_SEMANTIC_106@2:3',
+        'E_SEMANTIC_106@2:8',
+        'E_SEMANTIC_106@3:3',
+        // Neither name is one a persona may declare, either.
+        'E_SEMANTIC_138@2:12',
+        'E_SEMANTIC_138@3:10',
+      ]);
     });
   });
 
@@ -389,10 +557,10 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
 
-    it('should parse constraints with function calls', () => {
+    it('refuses a constraint on a function call', () => {
       const input = `
       persona Test {
         constraints {
@@ -403,10 +571,23 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '4:17',
+          message:
+            'Expected a comparison operator: ==, !=, <, <=, >, >=, in or matches at 4:17',
+        },
+        {
+          code: 'E_PARSE_001',
+          at: '5:19',
+          message:
+            'Expected a comparison operator: ==, !=, <, <=, >, >=, in or matches at 5:19',
+        },
+      ]);
     });
 
-    it('should parse constraints with member access', () => {
+    it('refuses a constraint on a member path', () => {
       const input = `
       persona Test {
         constraints {
@@ -417,7 +598,20 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '4:17',
+          message:
+            'Expected a comparison operator: ==, !=, <, <=, >, >=, in or matches at 4:17',
+        },
+        {
+          code: 'E_PARSE_001',
+          at: '5:15',
+          message:
+            'Expected a comparison operator: ==, !=, <, <=, >, >=, in or matches at 5:15',
+        },
+      ]);
     });
   });
 
@@ -431,12 +625,12 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
   });
 
   describe('Import and Export Statements', () => {
-    it('should parse complex import statements', () => {
+    it('refuses namespace, default and type-only imports', () => {
       const input = `
       import { Developer, Tester } from "./personas"
       import * as Skills from "./skills"
@@ -445,7 +639,22 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      // The parser reads every form, so that the analyzer refuses each one on
+      // the form itself, with its own code (ADR-037 D1) — a syntax error on
+      // `import type` named the wrong defect.
+      expect(diagnosticsOf(result)).toEqual([]);
+      if (!result.ok) return;
+      const refused = diagnosticsOf(analyze(result.value.program)).filter(
+        (diagnostic) => diagnostic.code === 'E_SEMANTIC_114'
+      );
+      expect(refused.map((diagnostic) => diagnostic.at)).toEqual([
+        '3:14',
+        '4:14',
+        '5:21',
+      ]);
+      expect(refused[0]!.message).toContain("'import * as Skills'");
+      expect(refused[1]!.message).toContain('no default export');
+      expect(refused[2]!.message).toContain("'import type' has no meaning");
     });
 
     it('should parse export statements', () => {
@@ -457,10 +666,10 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
 
-    it('should parse module declarations', () => {
+    it('refuses a dotted module name', () => {
       const input = `
       module personas.coding {
         persona Developer { intent: "dev" }
@@ -469,12 +678,18 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '2:22',
+          message: 'Expected "{" at 2:22',
+        },
+      ]);
     });
   });
 
   describe('Pattern Matching', () => {
-    it('should parse complex match expressions', () => {
+    it('refuses a match in a fn body at its array pattern', () => {
       const input = `
       persona Test {
         fn process(input: any) -> String {
@@ -489,7 +704,13 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '7:19',
+          message: 'Expected "]" at 7:19',
+        },
+      ]);
     });
 
     it('should parse pattern with guards', () => {
@@ -507,7 +728,7 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
   });
 
@@ -530,7 +751,7 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
 
     it('should parse nested loops', () => {
@@ -550,10 +771,10 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
     });
 
-    it('should parse try-catch-finally', () => {
+    it('refuses try-catch-finally inside a fn body', () => {
       const input = `
       persona Test {
         fn process() {
@@ -571,7 +792,16 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(result.ok).toBe(true);
+      // The `try` is refused whole, so its blocks are not read: `fallback`, a
+      // keyword, no longer turns the refusal into an unexpected-token error
+      // inside the second `catch`. The fn body is refused by the analyzer.
+      expect(diagnosticsOf(result)).toEqual([]);
+      if (!result.ok) throw new Error('parse() is expected to return Ok');
+      const analysis = analyze(result.value.program);
+      if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
+      expect(analysis.value.errors.map((e) => e.code)).toContain(
+        'E_SEMANTIC_060'
+      );
     });
   });
 });

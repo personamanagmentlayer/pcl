@@ -8,6 +8,7 @@ description: >-
   platforms, or Microsoft Teams bot, or when the task involves Teams Platform, Bot
   Framework, Teams Bot, or Tab Application.
 category: tools
+license: Apache-2.0
 tags:
   [
     microsoft-teams,

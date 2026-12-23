@@ -12,15 +12,19 @@
  * - Statistics
  * - Error handling
  *
- * Run with: npx tsx examples/registry-demo.ts
+ * Run with: npx tsx docs/examples/registry-demo.ts
+ * (needs `better-sqlite3` installed: it is an optional peer dependency of
+ * @pcl/sdk's SQLite registry backend, not a transitive one — `npm install
+ * better-sqlite3` first, or `connect()` returns
+ * `{ code: 'OPTIONAL_DEPENDENCY_MISSING' }` instead of connecting.)
  */
 
 import {
   RegistryManager,
   SQLiteBackend,
   ArtifactType,
-} from '../../src/registry/index';
-import type { Artifact } from '../../src/registry/index';
+} from '@pcl/sdk/registry';
+import type { Artifact } from '@pcl/sdk/registry';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              HELPER FUNCTIONS
@@ -65,11 +69,17 @@ async function main() {
     wal: true,
   });
 
-  await backend.connect();
+  const connected = await backend.connect();
+  if (!connected.ok) {
+    logError('Failed to connect backend', connected.error);
+    process.exit(1);
+  }
   logSuccess('Backend connected');
 
   const registry = new RegistryManager({
     backend,
+    // The demo owns its in-memory store, so it acts as its administrator.
+    principal: { id: 'demo:operator', admin: true },
     autoGenerateSlugs: true,
     validateArtifacts: true,
     cacheTTL: 3600,
@@ -99,18 +109,11 @@ async function main() {
       license: 'MIT',
     },
     source: `
-      persona PYTHON_EXPERT {
+      persona PythonExpert {
         name: "Python Expert"
-        model: "claude-sonnet-4"
+        intent: "You are an expert Python developer. Follow PEP 8 guidelines strictly. Use type hints and write tests."
+        model: "claude-sonnet-5"
         temperature: 0.3
-
-        prompts: {
-          system: """
-          You are an expert Python developer.
-          Follow PEP 8 guidelines strictly.
-          Use type hints and write tests.
-          """
-        }
       }
     `,
     stats: { downloads: 150, stars: 42, views: 500 },
@@ -139,14 +142,11 @@ async function main() {
       license: 'MIT',
     },
     source: `
-      persona TYPESCRIPT_EXPERT {
+      persona TypeScriptExpert {
         name: "TypeScript Expert"
-        model: "claude-sonnet-4"
+        intent: "You are an expert TypeScript developer."
+        model: "claude-sonnet-5"
         temperature: 0.3
-
-        prompts: {
-          system: "You are an expert TypeScript developer."
-        }
       }
     `,
     stats: { downloads: 200, stars: 55, views: 750 },
@@ -168,7 +168,8 @@ async function main() {
       tags: ['review', 'security', 'quality'],
       skills: ['code-review', 'security', 'owasp'],
     },
-    source: 'persona CODE_REVIEWER { name: "Code Reviewer" }',
+    source:
+      'persona CodeReviewer { name: "Code Reviewer" intent: "Automated code review with a security focus" }',
     stats: { downloads: 95, stars: 30, views: 320 },
     published: true,
     deleted: false,
@@ -187,10 +188,10 @@ async function main() {
       tags: ['team', 'development'],
     },
     source: `
-      team EXPERT_TEAM {
-        members: [PYTHON_EXPERT, TYPESCRIPT_EXPERT]
-        primary: PYTHON_EXPERT
-        merge: "Consensus"
+      team ExpertTeam {
+        members: [PythonExpert, TypeScriptExpert]
+        primary: PythonExpert
+        merge: consensus
       }
     `,
     stats: { downloads: 25, stars: 10, views: 80 },
@@ -310,6 +311,15 @@ async function main() {
       `Found ${searchResult.value.length} results for "python expert"`
     );
     searchResult.value.forEach((result) => {
+      // `artifact` is optional on `SearchResult` (`src/registry/interfaces.ts`):
+      // a hit can point at an artifact the backend no longer has (deleted, or
+      // not readable by this principal) between indexing and the read.
+      if (!result.artifact) {
+        console.log(
+          `  - (hit with no readable artifact, score: ${result.score})`
+        );
+        return;
+      }
       console.log(
         `  - ${result.artifact.metadata.name} (score: ${result.score})`
       );
@@ -407,8 +417,10 @@ async function main() {
 
   log('STEP 10: Cleanup', 'Disconnecting from backend');
 
-  await backend.disconnect();
-  logSuccess('Backend disconnected');
+  const disconnected = await backend.disconnect();
+  if (!disconnected.ok)
+    logError('Failed to disconnect cleanly', disconnected.error);
+  else logSuccess('Backend disconnected');
 
   // ═════════════════════════════════════════════════════════════════════════════
   // SUMMARY

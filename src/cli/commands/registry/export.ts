@@ -3,58 +3,47 @@
  * PCL — PERSONA CONTROL LANGUAGE
  * CLI Registry Export Command
  * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * Exports any configured backend (`--backend`, or the default) or a JSON
+ * registry file (`--db`). It used to read JSON files only.
  */
 
-import { JSONFileBackend } from '../../../registry/backends/json-file';
-import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import type { IBackend } from '../../../registry/interfaces';
+import { redactedDriverMessage } from '../../config/registry';
+import { exportRegistryToFile } from '../../../registry/transfer';
 
 export interface ExportOptions {
   output: string;
-  registry?: string;
+  /** The registry to read, opened by the caller and not yet connected. */
+  registry: IBackend;
+  /** How the registry is named in messages. */
+  registryLabel: string;
   includeVersions?: boolean;
   includeDeleted?: boolean;
   compress?: boolean;
   pretty?: boolean;
 }
 
-/**
- * Export registry data to file
- */
 export const exportCommand = {
   handler: async (args: ExportOptions): Promise<void> => {
+    const backend = args.registry;
     try {
-      const registryPath = resolve(args.registry!);
       const outputPath = resolve(args.output);
 
-      // Check if registry exists
-      if (!existsSync(registryPath)) {
-        console.error(`❌ Registry not found: ${registryPath}`);
-        process.exit(1);
-      }
-
-      // Create backend
-      const backend = new JSONFileBackend({
-        filePath: registryPath,
-        autoSave: false,
-      });
-
-      // Connect to registry
       const connectResult = await backend.connect();
       if (!connectResult.ok) {
         console.error(
           '❌ Failed to connect to registry:',
-          connectResult.error.message
+          redactedDriverMessage(connectResult.error.message)
         );
         process.exit(1);
       }
 
-      console.log(`📦 Exporting registry from: ${registryPath}`);
-      console.log(`📝 Output file: ${outputPath}`);
-      console.log('');
+      console.error(`📦 Exporting registry from: ${args.registryLabel}`);
+      console.error(`📝 Output file: ${outputPath}`);
 
-      // Export to file
-      const result = await backend.exportToFile(outputPath, {
+      const result = await exportRegistryToFile(backend, outputPath, {
         includeVersions: args.includeVersions,
         includeDeleted: args.includeDeleted,
         compress: args.compress,
@@ -73,14 +62,14 @@ export const exportCommand = {
       console.log(`  Include deleted: ${args.includeDeleted ? 'Yes' : 'No'}`);
       console.log(`  Compressed: ${args.compress ? 'Yes' : 'No'}`);
       console.log(`  Pretty-print: ${args.pretty ? 'Yes' : 'No'}`);
-
-      await backend.disconnect();
     } catch (error) {
       console.error(
         '❌ Export error:',
         error instanceof Error ? error.message : String(error)
       );
       process.exit(1);
+    } finally {
+      await backend.disconnect();
     }
   },
 };

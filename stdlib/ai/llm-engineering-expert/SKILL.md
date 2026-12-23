@@ -9,6 +9,7 @@ description: >-
   involves choosing a model, writing a system prompt, or making model output dependable
   enough for production.
 category: ai
+license: Apache-2.0
 tags:
   [
     llm,

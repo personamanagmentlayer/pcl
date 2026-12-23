@@ -16,6 +16,19 @@ import {
 } from '../../src/observability/slo';
 
 describe('SLOTracker', () => {
+  it('does not keep the process alive with its cleanup timer', () => {
+    const spy = vi.spyOn(globalThis, 'setInterval');
+    const probe = new SLOTracker({
+      name: 'unref-probe',
+      target: 0.99,
+      windowSeconds: 60,
+    });
+    const timer = spy.mock.results.at(-1)?.value as NodeJS.Timeout;
+    expect(timer.hasRef()).toBe(false);
+    probe.destroy();
+    spy.mockRestore();
+  });
+
   let tracker: SLOTracker;
   let config: SLOConfig;
 

@@ -1,0 +1,246 @@
+{
+  "format": "pcl.engine.v1.conformance",
+  "name": "host request beyond the bulkhead refused without queuing",
+  "description": "With maxRequestsInFlight = 1, a second runtime/send while the first waits on its provider callback is refused at once (BULKHEAD_FULL) — never queued. The first completes normally.",
+  "conditions": ["P4"],
+  "exchange": [
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "engine/initialize",
+        "params": {
+          "protocol": "pcl.engine.v1",
+          "extensions": {
+            "providers": [
+              {
+                "kind": "host",
+                "key": "py",
+                "name": "python-host",
+                "capabilities": {
+                  "streaming": false,
+                  "toolCalling": true,
+                  "vision": false,
+                  "maxTokens": 1024,
+                  "maxContextWindow": 8192,
+                  "models": ["m1"],
+                  "modelNamespace": {
+                    "kind": "unconstrained",
+                    "why": "conformance test double"
+                  },
+                  "tokenEstimate": {
+                    "charsPerToken": 4
+                  }
+                }
+              }
+            ],
+            "capabilities": [],
+            "verifiers": [],
+            "resolvers": [],
+            "approvals": false,
+            "knowledgeStore": false,
+            "sharedBudget": false
+          },
+          "options": {},
+          "registries": {},
+          "bridge": {
+            "callbackTimeoutMs": {
+              "provider": 30000,
+              "capability": 30000,
+              "verifier": 120000,
+              "approval": 900000,
+              "knowledge": 5000,
+              "resolver": 5000,
+              "budget": 5000
+            },
+            "maxCallbacksInFlight": 8,
+            "maxRequestsInFlight": 1,
+            "maxReentrancyDepth": 2
+          },
+          "subscriptions": {
+            "events": "none",
+            "observations": false
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocol": "pcl.engine.v1",
+          "engine": {
+            "version": "26.2.2",
+            "node": "v26.8.1",
+            "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      },
+      "ignore": ["/result/engine"]
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "program/load",
+        "params": {
+          "source": {
+            "text": "persona Analyst {\n  intent: \"Summarize incidents\"\n  provider: py\n}\n",
+            "display": "app.pcl"
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+          "ok": true,
+          "files": [
+            {
+              "file": "app.pcl",
+              "errors": [],
+              "warnings": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "runtime/activate",
+        "params": {
+          "persona": "Analyst"
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {}
+      }
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "runtime/send",
+        "params": {
+          "target": "Analyst",
+          "text": "Summarize the incident"
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "host/provider.generate",
+        "origin": 4,
+        "params": {
+          "provider": "py",
+          "request": {
+            "prompt": "Summarize the incident",
+            "systemPrompt": "You are a persona with the following intent: Summarize incidents\n\nYour communication tone should be: formal\n\nBalance breadth and depth appropriately.\n\nUse an appropriate level of detail.",
+            "history": [],
+            "temperature": 0.7,
+            "maxTokens": 4096,
+            "metadata": {
+              "persona": "Analyst"
+            }
+          }
+        }
+      }
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "runtime/send",
+        "params": {
+          "target": "Analyst",
+          "text": "Summarize the incident"
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "log",
+        "params": {
+          "level": "warn",
+          "reason": "bulkhead-full",
+          "id": 5,
+          "count": 1
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "error": {
+          "code": "BULKHEAD_FULL",
+          "message": "at most 1 request in flight"
+        }
+      },
+      "ignore": ["/error/message"]
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "content": "Two incidents.",
+          "finishReason": "stop",
+          "usage": {
+            "promptTokens": 30,
+            "completionTokens": 4,
+            "totalTokens": 34
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "result": {
+          "id": "engine-chosen",
+          "personaId": "Analyst",
+          "content": "Two incidents.",
+          "confidence": null,
+          "metadata": {
+            "tokensUsed": 34,
+            "usage": {
+              "promptTokens": 30,
+              "completionTokens": 4,
+              "totalTokens": 34
+            },
+            "duration": 0
+          },
+          "timestamp": "2026-12-19T00:00:00.000Z"
+        }
+      },
+      "ignore": ["/result/id", "/result/metadata/duration", "/result/timestamp"]
+    }
+  ]
+}

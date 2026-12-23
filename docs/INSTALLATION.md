@@ -1,384 +1,197 @@
 # PCL Installation Guide
 
-**Complete installation instructions for PCL**
+How to install PCL, set up your shell and editor, and build it from source.
+To write and run a first file once it is installed, follow the
+[Quick Start](QUICK_START.md).
 
 ---
 
-## Quick Install
+## Requirements
+
+- **Node.js** `^22.13.0 || >=24.0.0` — the `engines` field of `package.json`.
+  Odd-numbered releases and older majors are not supported.
+- **npm**, as shipped with that Node.
+- Windows, macOS or Linux.
+
+---
+
+## From npm
+
+The package is `@pcl/sdk`. It carries the library and two commands, `pcl` and
+`pcl-lsp`.
 
 ```bash
-# Clone the repository
+npm install @pcl/sdk       # in a project
+npx pcl --version
+```
+
+```bash
+npm install -g @pcl/sdk    # or globally
+pcl --version
+```
+
+The repository's release workflow (`.github/workflows/release.yml`) publishes
+each `v*.*.*` tag to npm. Which versions the npm registry holds cannot be read
+from the repository: `npm view @pcl/sdk version` tells you.
+
+## From source
+
+```bash
 git clone https://github.com/personamanagmentlayer/pcl.git
 cd pcl
-
-# Install dependencies
 npm install
-
-# Build PCL
 npm run build
-
-# Verify installation
 node dist/cli/index.js --version
 ```
 
----
-
-## System Requirements
-
-### Minimum Requirements
-
-- **Node.js:** >= 20.0.0
-- **npm:** >= 9.0.0
-- **Operating System:** Windows, macOS, Linux
-- **RAM:** 2GB minimum, 4GB recommended
-- **Disk Space:** 500MB for installation
-
-### Recommended Requirements
-
-- **Node.js:** Latest LTS version
-- **npm:** Latest version
-- **RAM:** 8GB or more
-- **Disk Space:** 1GB or more
+`npm link` puts `pcl` on your `PATH` from this checkout.
 
 ---
 
-## Installation Methods
+## Post-installation setup
 
-### Method 1: From Source (Recommended for Development)
-
-```bash
-# Clone repository
-git clone https://github.com/personamanagmentlayer/pcl.git
-cd pcl
-
-# Install dependencies
-npm install
-
-# Build the project
-npm run build
-
-# Optionally link globally
-npm link
-
-# Verify
-pcl --version
-```
-
-### Method 2: From npm (Coming Soon)
+### 1. Shell completions
 
 ```bash
-# Global installation
-npm install -g @pcl/sdk
-
-# Verify
-pcl --version
-```
-
-### Method 3: Using npx (No Installation)
-
-```bash
-# Run without installing
-npx @pcl/sdk parse example.pcl
-npx @pcl/sdk check example.pcl
-```
-
----
-
-## Post-Installation Setup
-
-### 1. Shell Completions
-
-Enable tab completion for your shell:
-
-#### Bash
-
-```bash
-# Add to ~/.bashrc or ~/.bash_profile
+# Bash — add to ~/.bashrc
 source <(pcl completion --shell bash)
-```
 
-#### Zsh
-
-```bash
-# Add to ~/.zshrc
+# Zsh — add to ~/.zshrc
 source <(pcl completion --shell zsh)
-```
 
-#### Fish
-
-```bash
-# Save to completions directory
+# Fish
 pcl completion --shell fish > ~/.config/fish/completions/pcl.fish
 ```
 
-#### PowerShell
-
 ```powershell
-# Add to your profile: $PROFILE
+# PowerShell — add to $PROFILE
 pcl completion --shell powershell | Out-String | Invoke-Expression
 ```
 
-### 2. Initialize Registry
+The completions are derived from the same option table the CLI parses, so an
+option they offer is one the command takes.
+
+### 2. Provider credentials
+
+PCL reads credentials only from the environment, never from an argument or a
+file:
 
 ```bash
-# Initialize local registry (JSON File backend)
+export ANTHROPIC_API_KEY="..."
+export OPENAI_API_KEY="..."
+```
+
+Without `--provider`, `pcl run` and `pcl serve mcp` detect `anthropic` or
+`openai` from whichever of these two keys is set. The other eight provider
+types each need `--provider <type>` and read their own variables — see the
+[Providers Guide](providers/README.md). There is no `PCL_DEFAULT_PROVIDER`,
+`PCL_DEFAULT_MODEL`, `PCL_REGISTRY_BACKEND` or `PCL_REGISTRY_PATH` variable.
+
+### 3. A registry (optional)
+
+Nothing needs a registry to check, generate or run a file. To store and
+publish artifacts:
+
+```bash
 pcl registry init --backend json-file
-
-# Or with SQLite backend
-pcl registry init --backend sqlite --db-path ~/.pcl/registry.db
-
-# Or with PostgreSQL backend (requires server)
-pcl registry init --backend postgresql --connection-string "postgresql://localhost/pcl"
 ```
 
-### 3. Configure Environment
+`pcl registry init --backend <type> [--scope global|local]` writes
+`~/.pcl/config.json`, or `./.pcl/config.json` with `--scope local`. The
+backends and their options are in the
+[Registry Usage Guide](guides/REGISTRY-USAGE.md).
 
-Create `.env` file or set environment variables:
+### 4. An editor
+
+Every editor gets diagnostics, completion and hover from the same language
+server, `pcl-lsp`:
 
 ```bash
-# API Keys (if using cloud providers)
-export ANTHROPIC_API_KEY="your-api-key"
-export OPENAI_API_KEY="your-api-key"
-export GOOGLE_AI_API_KEY="your-api-key"
-
-# Registry configuration
-export PCL_REGISTRY_BACKEND="json-file"
-export PCL_REGISTRY_PATH="~/.pcl/registry.json"
-
-# Default provider
-export PCL_DEFAULT_PROVIDER="anthropic"
-export PCL_DEFAULT_MODEL="claude-3-5-sonnet-20241022"
+pcl-lsp --stdio
 ```
+
+The VS Code extension is built from `extensions/vscode-extension` and installed
+from its VSIX; Neovim, Emacs, JetBrains and tree-sitter configurations are in
+`extensions/`. The [Editor Support](guides/EDITORS.md) guide gives the setup for
+each, and says which of them have been verified.
 
 ---
 
-## IDE Setup
-
-### VS Code Extension
-
-1. Open VS Code
-2. Go to Extensions (Ctrl+Shift+X / Cmd+Shift+X)
-3. Search for "PCL Language"
-4. Click Install
-
-Or install from VSIX:
+## Verify
 
 ```bash
-code --install-extension pcl-language-*.vsix
-```
-
-See [VSCODE_SETUP.md](VSCODE_SETUP.md) for detailed configuration.
-
-### Other IDEs
-
-PCL provides Language Server Protocol (LSP) support for any LSP-compatible editor:
-
-- **Neovim**: Use `nvim-lspconfig`
-- **Emacs**: Use `lsp-mode`
-- **Sublime Text**: Use `LSP` package
-- **Vim**: Use `vim-lsp`
-
-LSP server command:
-
-```bash
-node dist/lsp/server.js --stdio
-```
-
----
-
-## Verification
-
-### Check Installation
-
-```bash
-# Version
 pcl --version
-
-# Help
-pcl --help
-
-# Parse a file
-pcl parse examples/hello-world.pcl
-
-# Check types
-pcl check examples/hello-world.pcl
-
-# Start REPL
-pcl repl
+pcl check examples/personas/simple-assistant.pcl
+pcl repl examples/personas/simple-assistant.pcl
 ```
 
-### Run Tests
-
-```bash
-# Run test suite
-npm test
-
-# Run with coverage
-npm run test:coverage
-
-# View coverage report
-open coverage/index.html
-```
-
-### Build from Source
-
-```bash
-# Clean previous builds
-npm run clean
-
-# Full build
-npm run build
-
-# Watch mode (for development)
-npm run build:watch
-```
+`examples/personas/simple-assistant.pcl` is compiled by the test suite, so it
+checks against this version.
 
 ---
 
-## Development Setup
-
-### For Contributors
+## Working on PCL itself
 
 ```bash
-# Clone repository
-git clone https://github.com/personamanagmentlayer/pcl.git
-cd pcl
-
-# Install dependencies
-npm install
-
-# Install pre-commit hooks
-npm run prepare
-
-# Build in watch mode
-npm run build:watch
-
-# In another terminal, run tests
-npm run test:watch
+npm install          # also installs the git hooks (husky, via `prepare`)
+npm run build        # the package, into dist/
+npm test             # the whole suite
 ```
 
-### Development Tools
+| Command                 | What it does                                               |
+| ----------------------- | ---------------------------------------------------------- |
+| `npm run build`         | Build every entry point into `dist/`                       |
+| `npm run build:watch`   | Rebuild the library and the CLI on change                  |
+| `npm test`              | Run the suite once                                         |
+| `npm run test:watch`    | Re-run on change                                           |
+| `npm run test:coverage` | Coverage, with the enforced thresholds                     |
+| `npm run test:http`     | The HTTP suite (separate configuration)                    |
+| `npm run typecheck`     | `tsc` on the source, the public API and the tests          |
+| `npm run lint`          | ESLint on `src`                                            |
+| `npm run format`        | Prettier on `src`                                          |
+| `npm run check <file>`  | `pcl check` from the TypeScript source, without a build    |
+| `npm run repl`          | `pcl repl` from the TypeScript source                      |
+| `npm run docs:verify`   | Check that `docs/INDEX.md` matches the files under `docs/` |
 
-- **ESLint**: Code linting
-- **Prettier**: Code formatting
-- **Husky**: Git hooks
-- **Vitest**: Testing framework
-- **TypeScript**: Type checking
-
-See [DEVELOPMENT.md](DEVELOPMENT.md) for detailed setup.
+[CONTRIBUTING.md](../CONTRIBUTING.md) describes the workflow, and
+[Project Structure](PROJECT-STRUCTURE.md) the repository's layout.
 
 ---
 
 ## Troubleshooting
 
-### Common Issues
+**`command not found: pcl`** — use `npx pcl` in a project, install globally, or
+run `npm link` in a source checkout. `node dist/cli/index.js` always works
+after `npm run build`.
 
-#### Issue: "command not found: pcl"
+**`Cannot find module …` after pulling** — rebuild: `npm install && npm run
+build`.
 
-**Solution:**
+**An `EBADENGINE` warning from npm, or a failure at startup** — the Node
+version is outside `^22.13.0 || >=24.0.0`; npm only warns, it does not stop the
+install.
 
-```bash
-# Ensure build completed successfully
-npm run build
-
-# Link globally
-npm link
-
-# Or use full path
-node dist/cli/index.js --version
-```
-
-#### Issue: "Cannot find module..."
-
-**Solution:**
-
-```bash
-# Clean and reinstall
-rm -rf node_modules package-lock.json
-npm install
-npm run build
-```
-
-#### Issue: "EACCES: permission denied"
-
-**Solution:**
-
-```bash
-# Use npm without sudo
-npm config set prefix ~/.npm-global
-export PATH=~/.npm-global/bin:$PATH
-
-# Then reinstall
-npm install -g @pcl/sdk
-```
-
-#### Issue: Build fails with TypeScript errors
-
-**Solution:**
-
-```bash
-# Ensure TypeScript version is correct
-npm install typescript@^5.3.3 --save-dev
-
-# Clean and rebuild
-npm run clean
-npm run build
-```
-
-### Getting Help
-
-- **GitHub Issues**: https://github.com/personamanagmentlayer/pcl/issues
-- **Documentation**: [docs/README.md](README.md)
-- **Community**: Discord/Slack (links in README)
+**TypeScript errors while building** — run `npm run typecheck` to see them in
+full.
 
 ---
 
-## Updating PCL
-
-### Update from Source
+## Updating and removing
 
 ```bash
-cd pcl
-git pull origin main
-npm install
-npm run build
-```
-
-### Update from npm
-
-```bash
-npm update -g @pcl/sdk
-```
-
----
-
-## Uninstallation
-
-### Remove Global Installation
-
-```bash
+npm update -g @pcl/sdk         # a global npm install
+git pull && npm install && npm run build   # a source checkout
 npm uninstall -g @pcl/sdk
 ```
 
-### Remove Registry Data
-
-```bash
-rm -rf ~/.pcl
-```
-
-### Remove Shell Completions
-
-Remove the completion lines added to your shell configuration files (`.bashrc`, `.zshrc`, etc.).
+Registry data and configuration live in `~/.pcl/` (or `./.pcl/` for a local
+scope); delete that directory to remove them. Remove the completion lines from
+your shell profile.
 
 ---
 
-## Next Steps
+## Next steps
 
-- **[Quick Start Guide](QUICK_START.md)** - Get started quickly
-- **[Getting Started](guides/GETTING-STARTED-CURRENT.md)** - Detailed tutorial
-- **[Core Concepts](CORE_CONCEPTS.md)** - Learn the fundamentals
-- **[CLI Commands](COMMANDS.md)** - Command reference
-
----
-
-**Last Updated:** 2026-02-02
+- [Quick Start](QUICK_START.md) — a file checked, evaluated offline and run
+- [Core Concepts](CORE_CONCEPTS.md) — personas, teams, workflows, skills
+- [Command reference](reference/COMMANDS.md) — driving a live runtime

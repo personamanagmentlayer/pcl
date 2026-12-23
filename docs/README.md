@@ -1,618 +1,125 @@
 # PCL Documentation
 
-**Welcome to the PCL (Persona Control Language) documentation!**
+**PCL (Persona Control Language)** is a declarative language for governed AI
+persona orchestration. A `.pcl` file declares personas, the teams and workflows
+that combine them, and the limits they work within; a compiler checks it in
+strict phases; a TypeScript runtime executes it, mediating every model call a
+provider adapter makes and enforcing what the file declared.
 
-PCL is a domain-specific language for defining, managing, and deploying AI personas across multiple platforms and programming languages.
+A `.pcl` file never contains code. PCL accepts a construct only when its
+worst-case cost and its observable effect can be decided at compile time — so
+every loop carries a bound, every failure policy is a declaration, and a file
+that arrives from a registry is data, not something to execute
+([The language boundary](reference/LANGUAGE.md#the-language-boundary)).
 
----
-
-## Quick Links
-
-- 🚀 **[Getting Started](./guides/GETTING-STARTED.md)** - Your first PCL persona in 5 minutes
-- 🤖 **[Provider Guide](./providers/README.md)** - Complete guide to all 8 AI providers
-- 🌍 **[Multi-Language Integration](./guides/MULTI-LANGUAGE.md)** - Use PCL with Python, Go, Rust, and more
-- 📚 **[API Reference](#api-reference)** - Complete API documentation
-- 💡 **[Examples](../examples/)** - Real-world examples and templates
-
----
-
-## What is PCL?
-
-PCL (Persona Control Language) is designed to solve the problem of **managing AI behavior across multiple platforms**. Define your personas once, deploy everywhere:
-
-```pcl
-persona Assistant {
-  intent = "Help users with their daily tasks"
-
-  skills {
-    "Task management"
-    "Information retrieval"
-    "Communication"
-  }
-
-  constraints {
-    "Be concise and helpful"
-    "Respect user privacy"
-  }
-}
-```
-
-**Generate for any platform:**
-
-```bash
-pcl compile assistant.pcl --format typescript    # TypeScript classes
-pcl compile assistant.pcl --format yaml          # Configuration files
-pcl compile assistant.pcl --format prompt        # LLM prompts (Claude, GPT, Gemini)
-```
+This page is the way in. Read the first section in order; use the rest by task.
+[INDEX.md](INDEX.md) lists every page, generated from the files that exist.
 
 ---
 
-## Features
+## 1. Start here
 
-### ✅ Universal Definition
+1. **[Quick Start](QUICK_START.md)** — a file checked, evaluated offline, run
+   against a provider and from TypeScript, in about five minutes.
+2. **[Installation](INSTALLATION.md)** — npm or source, shell completions,
+   credentials, an editor.
+3. **[Getting Started: Writing Personas](guides/GETTING-STARTED.md)** — what
+   goes into a persona, building on another one, what you can produce from a
+   file, reading errors.
+4. **[Core Concepts](CORE_CONCEPTS.md)** — personas, teams, workflows, skills,
+   constraints, routing, state and failure handling, and how they fit.
 
-Define personas once in PCL, use everywhere:
+Runnable examples, each with the command that tries it, are listed in
+[examples/README.md](../examples/README.md).
 
-- TypeScript (native support)
-- Python (via YAML/JSON)
-- Go (via JSON)
-- Rust (via JSON)
-- Shell scripts (via YAML)
-- Any language (via universal formats)
+## 2. Reference
 
-### ✅ Type-Safe
+| Page                                            | What it is                                                                        |
+| ----------------------------------------------- | --------------------------------------------------------------------------------- |
+| [Language Reference](reference/LANGUAGE.md)     | Every construct: grammar, semantics, diagnostics, effect on each target           |
+| [Syntax quick reference](reference/SYNTAX.md)   | The common shapes on one page                                                     |
+| [Error Codes](reference/ERROR-CODES.md)         | Every diagnostic, with an example and its fix                                     |
+| [Commands](reference/COMMANDS.md)               | The command language for a live runtime: `pcl repl`, `pcl cmd`, `Runtime.execute` |
+| [Persona formats](reference/PERSONA-FORMATS.md) | A persona written in YAML, JSON or Markdown instead of `.pcl`                     |
 
-Full semantic analysis ensures correctness:
+## 3. Guides, by task
 
-- Type checking
-- Symbol resolution
-- Constraint validation
-- Comprehensive error messages
+**Govern what a persona may do**
 
-### ✅ Multi-Format Output
+- [Governed Execution](guides/GOVERNED-EXECUTION.md) — a host running workflows: gates, verifiers, retry, escalation, transactions
+- [Access control](guides/ACCESS-CONTROL.md) — rules on the resources a capability call touches
+- [The sealed audit log](guides/AUDIT-LOG.md) — one content-free entry per governed effect
+- [Composition and inheritance](guides/COMPOSITION.md) — sharing governed parts with `requires(...)` and `extends`
+- [Governance Model](GOVERNANCE_MODEL.md) — every control, what enforces it, and what is not built
 
-Generate code in multiple formats:
+**Compose skills**
 
-- **JSON** - Structured data
-- **YAML** - Configuration files
-- **Markdown** - Documentation
-- **TypeScript** - Executable classes
-- **Prompts** - Provider-optimized (Claude, OpenAI, Gemini)
+- [Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md) — start here: declaring, describing and referencing skills, and how a name is resolved
+- [Persona Building Guide](PERSONA_BUILDING_GUIDE.md) — choosing skills from the standard library for a persona
+- [Skill Authoring Guide](skills/SKILL-AUTHORING-GUIDE.md) · [Publishing a skill](skills/SKILL-PUBLISHING.md) · [Skills CLI](skills/CLI-USAGE.md) ([quick reference](quickref/SKILLS-CLI-QUICK-REF.md))
+- [Agent Skills compatibility](skills/AGENT-SKILLS-COMPATIBILITY.md) · [Claude Code compatibility](skills/CLAUDE-CODE-COMPATIBILITY.md) — what is applied and what is carried
 
-### ✅ Production-Ready
+**Run and serve personas**
 
-- 100% test coverage
-- Zero regressions
-- Comprehensive error handling
-- Full type definitions
-- Professional documentation
+- [Providers Guide](providers/README.md) — the ten provider types, choosing one in a file, credentials ([quick reference](providers/quick-reference.md) · [troubleshooting](providers/troubleshooting.md) · [migration](providers/migration.md))
+- [MCP Integration Guide](MCP_INTEGRATION_GUIDE.md) — `pcl serve mcp` for an MCP client ([protocol reference](mcp/README.md))
+- [Running personas over HTTP](guides/EXECUTE-ROUTE.md) — `POST /api/v1/execute`
+- [Connecting PCL to other software](AI_PLATFORM_INTEGRATION.md) — the three ways in, and what is not provided
+- [Multi-Language Integration](guides/MULTI-LANGUAGE.md) — using PCL from Python, Go, Rust or any language
+- [The Python SDK](guides/PYTHON-SDK.md) — the one engine as a subprocess of a Python program; built from source, not on PyPI yet
+- [Memory & Context](MEMORY_CONTEXT.md) — what a persona sees, keeps and shares
+- [Prompts in files, and grounded answers](guides/PROJECT-TEXT-AND-RETRIEVAL.md)
+- [Hot reload and persona swapping](guides/HOT-RELOAD.md)
 
----
+**Registry and projects**
 
-## Documentation Structure
+- [Registry Usage Guide](guides/REGISTRY-USAGE.md) ([quick reference](quickref/REGISTRY-QUICK-REF.md))
+- [Build System & Package Manager](BUILD-SYSTEM.md) ([quick reference](quickref/BUILD-QUICK-REF.md))
 
-### For Beginners
+**Observe**
 
-Start here if you're new to PCL:
+- [Observability Guide](OBSERVABILITY.md) — metrics, tracing, SLOs, health probes
+- [Event System Guide](guides/EVENT-SYSTEM.md) — subscribing to the runtime's events
 
-1. **[Getting Started Guide](./guides/GETTING-STARTED.md)**
-   - Installation
-   - Your first persona
-   - Basic concepts
-   - Common workflows
-   - Troubleshooting
+**Edit**
 
-2. **[Multi-Language Integration](./guides/MULTI-LANGUAGE.md)**
-   - TypeScript usage (native)
-   - Python integration
-   - Go integration
-   - Rust integration
-   - Shell integration
+- [Editor Support](guides/EDITORS.md) — VS Code, Neovim, Emacs, JetBrains and tree-sitter, all driven by `pcl-lsp`
 
-3. **[VS Code Setup Guide](./VSCODE_SETUP.md)**
-   - Workspace configuration
-   - Recommended extensions
-   - Debugging setup
-   - Keyboard shortcuts
-   - Tasks and automation
+**Migrate**
 
-### API Reference
+- [Bounded feedback loops and verified constraints](guides/MIGRATION-BOUNDED-FEEDBACK-LOOPS.md)
+- [Re-signing for AST version 2](guides/SIGNATURE-MIGRATION.md)
+- Every other breaking change carries its migration in the [CHANGELOG](../CHANGELOG.md).
 
-Complete technical documentation:
+## 4. The library API
 
-1. **[Parser API](./api/PARSER.md)**
-   - Parsing PCL source code
-   - AST node types
-   - Error handling
-   - Examples
+For a TypeScript host that embeds PCL (`@pcl/sdk`):
 
-2. **[Semantic Analyzer API](./api/SEMANTIC.md)**
-   - Type checking
-   - Symbol tables
-   - Constraint validation
-   - Type narrowing
+- [Parser](api/PARSER.md) · [Semantic Analyzer](api/SEMANTIC.md) · [Code Generator](api/CODEGEN.md)
+- [Events](api/EVENTS.md) — the `RuntimeEvent` union
+- [Registry](api/REGISTRY-SYSTEM.md)
+- [Skill runtime](skills/SKILL_RUNTIME.md) — `@pcl/sdk/skills`
 
-3. **[Code Generator API](./api/CODEGEN.md)**
-   - Output formats
-   - Provider-specific prompts
-   - Generator options
-   - Advanced usage
+`parse()` and `analyze()` return `ok: true` even when they produced
+diagnostics: always inspect `value.errors`.
 
-### Reference
+## 5. Understanding PCL
 
-Detailed specifications:
+- [Features](FEATURES.md) — what PCL does today, area by area, with links to each specification
+- [How PCL Works](HOW_PCL_WORKS.md) — the compiler and the runtime inside
+- [Standards compliance](STANDARDS-COMPLIANCE.md) — what is implemented of common engineering practice (RFC 7807, OpenTelemetry, SLOs), with no certification
 
-- **[Language Reference](./reference/LANGUAGE.md)** - PCL syntax and semantics
-- **[Type System](./reference/TYPE-SYSTEM.md)** - Type definitions and rules
-- **[Error Codes](./reference/ERROR-CODES.md)** - Error reference guide
+PCL holds no certification and claims conformance to no standard or regulation;
+see [Standards and compliance](FEATURES.md#standards-and-compliance).
 
-### Skills & Governance (NEW - v2.0.0)
+## 6. Working on PCL itself
 
-Standard Library documentation:
-
-- **[Skills Integration Guide](./SKILLS_INTEGRATION_GUIDE.md)** - How to use skills
-- **[Persona Building Guide](./PERSONA_BUILDING_GUIDE.md)** - Build governed personas
-- **[Governance Model](./GOVERNANCE_MODEL.md)** - Compliance framework
+- [CONTRIBUTING.md](../CONTRIBUTING.md) and [Project Structure](PROJECT-STRUCTURE.md)
+- [Grammar Update Guide](guides/GRAMMAR-UPDATES.md) — adding a language feature across the grammar, the parser and the tooling
+- [Testing Architecture](guides/TESTING-ARCHITECTURE.md) — `scripts/` versus `tests/`
+- [VS Code Setup for Contributors](guides/VSCODE-SETUP.md)
 
 ---
 
-## Quick Start
-
-### Installation
-
-```bash
-npm install @pcl/sdk
-```
-
-### Create a Persona
-
-Create `assistant.pcl`:
-
-```pcl
-persona Assistant {
-  intent = "Help users with their tasks"
-  skills { "Task management" }
-}
-```
-
-### Generate TypeScript
-
-```bash
-npx pcl compile assistant.pcl --format typescript --output assistant.ts
-```
-
-### Use in Your App
-
-```typescript
-import { createAssistant } from './assistant';
-
-const assistant = createAssistant();
-assistant.activate();
-
-const response = await assistant.process('Help me organize');
-console.log(response);
-```
-
-**[Continue to full tutorial →](./guides/GETTING-STARTED.md)**
-
----
-
-## Examples
-
-### Basic Persona
-
-```pcl
-persona CustomerSupport {
-  intent = "Assist customers with product questions"
-
-  skills {
-    "Product knowledge"
-    "Troubleshooting"
-    "Empathetic communication"
-  }
-
-  constraints {
-    "Be patient and empathetic"
-    "Provide step-by-step solutions"
-    "Escalate complex issues"
-  }
-}
-```
-
-### Persona with Inheritance
-
-```pcl
-persona Expert {
-  intent = "Provide expert analysis"
-  skills { "Research" "Analysis" }
-}
-
-persona SecurityExpert extends Expert {
-  intent = "Provide security analysis"
-
-  skills {
-    "Threat modeling"
-    "Vulnerability assessment"
-  }
-
-  constraints {
-    "Always assume breach"
-    "Apply defense in depth"
-  }
-}
-```
-
-### Persona with Constraints
-
-```pcl
-persona PreciseAssistant {
-  intent = "Provide precise responses"
-
-  maxTokens = 4096
-  temperature = 0.7
-
-  constraints {
-    "Be precise and accurate"
-    maxTokens <= 8000
-    maxTokens >= 1000
-    temperature >= 0.0
-    temperature <= 1.0
-  }
-}
-```
-
----
-
-## Use Cases
-
-### 1. Customer Support Bot
-
-Define customer support personas with specific skills and constraints, deploy across multiple channels.
-
-**[See full example →](./examples/customer-support.md)**
-
-### 2. Code Review Assistant
-
-Create specialized personas for code review, security analysis, and best practices enforcement.
-
-**[See full example →](./examples/code-reviewer.md)**
-
-### 3. Multi-Agent Teams
-
-Coordinate multiple personas working together with defined roles and workflows.
-
-**[See full example →](./examples/multi-agent-team.md)**
-
-### 4. Multi-Provider Deployment
-
-Deploy the same persona across Claude, OpenAI, and Gemini with provider-specific optimizations.
-
-**[See full example →](./examples/multi-provider.md)**
-
----
-
-## Key Concepts
-
-### Personas
-
-A **persona** is an AI agent with:
-
-- **Intent** - What it does
-- **Skills** - What it can do
-- **Constraints** - How it should behave
-
-```pcl
-persona Name {
-  intent = "What this persona does"
-  skills { "Skill 1" "Skill 2" }
-  constraints { "Guideline 1" "Guideline 2" }
-}
-```
-
-### Inheritance
-
-Personas can extend other personas:
-
-```pcl
-persona Base {
-  skills { "Skill A" }
-}
-
-persona Specialized extends Base {
-  skills { "Skill B" }  // Inherits Skill A, adds Skill B
-}
-```
-
-### Constraints
-
-Two types of constraints:
-
-**String constraints** (guidelines):
-
-```pcl
-constraints {
-  "Be concise and helpful"
-  "Always cite sources"
-}
-```
-
-**Expression constraints** (validation):
-
-```pcl
-constraints {
-  maxTokens <= 8000
-  temperature >= 0.0
-}
-```
-
-### Type Safety
-
-PCL validates your code at compile time:
-
-```pcl
-persona Test {
-  maxTokens = "invalid"    // ❌ Error: Type mismatch
-  // maxTokens = 4096      // ✅ Correct
-}
-```
-
----
-
-## Formats
-
-### JSON
-
-Structured data for programmatic use:
-
-```json
-{
-  "personas": {
-    "Assistant": {
-      "id": "Assistant",
-      "intent": "Help users",
-      "skills": ["Task management"]
-    }
-  }
-}
-```
-
-### YAML
-
-Human-readable configuration:
-
-```yaml
-personas:
-  Assistant:
-    id: Assistant
-    intent: 'Help users'
-    skills:
-      - 'Task management'
-```
-
-### TypeScript
-
-Executable classes with runtime integration:
-
-```typescript
-export class AssistantPersona {
-  activate(): void { ... }
-  async process(message: string): Promise<string> { ... }
-  configure(config: Partial<Config>): void { ... }
-}
-```
-
-### Prompts
-
-LLM-optimized formats:
-
-**Claude (XML):**
-
-```xml
-<persona>
-<name>Assistant</name>
-<identity>Help users</identity>
-</persona>
-```
-
-**OpenAI (Markdown):**
-
-```markdown
-# Assistant
-
-You are Assistant. Help users with their tasks.
-```
-
-**Gemini (Contextual):**
-
-```
-Assistant - Help users
-Context: You are an assistant specialized in...
-```
-
----
-
-## CLI Reference
-
-### Commands
-
-```bash
-# Compile PCL to various formats
-pcl compile <file> --format <format> --output <output>
-
-# Check syntax
-pcl check <file>
-
-# Show version
-pcl --version
-
-# Show help
-pcl --help
-```
-
-### Formats
-
-```bash
---format json           # JSON output
---format yaml           # YAML output
---format markdown       # Markdown documentation
---format typescript     # TypeScript classes
---format prompt         # LLM prompts
-```
-
-### Providers (for prompts)
-
-```bash
---provider generic      # Generic format
---provider claude       # Claude-optimized (XML)
---provider openai       # OpenAI-optimized (Markdown)
---provider gemini       # Gemini-optimized (Contextual)
-```
-
----
-
-## Architecture
-
-### Compilation Pipeline
-
-```
-Source Code (.pcl)
-    ↓
-[Lexer] → Tokens
-    ↓
-[Parser] → AST
-    ↓
-[Semantic Analyzer] → Validated AST + Type Info
-    ↓
-[Code Generator] → Output (TS/YAML/JSON/Prompt/MD)
-```
-
-### Components
-
-1. **Lexer** - Tokenization
-2. **Parser** - AST construction
-3. **Semantic Analyzer** - Type checking, validation
-4. **Code Generator** - Multi-format output
-
-**[See Parser API →](./api/PARSER.md)**
-**[See Semantic API →](./api/SEMANTIC.md)**
-**[See Codegen API →](./api/CODEGEN.md)**
-
----
-
-## Status
-
-### ✅ Production-Ready Features
-
-- Parser (85% complete - personas fully supported)
-- Semantic analyzer (100% complete)
-- Code generation (80% enhanced)
-- JSON/YAML generators (100% complete)
-- TypeScript generator (100% complete)
-- Provider-specific prompts (100% complete)
-- Markdown generator (100% complete)
-
-### ⚠️ Known Limitations
-
-Parser has limited support for:
-
-- Team declarations
-- Workflow declarations
-- Skill declarations
-- Method declarations
-
-**Impact:** Generators are ready. Once parser is enhanced, all features work immediately.
-
-### 🎯 Upcoming Features
-
-- Full parser support for teams/workflows
-- LSP implementation
-- IDE extensions
-- Package manager
-
-**[See full roadmap →](../.roadmap/ROADMAP.md)**
-
----
-
-## Project Metrics
-
-| Metric            | Value        |
-| ----------------- | ------------ |
-| Tests Passing     | 47/47 (100%) |
-| Build Time        | 6.2s         |
-| Type Definitions  | 114.45 KB    |
-| TypeScript Errors | 0            |
-| Code Quality      | A+           |
-| Documentation     | Complete     |
-
----
-
-## Community
-
-### Getting Help
-
-- 📖 **Documentation** - Start here
-- 🐛 **Issues** - https://github.com/pcl-lang/pcl/issues
-- 💬 **Discord** - https://discord.gg/pcl-lang
-- 📧 **Email** - support@pcl-lang.org
-
-### Contributing
-
-We welcome contributions! See:
-
-- [Contributing Guide](../CONTRIBUTING.md)
-- [Development Guide](../DEVELOPMENT.md)
-- [Code of Conduct](../CODE_OF_CONDUCT.md)
-
-### Resources
-
-- **GitHub** - https://github.com/pcl-lang/pcl
-- **Website** - https://pcl-lang.org
-- **Blog** - https://pcl-lang.org/blog
-- **Examples** - https://github.com/pcl-lang/examples
-
----
-
-## License
-
-PCL is released under the MIT License. See [LICENSE](../LICENSE) for details.
-
----
-
-## Navigation
-
-### Guides
-
-- [Getting Started](./guides/GETTING-STARTED.md)
-- [Multi-Language Integration](./guides/MULTI-LANGUAGE.md)
-
-### API Reference
-
-- [Parser API](./api/PARSER.md)
-- [Semantic Analyzer API](./api/SEMANTIC.md)
-- [Code Generator API](./api/CODEGEN.md)
-
-### Reference
-
-- [Language Reference](./reference/LANGUAGE.md)
-- [Type System](./reference/TYPE-SYSTEM.md)
-- [Error Codes](./reference/ERROR-CODES.md)
-
-### Project
-
-- [Roadmap](../.roadmap/ROADMAP.md)
-- [Status](../.roadmap/STATUS.md)
-- [Contributing](../CONTRIBUTING.md)
-
----
-
-**Ready to get started?** → [Getting Started Guide](./guides/GETTING-STARTED.md)
-
-**Need help with integration?** → [Multi-Language Guide](./guides/MULTI-LANGUAGE.md)
-
-**Want technical details?** → [API Reference](#api-reference)
-
----
-
-**Last Updated:** 2026-01-16
-**Version:** 1.0.0
-**Status:** Production-Ready
+Documentation is licensed under [CC BY 4.0](../LICENSE-DOCS); code under
+[Apache 2.0](../LICENSE).

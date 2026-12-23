@@ -1,0 +1,29 @@
+@startuml
+!include <C4/C4_Deployment>
+LAYOUT_TOP_DOWN()
+
+title Deployment — Shop, production (eu-west): where does each container run?
+
+Deployment_Node(cloud, "Cloud provider", "eu-west region") {
+  Deployment_Node(vpc, "VPC", "10.0.0.0/16") {
+    Deployment_Node(pub, "Public subnet", "10.0.1.0/24") {
+      Node(lb, "Load balancer", "Managed L7, TLS termination")
+    }
+    Deployment_Node(priv, "Private subnet", "10.0.2.0/24") {
+      Deployment_Node(k8s, "Kubernetes cluster", "3 nodes") {
+        Container(api, "Orders API", "Go", "3 replicas")
+        Container(worker, "Fulfilment Worker", "Go", "2 replicas")
+      }
+      Deployment_Node(rds, "Managed PostgreSQL", "Multi-AZ") {
+        ContainerDb(db, "Orders DB", "PostgreSQL", "Primary + standby")
+      }
+    }
+  }
+}
+
+Rel(lb, api, "Forwards requests", "HTTP :8080")
+Rel(api, db, "Reads and writes", "SQL/TLS :5432")
+Rel(worker, db, "Updates fulfilment status", "SQL/TLS :5432")
+
+SHOW_LEGEND()
+@enduml

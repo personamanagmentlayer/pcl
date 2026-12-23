@@ -33,7 +33,9 @@ const PCLSkillSchema = z.object({
     .optional(),
   tools: z.array(z.string()).optional(),
   dependencies: z.array(z.string()).optional(),
-  complexity: z.enum(['low', 'medium', 'high']).optional(),
+  complexity: z
+    .enum(['beginner', 'intermediate', 'advanced', 'expert'])
+    .optional(),
   conflicts: z.array(z.string()).optional(),
   metadata: z.record(z.any()).optional(),
   config: z.record(z.any()).optional(),
@@ -108,7 +110,7 @@ const completePCLSkill: PCLSkill = {
   ],
   tools: ['Read', 'Write'],
   dependencies: ['BaseSkill'],
-  complexity: 'medium',
+  complexity: 'intermediate',
   conflicts: ['OtherSkill'],
   metadata: {
     author: 'Test Author',
@@ -167,6 +169,20 @@ describe('Skill Loader', () => {
       expect(skill.examples![0].code).toContain('Hello World');
       expect(skill.examples![1].description).toBe('Example 2');
       expect(skill.examples![1].code).toContain('print');
+    });
+
+    it('extracts the same examples from a CRLF file', () => {
+      // 192 of the 201 shipped skills are checked out with \r\n, and the
+      // LF-only pattern found no examples in any of them.
+      const crlf = completeSkillMd.replace(/\r?\n/g, '\r\n');
+      const skill = parseSkillMd(crlf);
+
+      expect(skill.examples).toHaveLength(2);
+      expect(skill.examples![0].description).toBe('Example 1');
+      expect(skill.examples![0].code).toContain('Hello World');
+      expect(skill.examples![1].description).toBe('Example 2');
+      expect(skill.examples![1].code).toContain('print');
+      expect(skill.examples![0].code).not.toContain('\r');
     });
 
     it('should parse comma-separated tools string', () => {
@@ -589,6 +605,42 @@ Instructions with whitespace
       expect(loaded.name).toBe('CompleteSkill');
       expect(loaded.tools).toEqual(['Read', 'Write']);
       expect(loaded.config?.model).toBe('claude-3-5-sonnet-20241022');
+    });
+  });
+
+  describe('Claude Code hooks are carried, never run', () => {
+    const withHooks = (hooks: string): string =>
+      `---\nname: guarded\ndescription: Test\n${hooks}\n---\n\nContent`;
+
+    it('a hooks mapping survives import then export unchanged', () => {
+      const skill = parseSkillMd(
+        withHooks(
+          'hooks:\n  PostToolUse:\n    - matcher: Edit\n      hooks:\n        - type: command\n          command: npm run lint'
+        )
+      );
+      const expected = {
+        PostToolUse: [
+          {
+            matcher: 'Edit',
+            hooks: [{ type: 'command', command: 'npm run lint' }],
+          },
+        ],
+      };
+      expect(skill.config?.hooks).toEqual(expected);
+      expect(parseSkillMd(toSkillMd(skill)).config?.hooks).toEqual(expected);
+    });
+
+    it.each(['hooks: run.sh', 'hooks:\n  - PreToolUse', 'hooks: 3'])(
+      'a hooks value that is not a mapping is refused: %j',
+      (hooks) => {
+        expect(() => parseSkillMd(withHooks(hooks))).toThrow(
+          'SKILL.md "hooks" must be a mapping of event name to hook definitions'
+        );
+      }
+    );
+
+    it('an empty hooks mapping adds no configuration', () => {
+      expect(parseSkillMd(withHooks('hooks: {}')).config).toBeUndefined();
     });
   });
 

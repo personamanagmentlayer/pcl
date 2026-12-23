@@ -9,14 +9,21 @@ import type { Artifact } from '../../registry/interfaces';
 import { chalk } from './colors';
 import { formatKeyValue, formatTable, type TableColumn } from './table';
 
-export type OutputFormat = 'json' | 'yaml' | 'table' | 'list' | 'pretty';
+/**
+ * How the CLI renders a result on a terminal.
+ *
+ * Not `CliOutputFormat` from `src/types`, which is what a **persona** is asked to
+ * produce (`prose`, `markdown`, `ADR`, `mermaid`, …). The two vocabularies
+ * overlap on `json` and mean different things.
+ */
+export type CliOutputFormat = 'json' | 'yaml' | 'table' | 'list' | 'pretty';
 
 /**
  * Format output in the specified format
  */
 export function formatOutput(
   data: any,
-  format: OutputFormat = 'table'
+  format: CliOutputFormat = 'table'
 ): string {
   switch (format) {
     case 'json':
@@ -225,6 +232,18 @@ function formatArtifactsTable(artifacts: Artifact[]): string {
       align: 'right' as const,
       formatter: (value: number) => chalk.green(String(value)),
     },
+    {
+      // A soft-deleted artefact listed without a mark read as a live one.
+      header: 'Status',
+      field: 'status',
+      width: 10,
+      formatter: (value: string) =>
+        value === 'deleted'
+          ? chalk.red(value)
+          : value === 'draft'
+            ? chalk.yellow(value)
+            : chalk.green(value),
+    },
   ];
 
   const rows = artifacts.map((artifact) => ({
@@ -234,6 +253,11 @@ function formatArtifactsTable(artifacts: Artifact[]): string {
     version: artifact.metadata.version,
     downloads: artifact.stats.downloads,
     stars: artifact.stats.stars,
+    status: artifact.deleted
+      ? 'deleted'
+      : artifact.published
+        ? 'published'
+        : 'draft',
   }));
 
   return formatTable(rows, columns);

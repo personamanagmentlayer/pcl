@@ -1,4 +1,4 @@
-import { parse, generateJSON, generateYAML, generateTypeScript, generateMarkdown } from './dist/index.js';
+import { parse, generateJSON, generateYAML, generateTypeScript, generateMarkdown } from '../dist/index.js';
 
 console.log('╔══════════════════════════════════════════════════════════════╗');
 console.log('║  PCL FULL FEATURE TEST - Teams, Workflows, Skills, Methods  ║');

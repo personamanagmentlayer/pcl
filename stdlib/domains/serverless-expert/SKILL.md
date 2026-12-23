@@ -7,6 +7,7 @@ description: >-
   Lambda, Azure Functions, Cloud Functions, cold starts, event-driven architecture, or API
   Gateway-fronted workloads.
 category: domains
+license: Apache-2.0
 tags:
   [
     serverless,

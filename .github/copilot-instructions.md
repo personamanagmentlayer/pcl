@@ -769,7 +769,7 @@ Now read src/codegen/index.ts
 ```markdown
 Load context for parser enhancement:
 
-- grammar/pcl.ebnf (team syntax)
+- src/grammar/pcl.ebnf (section 5, team)
 - src/parser/index.ts (current implementation)
 - tests/integration.test.ts (test patterns)
   Then implement team declaration parsing.
@@ -829,7 +829,7 @@ When you have **independent operations**, request them together:
 Context: Working on Phase 1.1 runtime engine (see ROADMAP.md).
 Current status: Parser works for persona declarations only.
 Goal: Add team declaration support.
-Reference: grammar/pcl.ebnf lines 45-60 for syntax.
+Reference: src/grammar/pcl.ebnf section 5 (team) for syntax.
 
 Implement team parsing following the persona parser pattern.
 ```
@@ -971,7 +971,7 @@ Execute each phase sequentially, confirming after each."
 
 ✅ "Generate parser for skill declarations:
 
-- Follow grammar/pcl.ebnf syntax
+- Follow src/grammar/pcl.ebnf syntax (section 8, skill)
 - Match src/parser/index.ts patterns
 - Include error recovery
 - Add position tracking

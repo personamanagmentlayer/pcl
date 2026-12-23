@@ -7,11 +7,10 @@
  * Complete skill system for PCL:
  * - Skill loading (Claude Code SKILL.md format)
  * - Skill compilation (validation, hashing, metadata)
- * - Skill merging (combining multiple skills)
  * - Skill resolution (@org/package/skill references)
- * - Prompt integration (provider-specific formatting)
- * - Context management (lazy loading, caching)
- * - Runtime integration (persona execution)
+ *
+ * A skill's prose reaches a persona's prompt through `requires(...)` and the
+ * one system-prompt builder (ADR-045), never through a module of its own.
  *
  * @packageDocumentation
  * @module @pcl/skills
@@ -28,6 +27,7 @@ export {
   loadSkillFromFile,
   saveSkillToFile,
   type PCLSkill,
+  type SkillHooks,
   type SkillMetadata,
 } from './skill-loader';
 
@@ -43,18 +43,6 @@ export {
 } from './skill-compiler';
 
 // ═══════════════════════════════════════════════════════════════════════════════
-//                                  MERGER
-// ═══════════════════════════════════════════════════════════════════════════════
-
-export {
-  SkillMerger,
-  ConflictStrategy,
-  ProviderFormat,
-  type SkillMergeOptions,
-  type MergedSkillResult,
-} from './skill-merger';
-
-// ═══════════════════════════════════════════════════════════════════════════════
 //                                 RESOLVER
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -66,45 +54,3 @@ export {
   type SkillResolutionResult,
   type SkillResolverOptions,
 } from './skill-resolver';
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                            PROMPT INTEGRATION
-// ═══════════════════════════════════════════════════════════════════════════════
-
-export {
-  PromptIntegration,
-  PromptProvider,
-  PromptSection,
-  defaultPromptIntegrationOptions,
-  type PromptIntegrationOptions,
-  type IntegratedPromptResult,
-} from './prompt-integration';
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                             CONTEXT MANAGEMENT
-// ═══════════════════════════════════════════════════════════════════════════════
-
-export {
-  SkillContext,
-  createSkillContext,
-  LoadingStrategy,
-  SkillEvent,
-  type SkillContextEntry,
-  type SkillContextStats,
-  type SkillContextOptions,
-  type SkillEventData,
-} from './skill-context';
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                            RUNTIME INTEGRATION
-// ═══════════════════════════════════════════════════════════════════════════════
-
-export {
-  SkillRuntimeIntegration,
-  createSkillRuntime,
-  extractSkillRefs,
-  enhancePersonaConfig,
-  type SkillRuntimeConfig,
-  type PersonaConfigWithSkills,
-  type SkillRuntimeState,
-} from './runtime-integration';

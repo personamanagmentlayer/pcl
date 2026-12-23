@@ -354,7 +354,9 @@ describe('BaseProvider', () => {
       };
 
       const stream = uninitProvider.stream(request);
-      await expect(stream.next()).rejects.toThrow('not initialized');
+      await expect(stream[Symbol.asyncIterator]().next()).rejects.toThrow(
+        'not initialized'
+      );
     });
   });
 

@@ -4,13 +4,18 @@
  * Database Adapter
  * ═══════════════════════════════════════════════════════════════════════════════
  *
- * Adapter for persisting runtime events to a database.
+ * Adapter for persisting runtime events to a database: an event log, persona
+ * executions, workflow runs and model costs.
+ *
+ * Records are content-free event summaries: prompts, responses, workflow input
+ * and output and persona memory are not persisted.
  *
  * @packageDocumentation
  * @module @pcl/runtime/events/adapters
- * @version 1.0.0
  */
 
+import type { CostCalculator } from '../../providers/cost-tracker.js';
+import { describeRuntimeEvent } from '../summary.js';
 import type { RuntimeEvent, RuntimeEventHandler } from '../types.js';
 
 /**
@@ -54,47 +59,38 @@ export interface DatabaseAdapterConfig {
   batchSize?: number;
   /** Flush interval in ms (default: 1000) */
   flushInterval?: number;
+  /** Maximum events kept in memory while the database is unavailable (default: 1000) */
+  maxBufferedEvents?: number;
   /** Filter function to select which events to persist */
   filter?: (event: RuntimeEvent) => boolean;
+  /** Prices model usage; without it no cost record is written */
+  costCalculator?: CostCalculator;
 }
 
 /**
  * Database adapter for persisting runtime events
  *
- * Stores events in a database for historical analysis, cost tracking,
- * and audit trails.
- *
  * @example
  * ```typescript
- * // With Prisma
- * import { PrismaClient } from '@prisma/client';
- * const prisma = new PrismaClient();
- *
- * const dbAdapter = createDatabaseAdapter({
+ * const db = createDatabaseAdapter({
  *   provider: {
- *     insert: async (table, data) => {
- *       if (table === 'events') {
- *         await prisma.event.create({ data });
- *       }
- *     },
- *     close: async () => {
- *       await prisma.$disconnect();
- *     }
+ *     insert: (table, data) => knex(table).insert(data),
  *   },
- *   eventsTable: 'events',
- *   batchSize: 20,
- *   flushInterval: 5000
+ *   costCalculator: new CostCalculator(),
  * });
- *
- * runtime.on(dbAdapter);
+ * runtime.on(db.handler);
+ * // Later
+ * await db.close();
  * ```
  */
 export class DatabaseAdapter {
-  private readonly config: Required<Omit<DatabaseAdapterConfig, 'filter'>> & {
-    filter?: (event: RuntimeEvent) => boolean;
-  };
+  private readonly config: Required<
+    Omit<DatabaseAdapterConfig, 'filter' | 'costCalculator'>
+  > &
+    Pick<DatabaseAdapterConfig, 'filter' | 'costCalculator'>;
   private eventBatch: Array<Record<string, unknown>> = [];
   private flushTimer: NodeJS.Timeout | null = null;
+  private droppedEvents = 0;
 
   constructor(config: DatabaseAdapterConfig) {
     this.config = {
@@ -107,10 +103,11 @@ export class DatabaseAdapter {
       costsTable: config.costsTable ?? 'pcl_costs',
       batchSize: config.batchSize ?? 10,
       flushInterval: config.flushInterval ?? 1000,
+      maxBufferedEvents: config.maxBufferedEvents ?? 1000,
       filter: config.filter,
+      costCalculator: config.costCalculator,
     };
 
-    // Start flush timer
     this.startFlushTimer();
   }
 
@@ -122,82 +119,104 @@ export class DatabaseAdapter {
   }
 
   /**
-   * Handle an event
+   * Events discarded because the buffer was full while the database failed
    */
+  getDroppedEventCount(): number {
+    return this.droppedEvents;
+  }
+
   private async handleEvent(event: RuntimeEvent): Promise<void> {
-    // Apply filter if configured
     if (this.config.filter && !this.config.filter(event)) {
       return;
     }
 
-    // Add to batch
-    const record = this.mapEventToRecord(event);
-    this.eventBatch.push(record);
+    const { level, message, data } = describeRuntimeEvent(event);
+    this.buffer([
+      {
+        type: event.type,
+        level,
+        message,
+        timestamp: new Date(),
+        data: JSON.stringify(data),
+      },
+    ]);
 
-    // Flush if batch is full
     if (this.eventBatch.length >= this.config.batchSize) {
       await this.flush();
     }
 
-    // Store specialized records
-    await this.storeSpecializedRecords(event);
+    await this.storeSpecializedRecords(event, data);
   }
 
-  /**
-   * Map event to database record
-   */
-  private mapEventToRecord(event: RuntimeEvent): Record<string, unknown> {
-    return {
-      type: event.type,
-      timestamp: 'timestamp' in event ? event.timestamp : new Date(),
-      data: JSON.stringify(event),
-    };
-  }
-
-  /**
-   * Store specialized records for specific event types
-   */
-  private async storeSpecializedRecords(event: RuntimeEvent): Promise<void> {
+  private async storeSpecializedRecords(
+    event: RuntimeEvent,
+    data: Readonly<Record<string, unknown>>
+  ): Promise<void> {
+    const timestamp = new Date();
     try {
       switch (event.type) {
-        case 'persona:after':
+        case 'persona:response': {
+          const usage = event.response.metadata.usage;
           await this.config.provider.insert(
             this.config.personaExecutionsTable,
             {
               personaId: event.persona.id,
               personaName: event.persona.name,
-              messageId: event.message.id,
               responseId: event.response.id,
-              duration: event.duration,
-              confidence: event.response.confidence,
-              tokensUsed: event.response.metadata.tokensUsed,
-              timestamp: event.timestamp,
+              runId: data.runId ?? null,
+              stepId: data.stepId ?? null,
+              model: event.response.metadata.model ?? null,
+              durationMs: event.response.metadata.duration ?? null,
+              promptTokens: usage?.promptTokens ?? null,
+              completionTokens: usage?.completionTokens ?? null,
+              cacheReadTokens: usage?.cacheReadTokens ?? null,
+              cacheWriteTokens: usage?.cacheWriteTokens ?? null,
+              totalTokens:
+                usage?.totalTokens ??
+                event.response.metadata.tokensUsed ??
+                null,
+              timestamp,
             }
           );
-          break;
 
-        case 'workflow:complete':
+          const model = event.response.metadata.model;
+          const calculator = this.config.costCalculator;
+          if (usage && model && calculator) {
+            const cost = calculator.calculateCostBreakdown(usage, model);
+            if (cost.known) {
+              await this.config.provider.insert(this.config.costsTable, {
+                provider: data.provider ?? null,
+                model,
+                personaId: event.persona.id,
+                runId: data.runId ?? null,
+                stepId: data.stepId ?? null,
+                promptTokens: usage.promptTokens,
+                completionTokens: usage.completionTokens,
+                cacheReadTokens: usage.cacheReadTokens ?? 0,
+                cacheWriteTokens: usage.cacheWriteTokens ?? 0,
+                cost: cost.total,
+                timestamp,
+              });
+            }
+          }
+          break;
+        }
+
+        case 'workflow:completed':
+        case 'workflow:failed':
+        case 'workflow:skipped':
           await this.config.provider.insert(
             this.config.workflowExecutionsTable,
             {
-              workflowId: event.workflow.id,
-              duration: event.duration,
-              timestamp: event.timestamp,
+              runId: event.workflow.id,
+              workflow: event.workflow.name,
+              status: event.workflow.status,
+              durationMs: data.durationMs ?? null,
+              errorCode: data.errorCode ?? null,
+              fallbackUsed: event.workflow.fallbackUsed ?? false,
+              timestamp,
             }
           );
-          break;
-
-        case 'llm:response':
-          if (event.cost) {
-            await this.config.provider.insert(this.config.costsTable, {
-              provider: event.provider,
-              model: event.model,
-              personaId: event.persona.id,
-              tokensUsed: event.tokensUsed,
-              cost: event.cost,
-              timestamp: event.timestamp,
-            });
-          }
           break;
       }
     } catch (error) {
@@ -222,25 +241,34 @@ export class DatabaseAdapter {
       if (this.config.provider.insertMany) {
         await this.config.provider.insertMany(this.config.eventsTable, batch);
       } else {
-        // Fallback to individual inserts
         for (const record of batch) {
           await this.config.provider.insert(this.config.eventsTable, record);
         }
       }
     } catch (error) {
       console.error('[DatabaseAdapter] Failed to flush events:', error);
-      // Re-add to batch for retry
-      this.eventBatch.push(...batch);
+      // Keep the events for the next flush, within the buffer bound.
+      this.buffer(batch, true);
     }
   }
 
-  /**
-   * Start flush timer
-   */
+  /** Adds records, dropping the oldest ones beyond the buffer bound. */
+  private buffer(records: Array<Record<string, unknown>>, retry = false): void {
+    this.eventBatch = retry
+      ? [...records, ...this.eventBatch]
+      : [...this.eventBatch, ...records];
+    const overflow = this.eventBatch.length - this.config.maxBufferedEvents;
+    if (overflow > 0) {
+      this.eventBatch.splice(0, overflow);
+      this.droppedEvents += overflow;
+    }
+  }
+
   private startFlushTimer(): void {
     this.flushTimer = setInterval(() => {
       void this.flush();
     }, this.config.flushInterval);
+    this.flushTimer.unref?.();
   }
 
   /**
@@ -262,36 +290,21 @@ export class DatabaseAdapter {
 
 /**
  * Create a database adapter
- *
- * @param config - Adapter configuration
- * @returns Object with event handler and close function
- *
- * @example
- * ```typescript
- * const dbAdapter = createDatabaseAdapter({
- *   provider: myDatabaseProvider,
- *   eventsTable: 'pcl_events',
- *   batchSize: 50,
- *   flushInterval: 5000,
- *   filter: (event) => {
- *     // Only persist important events
- *     return event.type.includes('complete') || event.type.includes('error');
- *   }
- * });
- *
- * runtime.on(dbAdapter.handler);
- *
- * // Later, close the adapter
- * await dbAdapter.close();
- * ```
  */
 export function createDatabaseAdapter(config: DatabaseAdapterConfig): {
-  handler: RuntimeEventHandler;
-  close: () => Promise<void>;
+  readonly handler: RuntimeEventHandler;
+  /** Stops the flush timer and writes what is buffered. */
+  readonly close: () => Promise<void>;
+  /** Writes what is buffered now; failures keep the events for later. */
+  readonly flush: () => Promise<void>;
+  /** Events dropped because the backend stayed down past the buffer bound. */
+  readonly getDroppedEventCount: () => number;
 } {
   const adapter = new DatabaseAdapter(config);
   return {
     handler: adapter.getHandler(),
     close: () => adapter.close(),
+    flush: () => adapter.flush(),
+    getDroppedEventCount: () => adapter.getDroppedEventCount(),
   };
 }

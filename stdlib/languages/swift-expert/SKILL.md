@@ -7,6 +7,7 @@ description: >-
   platforms, or when the task involves Modern Swift Features, Basics and Optionals,
   Functions and Closures, or Structs and Classes.
 category: languages
+license: Apache-2.0
 tags: [swift, ios, macos, swiftui, combine, async-await, apple]
 allowed-tools:
   - Read

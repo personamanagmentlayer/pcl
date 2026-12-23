@@ -1,0 +1,26 @@
+@startuml
+!include <C4/C4_Container>
+LAYOUT_LEFT_RIGHT()
+AddRelTag("async", $lineStyle = DashedLine(), $legendText = "asynchronous message")
+
+title Containers — Shop: which deployable units, and how does an order flow?
+
+Person(customer, "Customer", "Buys products online")
+System_Boundary(shop, "Shop") {
+  Container(web, "Web App", "Next.js", "Catalogue, cart and checkout UI")
+  Container(api, "Orders API", "Go", "Validates and places orders")
+  ContainerDb(db, "Orders DB", "PostgreSQL", "Orders and order lines")
+  ContainerQueue(topic, "order-events topic", "Kafka", "OrderPlaced, OrderPaid")
+  Container(worker, "Fulfilment Worker", "Go", "Reserves stock, books shipping")
+}
+System_Ext(psp, "Payment provider", "Card payments")
+
+Rel(customer, web, "Browses and orders using", "HTTPS")
+Rel(web, api, "Places orders", "HTTPS/JSON")
+Rel(api, db, "Reads and writes orders", "SQL/TLS")
+Rel(api, psp, "Authorises payment", "HTTPS/REST")
+Rel(api, topic, "Publishes OrderPlaced", "Kafka/TLS", $tags = "async")
+Rel(worker, topic, "Consumes OrderPlaced", "Kafka/TLS", $tags = "async")
+
+SHOW_LEGEND()
+@enduml

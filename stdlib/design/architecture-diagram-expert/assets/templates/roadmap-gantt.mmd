@@ -1,0 +1,22 @@
+---
+title: Migration roadmap 2027 — monolith to services
+config:
+  look: classic
+  theme: default
+---
+gantt
+    accTitle: Migration roadmap 2027
+    accDescr: Four phases from strangler setup to monolith retirement, with two milestones.
+    dateFormat YYYY-MM-DD
+    axisFormat %b
+    section Foundation
+    Strangler gateway         :done, f1, 2027-01-04, 30d
+    Observability baseline    :active, f2, after f1, 21d
+    section Extract
+    Catalogue service         :e1, after f2, 45d
+    Orders service            :e2, after e1, 60d
+    Cutover orders            :milestone, m1, after e2, 0d
+    section Retire
+    Freeze monolith writes    :r1, after m1, 14d
+    Decommission monolith     :crit, r2, after r1, 30d
+    Monolith off              :milestone, m2, after r2, 0d

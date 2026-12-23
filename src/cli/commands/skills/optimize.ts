@@ -4,10 +4,11 @@
  * Optimize skills to reduce tokens and improve efficiency
  */
 
-import { readFile, writeFile } from 'fs/promises';
-import { parseSkillMd, toSkillMd } from '../../../skills/skill-loader';
-import { SkillCompiler } from '../../../skills/skill-compiler';
-import { formatError } from '../../utils/output';
+import { mkdir, readFile, writeFile } from 'fs/promises';
+import { dirname, resolve } from 'path';
+import { parseSkillMd, toSkillMd } from '../../../skills/skill-loader.js';
+import { SkillCompiler } from '../../../skills/skill-compiler.js';
+import { formatError } from '../../utils/output.js';
 
 export interface SkillOptimizeOptions {
   output?: string;
@@ -92,6 +93,7 @@ export async function skillOptimizeCommand(
       const optimizedContent = toSkillMd(optimized);
       const outputPath = output || filePath;
 
+      await mkdir(dirname(resolve(outputPath)), { recursive: true });
       await writeFile(outputPath, optimizedContent, 'utf-8');
 
       console.log(`\n✓ Optimized skill saved to: ${outputPath}`);
@@ -104,7 +106,11 @@ export async function skillOptimizeCommand(
       console.log('\n💡 Tips for further optimization:');
       console.log('  • Remove redundant examples');
       console.log('  • Simplify verbose instructions');
-      console.log('  • Use --aggressive flag for more aggressive optimization');
+      if (!aggressive) {
+        console.log(
+          '  • Run with --aggressive to drop Resources/Troubleshooting sections and cap examples at 3'
+        );
+      }
     }
   } catch (error) {
     console.error(
@@ -144,14 +150,9 @@ function optimizeSkill(skill: any, aggressive: boolean): any {
       ''
     );
 
-    // Condense bullet points
-    instructions = instructions.replace(
-      /\n- ([^\n]+)\n- ([^\n]+)\n- ([^\n]+)/g,
-      (match: string) => {
-        if (match.length > 200) return match; // Keep long lists
-        return match; // For now, keep as is
-      }
-    );
+    // A third rewrite stood here that replaced every bullet run with itself:
+    // both branches of its callback returned `match`. It was removed rather
+    // than left as a declared-but-inert transformation.
   }
 
   optimized.instructions = instructions;

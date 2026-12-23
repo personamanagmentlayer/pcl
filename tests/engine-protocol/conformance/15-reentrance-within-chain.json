@@ -1,0 +1,340 @@
+{
+  "format": "pcl.engine.v1.conformance",
+  "name": "re-entrance depth is exact along the within chain",
+  "description": "Every callback carries the host request that caused it (origin); a host request made inside a callback handler names that callback (within). Request 6, within callback 1 (origin 5, depth 0), is at depth 1 and admitted; its callback 2 carries origin 6. Request 7, within callback 2, is at depth 2: beyond maxReentrancyDepth 1, refused with REENTRANCE_DEPTH and counted under reentrance-depth. Both outer calls then complete.",
+  "conditions": ["P4"],
+  "exchange": [
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "engine/initialize",
+        "params": {
+          "protocol": "pcl.engine.v1",
+          "extensions": {
+            "providers": [
+              {
+                "kind": "host",
+                "key": "py",
+                "name": "python-host",
+                "capabilities": {
+                  "streaming": false,
+                  "toolCalling": true,
+                  "vision": false,
+                  "maxTokens": 1024,
+                  "maxContextWindow": 8192,
+                  "models": ["m1"],
+                  "modelNamespace": {
+                    "kind": "unconstrained",
+                    "why": "conformance test double"
+                  },
+                  "tokenEstimate": {
+                    "charsPerToken": 4
+                  }
+                }
+              }
+            ],
+            "capabilities": [],
+            "verifiers": [],
+            "resolvers": [],
+            "approvals": false,
+            "knowledgeStore": false,
+            "sharedBudget": false
+          },
+          "options": {},
+          "registries": {},
+          "bridge": {
+            "callbackTimeoutMs": {
+              "provider": 30000,
+              "capability": 30000,
+              "verifier": 120000,
+              "approval": 900000,
+              "knowledge": 5000,
+              "resolver": 5000,
+              "budget": 5000
+            },
+            "maxCallbacksInFlight": 8,
+            "maxRequestsInFlight": 8,
+            "maxReentrancyDepth": 1
+          },
+          "subscriptions": {
+            "events": "none",
+            "observations": false
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocol": "pcl.engine.v1",
+          "engine": {
+            "version": "26.2.2",
+            "node": "v26.8.1",
+            "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      },
+      "ignore": ["/result/engine"]
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "program/load",
+        "params": {
+          "source": {
+            "text": "persona Analyst {\n  intent: \"Summarize incidents\"\n  provider: py\n}\npersona Helper {\n  intent: \"Help\"\n  provider: py\n}\n",
+            "display": "app.pcl"
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+          "ok": true,
+          "files": [
+            {
+              "file": "app.pcl",
+              "errors": [],
+              "warnings": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "runtime/activate",
+        "params": {
+          "persona": "Analyst"
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {}
+      }
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "runtime/activate",
+        "params": {
+          "persona": "Helper"
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "result": {}
+      }
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "runtime/send",
+        "params": {
+          "target": "Analyst",
+          "text": "Summarize the incident"
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "host/provider.generate",
+        "origin": 5,
+        "params": {
+          "provider": "py",
+          "request": {
+            "prompt": "Summarize the incident",
+            "systemPrompt": "You are a persona with the following intent: Summarize incidents\n\nYour communication tone should be: formal\n\nBalance breadth and depth appropriately.\n\nUse an appropriate level of detail.",
+            "history": [],
+            "temperature": 0.7,
+            "maxTokens": 4096,
+            "metadata": {
+              "persona": "Analyst"
+            }
+          }
+        }
+      }
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "within": 1,
+        "method": "runtime/send",
+        "params": {
+          "target": "Helper",
+          "text": "Help me"
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "host/provider.generate",
+        "origin": 6,
+        "params": {
+          "provider": "py",
+          "request": {
+            "prompt": "Help me",
+            "systemPrompt": "You are a persona with the following intent: Help\n\nYour communication tone should be: formal\n\nBalance breadth and depth appropriately.\n\nUse an appropriate level of detail.",
+            "history": [],
+            "temperature": 0.7,
+            "maxTokens": 4096,
+            "metadata": {
+              "persona": "Helper"
+            }
+          }
+        }
+      }
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "within": 2,
+        "method": "runtime/activate",
+        "params": {
+          "persona": "Helper"
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "log",
+        "params": {
+          "level": "warn",
+          "reason": "reentrance-depth",
+          "id": 7,
+          "count": 1
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "error": {
+          "code": "REENTRANCE_DEPTH",
+          "message": "re-entrance depth 2 exceeds maxReentrancyDepth 1"
+        }
+      },
+      "ignore": ["/error/message"]
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+          "content": "Helped.",
+          "finishReason": "stop",
+          "usage": {
+            "promptTokens": 30,
+            "completionTokens": 4,
+            "totalTokens": 34
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "result": {
+          "id": "engine-chosen",
+          "personaId": "Helper",
+          "content": "Helped.",
+          "confidence": null,
+          "metadata": {
+            "tokensUsed": 34,
+            "usage": {
+              "promptTokens": 30,
+              "completionTokens": 4,
+              "totalTokens": 34
+            },
+            "duration": 0
+          },
+          "timestamp": "2026-12-19T00:00:00.000Z"
+        }
+      },
+      "ignore": ["/result/id", "/result/metadata/duration", "/result/timestamp"]
+    },
+    {
+      "from": "host",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "content": "Two incidents.",
+          "finishReason": "stop",
+          "usage": {
+            "promptTokens": 30,
+            "completionTokens": 4,
+            "totalTokens": 34
+          }
+        }
+      }
+    },
+    {
+      "from": "engine",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "result": {
+          "id": "engine-chosen",
+          "personaId": "Analyst",
+          "content": "Two incidents.",
+          "confidence": null,
+          "metadata": {
+            "tokensUsed": 34,
+            "usage": {
+              "promptTokens": 30,
+              "completionTokens": 4,
+              "totalTokens": 34
+            },
+            "duration": 0
+          },
+          "timestamp": "2026-12-19T00:00:00.000Z"
+        }
+      },
+      "ignore": ["/result/id", "/result/metadata/duration", "/result/timestamp"]
+    }
+  ]
+}

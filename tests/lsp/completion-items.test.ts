@@ -4,10 +4,19 @@
  * Tests keyword, snippet, property, symbol, and enum completions
  */
 
+import { InsertTextFormat } from 'vscode-languageserver/node.js';
 import type {
   CompletionContext,
   SymbolInfo,
 } from '../../src/lsp/completion-types';
+import {
+  DEPTH_LEVELS,
+  MERGE_MODES,
+  OUTPUT_FORMATS,
+  PERSONA_TIERS,
+  TONES,
+  VERBOSITY_LEVELS,
+} from '../../src/types';
 import {
   generateEnumCompletions,
   generateKeywordCompletions,
@@ -16,6 +25,23 @@ import {
   generateSymbolCompletions,
   getPropertyValueCompletions,
 } from '../../src/lsp/completion-items';
+
+/**
+ * A completion item's documentation as the structured form.
+ *
+ * `documentation` is `string | MarkupContent`: reading `.kind` off the union
+ * compiled nowhere, and on a plain string it would have been `undefined`.
+ */
+function asMarkup(
+  documentation: string | { kind: string; value: string } | undefined
+): { kind: string; value: string } {
+  if (documentation === undefined || typeof documentation === 'string') {
+    throw new Error(
+      `Expected structured documentation, got ${JSON.stringify(documentation)}`
+    );
+  }
+  return documentation;
+}
 
 describe('Completion Items Generator', () => {
   describe('generateKeywordCompletions', () => {
@@ -73,7 +99,7 @@ describe('Completion Items Generator', () => {
       const personaItem = items.find((item) => item.label === 'persona');
       expect(personaItem).toBeDefined();
       expect(personaItem?.documentation).toBeDefined();
-      expect(personaItem?.documentation?.kind).toBe('markdown');
+      expect(asMarkup(personaItem?.documentation).kind).toBe('markdown');
     });
 
     it('should set high priority sort text for keywords', () => {
@@ -99,7 +125,8 @@ describe('Completion Items Generator', () => {
 
       const labels = items.map((item) => item.label);
       expect(labels).toContain('pub');
-      expect(labels).toContain('priv');
+      // Refused by the analyzer (E_SEMANTIC_106): not offered.
+      expect(labels).not.toContain('priv');
     });
 
     it('should include type keywords', () => {
@@ -173,8 +200,8 @@ describe('Completion Items Generator', () => {
 
       expect(items.length).toBeGreaterThan(0);
       const labels = items.map((item) => item.label);
-      expect(labels).toContain('config');
-      expect(labels).toContain('prompts');
+      expect(labels).toContain('settings');
+      expect(labels).toContain('intent');
     });
 
     it('should set snippet insert text format', () => {
@@ -289,10 +316,12 @@ describe('Completion Items Generator', () => {
 
       expect(items.length).toBeGreaterThan(0);
       const labels = items.map((item) => item.label);
+      expect(labels).toContain('intent');
+      expect(labels).toContain('tier');
       expect(labels).toContain('name');
       expect(labels).toContain('version');
-      expect(labels).toContain('config');
-      expect(labels).toContain('prompts');
+      expect(labels).not.toContain('config');
+      expect(labels).not.toContain('prompts');
       expect(labels).toContain('skills');
     });
 
@@ -351,9 +380,60 @@ describe('Completion Items Generator', () => {
 
       const items = generatePropertyCompletions(context);
 
+      // memory, share and cache are routed by the parser on a brace or a call;
+      // `memory: ` would be a property nothing reads, so they are snippets.
+      // `retrieval` likewise (ADR-066): a block, refused as `retrieval: `.
+      // `meta` too (ADR-085): `meta: ` is refused as a value.
+      const routed = new Set(['memory', 'share', 'retrieval', 'meta', 'cache']);
       items.forEach((item) => {
-        expect(item.insertText).toMatch(/:\s*$/);
+        if (routed.has(item.label)) {
+          expect(item.insertTextFormat).toBe(InsertTextFormat.Snippet);
+          expect(item.insertText).toMatch(
+            item.label === 'cache'
+              ? /^cache: exact\(/
+              : /^(memory|share|retrieval|meta) \{\n/
+          );
+        } else {
+          expect(item.insertTextFormat).toBe(InsertTextFormat.PlainText);
+          expect(item.insertText).toMatch(/:\s*$/);
+        }
       });
+      expect(items.filter((item) => routed.has(item.label))).toHaveLength(5);
+    });
+
+    it('inserts a non-persona member in its own form, never a persona one', () => {
+      // The persona snippets are persona members: a team or workflow has no
+      // memory. A clause written as a block or a list completes as one —
+      // `delegate: ` or `verify: ` would be a property, refused
+      // (E_SEMANTIC_139, E_SEMANTIC_140); tests/lsp/snippets-compile.test.ts
+      // analyzes each.
+      const blocks: Record<string, readonly string[]> = {
+        team: ['members', 'delegate', 'weights'],
+        workflow: [],
+        skill: [
+          'items',
+          'tools',
+          'dependencies',
+          'examples',
+          'constraints',
+          'verify',
+        ],
+      };
+      for (const declarationType of ['team', 'workflow', 'skill']) {
+        for (const item of generatePropertyCompletions({
+          lineText: '  ',
+          declarationType,
+          insideBlock: true,
+        })) {
+          expect(item.insertText).not.toMatch(/^(memory|share|cache)\b/);
+          if (blocks[declarationType]!.includes(item.label)) {
+            expect(item.insertTextFormat).toBe(InsertTextFormat.Snippet);
+            expect(item.insertText).toMatch(new RegExp(`^${item.label}\\b`));
+          } else {
+            expect(item.insertText).toBe(`${item.label}: `);
+          }
+        }
+      }
     });
 
     it('should set property completion kind', () => {
@@ -384,20 +464,16 @@ describe('Completion Items Generator', () => {
       });
     });
 
-    it('should handle config properties', () => {
+    it('offers nothing inside a declaration the grammar does not have', () => {
+      // `config Name { }` answers E_PARSE_001; a `config` property list was
+      // offering the members of a block that cannot be written.
       const context: CompletionContext = {
         lineText: '  ',
         declarationType: 'config',
         insideBlock: true,
       };
 
-      const items = generatePropertyCompletions(context);
-
-      const labels = items.map((item) => item.label);
-      expect(labels).toContain('model');
-      expect(labels).toContain('temperature');
-      expect(labels).toContain('max_tokens');
-      expect(labels).toContain('thinking_style');
+      expect(generatePropertyCompletions(context)).toEqual([]);
     });
 
     it('should handle metadata properties', () => {
@@ -595,43 +671,40 @@ describe('Completion Items Generator', () => {
   });
 
   describe('getPropertyValueCompletions', () => {
-    it('should return merge strategy completions', () => {
+    it('offers the merge modes of the language, not a list of its own', () => {
       const items = getPropertyValueCompletions('merge');
 
-      expect(items.length).toBeGreaterThan(0);
-      const labels = items.map((i) => i.label);
-      expect(labels).toContain('Primary');
-      expect(labels).toContain('Consensus');
-      expect(labels).toContain('Voting');
+      expect(items.map((i) => i.label)).toEqual([...MERGE_MODES]);
     });
 
-    it('should return model name completions', () => {
-      const items = getPropertyValueCompletions('model');
-
-      expect(items.length).toBeGreaterThan(0);
-      const labels = items.map((i) => i.label);
-      expect(labels).toContain('claude-sonnet-4');
-      expect(labels).toContain('gpt-4');
+    it('offers each closed persona vocabulary verbatim', () => {
+      // Equality, not containment: a value added to `src/types` and not
+      // reaching completion fails here, and so does one offered that the
+      // analyzer would refuse.
+      expect(getPropertyValueCompletions('tone').map((i) => i.label)).toEqual([
+        ...TONES,
+      ]);
+      expect(getPropertyValueCompletions('depth').map((i) => i.label)).toEqual([
+        ...DEPTH_LEVELS,
+      ]);
+      expect(
+        getPropertyValueCompletions('verbosity').map((i) => i.label)
+      ).toEqual([...VERBOSITY_LEVELS]);
+      expect(
+        getPropertyValueCompletions('output_format').map((i) => i.label)
+      ).toEqual([...OUTPUT_FORMATS]);
+      expect(getPropertyValueCompletions('tier').map((i) => i.label)).toEqual([
+        ...PERSONA_TIERS,
+      ]);
     });
 
-    it('should return thinking style completions', () => {
-      const items = getPropertyValueCompletions('thinking_style');
-
-      expect(items.length).toBeGreaterThan(0);
-      const labels = items.map((i) => i.label);
-      expect(labels).toContain('analytical');
-      expect(labels).toContain('creative');
-      expect(labels).toContain('practical');
-    });
-
-    it('should return response format completions', () => {
-      const items = getPropertyValueCompletions('response_format');
-
-      expect(items.length).toBeGreaterThan(0);
-      const labels = items.map((i) => i.label);
-      expect(labels).toContain('text');
-      expect(labels).toContain('json');
-      expect(labels).toContain('markdown');
+    it('offers nothing for the properties of a block PCL never had', () => {
+      // `model`, `thinking_style` and `response_format` used to be the only
+      // properties with value completion besides `merge`. The analyzer answers
+      // E_SEMANTIC_021 for all three: not read by the runtime, not published.
+      expect(getPropertyValueCompletions('model')).toEqual([]);
+      expect(getPropertyValueCompletions('thinking_style')).toEqual([]);
+      expect(getPropertyValueCompletions('response_format')).toEqual([]);
     });
 
     it('should return empty array for unknown property', () => {

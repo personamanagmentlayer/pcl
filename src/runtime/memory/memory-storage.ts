@@ -1,15 +1,34 @@
 /**
  * ═══════════════════════════════════════════════════════════════════════════════
- * PCL — PERSONA CONTROL LANGUAGE
- * Long-Term Memory Storage
- * Phase 2.3: Context & Memory
+ * PCL — long-term memory: a persona's judgements, kept only when declared
  * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * ADR-020 D8. What a persona remembers (`remember`, `setContext`) outlives the
+ * process only under `memory { store: disk(retain: 30d) }`. This class is the
+ * index and the retention rule; where the bytes go is a `MemoryPersistence`
+ * (`DiskMemoryPersistence` — confined, `0600`, AES-256-GCM).
+ *
+ * Changed from the module it replaces, each for a stated reason:
+ *
+ *   - **No default persistence.** It wrote `./.pcl/memory` unless told not to
+ *     — "never on by default" (2026-10-11). Without a persistence, nothing
+ *     leaves the process.
+ *   - **Retention applied on read, and purged.** An expired entry is never
+ *     returned, even before a purge ran; `purgeExpired` deletes it from disk.
+ *   - **No decay timer.** A `setInterval` nobody cleared (a leak per
+ *     instance) rescaled importance on the wall clock — what a persona recalls
+ *     changed with the time of day. Retention is the bound; nothing else ages.
+ *   - **No swallowed errors.** A save or load that failed was logged and
+ *     ignored, so a persona ran with an empty memory and overwrote its file
+ *     on the next save. Every failure now throws.
+ *   - **No gzip.** Compression before encryption adds nothing a reader needs
+ *     and a format to keep.
+ *
+ * @module @pcl/runtime/memory/memory-storage
  */
 
 import { randomUUID } from 'node:crypto';
-import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import type { MemoryPersistence } from './disk-persistence.js';
 import type {
   MemoryEntry,
   MemoryQuery,
@@ -18,37 +37,20 @@ import type {
 } from './types.js';
 import { DEFAULT_MEMORY_STORAGE_CONFIG } from './types.js';
 
-/**
- * Long-term memory storage for personas
- * Persistent learning across sessions with importance decay
- */
 export class MemoryStorage {
   private readonly config: MemoryStorageConfig;
-  private readonly memories: Map<string, Map<string, MemoryEntry>>; // personaId -> memoryId -> entry
-  private lastDecay: number;
+  private readonly memories = new Map<string, Map<string, MemoryEntry>>();
+  private readonly loaded = new Set<string>();
 
-  constructor(config: Partial<MemoryStorageConfig> = {}) {
-    this.config = {
-      ...DEFAULT_MEMORY_STORAGE_CONFIG,
-      ...config,
-    } as MemoryStorageConfig;
-    this.memories = new Map();
-    this.lastDecay = Date.now();
-
-    // Load existing memories from disk
-    if (this.config.persistToDisk && this.config.diskPath) {
-      this.loadFromDisk();
-    }
-
-    // Start decay timer if enabled
-    if (this.config.importanceDecay) {
-      this.startDecayTimer();
-    }
+  constructor(
+    config: Partial<MemoryStorageConfig> = {},
+    private readonly persistence: MemoryPersistence | null = null,
+    /** The clock retention is measured against; injectable for tests. */
+    private readonly now: () => number = Date.now
+  ) {
+    this.config = { ...DEFAULT_MEMORY_STORAGE_CONFIG, ...config };
   }
 
-  /**
-   * Store a new memory entry
-   */
   store(
     entry: Omit<
       MemoryEntry,
@@ -58,219 +60,141 @@ export class MemoryStorage {
     if (!this.config.enabled) {
       throw new Error('Memory storage is disabled');
     }
-
+    const at = this.now();
     const memoryEntry: MemoryEntry = {
       ...entry,
       id: randomUUID(),
-      timestamp: Date.now(),
+      timestamp: at,
       accessCount: 0,
-      lastAccessed: Date.now(),
+      lastAccessed: at,
     };
-
-    // Get or create persona memory map
-    let personaMemories = this.memories.get(entry.personaId);
-    if (!personaMemories) {
-      personaMemories = new Map();
-      this.memories.set(entry.personaId, personaMemories);
-    }
-
-    // Add memory entry
-    personaMemories.set(memoryEntry.id, memoryEntry);
-
-    // Enforce max entries limit
-    if (personaMemories.size > this.config.maxEntries) {
-      this.evictLeastImportant(entry.personaId);
-    }
-
-    // Persist to disk if enabled
-    if (this.config.persistToDisk) {
-      this.saveToDisk(entry.personaId);
-    }
-
+    this.commit(entry.personaId, (memories) => {
+      memories.set(memoryEntry.id, memoryEntry);
+      if (memories.size > this.config.maxEntries) {
+        this.evictLeastImportant(memories);
+      }
+    });
     return memoryEntry;
   }
 
-  /**
-   * Retrieve memories matching query criteria
-   */
   retrieve(query: MemoryQuery): MemoryEntry[] {
-    if (!this.config.enabled) {
-      return [];
-    }
+    if (!this.config.enabled) return [];
 
-    let results: MemoryEntry[] = [];
-
-    // Filter by persona
-    const personaIds = query.personaId
+    const personas = query.personaId
       ? [query.personaId]
       : Array.from(this.memories.keys());
-
-    for (const personaId of personaIds) {
-      const personaMemories = this.memories.get(personaId);
-      if (!personaMemories) continue;
-
-      for (const entry of Array.from(personaMemories.values())) {
-        // Apply filters
+    let results: MemoryEntry[] = [];
+    for (const persona of personas) {
+      for (const entry of this.personaMemories(persona).values()) {
+        // Retention applies on read: an expired entry is gone for every
+        // reader, whether or not a purge has run yet.
+        if (this.expired(entry)) continue;
         if (query.type) {
           const types = Array.isArray(query.type) ? query.type : [query.type];
           if (!types.includes(entry.type)) continue;
         }
-
-        if (query.tags && query.tags.length > 0) {
-          const hasMatchingTag = query.tags.some((tag) =>
-            entry.tags.includes(tag)
-          );
-          if (!hasMatchingTag) continue;
+        if (
+          query.tags &&
+          query.tags.length > 0 &&
+          !query.tags.some((t) => entry.tags.includes(t))
+        ) {
+          continue;
         }
-
         if (
           query.minImportance !== undefined &&
           entry.importance < query.minImportance
         ) {
           continue;
         }
-
-        if (query.timeRange) {
-          if (
-            entry.timestamp < query.timeRange.start ||
-            entry.timestamp > query.timeRange.end
-          ) {
-            continue;
-          }
+        if (
+          query.timeRange &&
+          (entry.timestamp < query.timeRange.start ||
+            entry.timestamp > query.timeRange.end)
+        ) {
+          continue;
         }
-
         results.push(entry);
       }
     }
 
-    // Sort results
-    const sortBy = query.sortBy || 'timestamp';
-    const sortOrder = query.sortOrder || 'desc';
+    const sortBy = query.sortBy ?? 'timestamp';
+    const order = query.sortOrder === 'asc' ? 1 : -1;
+    results.sort((a, b) => (a[sortBy] - b[sortBy]) * order);
+    if (query.limit) results = results.slice(0, query.limit);
 
-    results.sort((a, b) => {
-      let comparison = 0;
-      switch (sortBy) {
-        case 'timestamp':
-          comparison = a.timestamp - b.timestamp;
-          break;
-        case 'importance':
-          comparison = a.importance - b.importance;
-          break;
-        case 'accessCount':
-          comparison = a.accessCount - b.accessCount;
-          break;
-        case 'lastAccessed':
-          comparison = a.lastAccessed - b.lastAccessed;
-          break;
-      }
-      return sortOrder === 'asc' ? comparison : -comparison;
-    });
-
-    // Apply limit
-    if (query.limit) {
-      results = results.slice(0, query.limit);
-    }
-
-    // Update access counts and timestamps
+    const at = this.now();
     for (const entry of results) {
       entry.accessCount++;
-      entry.lastAccessed = Date.now();
+      entry.lastAccessed = at;
     }
-
     return results;
   }
 
-  /**
-   * Update an existing memory entry
-   */
   update(
     memoryId: string,
     personaId: string,
     updates: Partial<MemoryEntry>
   ): boolean {
-    const personaMemories = this.memories.get(personaId);
-    if (!personaMemories) return false;
+    const entry = this.personaMemories(personaId).get(memoryId);
+    if (!entry || this.expired(entry)) return false;
+    this.commit(personaId, () => {
+      Object.assign(entry, updates, {
+        id: entry.id,
+        personaId: entry.personaId,
+      });
+    });
+    return true;
+  }
 
-    const entry = personaMemories.get(memoryId);
-    if (!entry) return false;
-
-    // Apply updates
-    Object.assign(entry, updates);
-
-    // Persist to disk if enabled
-    if (this.config.persistToDisk) {
-      this.saveToDisk(personaId);
-    }
-
+  delete(memoryId: string, personaId: string): boolean {
+    if (!this.personaMemories(personaId).has(memoryId)) return false;
+    this.commit(personaId, (memories) => memories.delete(memoryId));
     return true;
   }
 
   /**
-   * Delete a memory entry
-   */
-  delete(memoryId: string, personaId: string): boolean {
-    const personaMemories = this.memories.get(personaId);
-    if (!personaMemories) return false;
-
-    const deleted = personaMemories.delete(memoryId);
-
-    // Persist to disk if enabled
-    if (deleted && this.config.persistToDisk) {
-      this.saveToDisk(personaId);
-    }
-
-    return deleted;
-  }
-
-  /**
-   * Clear all memories for a persona
+   * Erases one persona: file, then memory (GDPR art. 17). The file goes
+   * first: an erasure that fails leaves both, never a memory that looks
+   * erased while the next process reloads it.
    */
   clearPersona(personaId: string): void {
+    this.persistence?.remove(personaId);
     this.memories.delete(personaId);
-
-    // Remove disk file if exists
-    if (this.config.persistToDisk && this.config.diskPath) {
-      const filePath = join(this.config.diskPath, `${personaId}.json.gz`);
-      if (existsSync(filePath)) {
-        try {
-          const fs = require('node:fs');
-          fs.unlinkSync(filePath);
-        } catch {
-          // Ignore errors during cleanup
-        }
-      }
-    }
+    this.loaded.add(personaId);
   }
 
-  /**
-   * Clear all memories
-   */
+  /** Erases every persona this storage holds or has loaded. */
   clearAll(): void {
-    this.memories.clear();
-
-    // Clear disk storage if exists
-    if (
-      this.config.persistToDisk &&
-      this.config.diskPath &&
-      existsSync(this.config.diskPath)
-    ) {
-      try {
-        const fs = require('node:fs');
-        fs.rmSync(this.config.diskPath, { recursive: true, force: true });
-      } catch {
-        // Ignore errors during cleanup
-      }
+    for (const persona of new Set([...this.memories.keys(), ...this.loaded])) {
+      this.clearPersona(persona);
     }
   }
 
   /**
-   * Get statistics for a persona's memories
+   * Deletes what retention says is gone, in memory and on disk. Returns how
+   * many entries went.
    */
-  getStats(personaId: string): MemoryStats | null {
-    const personaMemories = this.memories.get(personaId);
-    if (!personaMemories || personaMemories.size === 0) return null;
+  purgeExpired(personaId?: string): number {
+    const personas = personaId ? [personaId] : Array.from(this.memories.keys());
+    let removed = 0;
+    for (const persona of personas) {
+      const expired = Array.from(this.personaMemories(persona).values())
+        .filter((entry) => this.expired(entry))
+        .map((entry) => entry.id);
+      if (expired.length === 0) continue;
+      this.commit(persona, (memories) => {
+        for (const id of expired) memories.delete(id);
+      });
+      removed += expired.length;
+    }
+    return removed;
+  }
 
-    const entries = Array.from(personaMemories.values());
+  getStats(personaId: string): MemoryStats | null {
+    const entries = Array.from(this.personaMemories(personaId).values()).filter(
+      (entry) => !this.expired(entry)
+    );
+    if (entries.length === 0) return null;
     const entriesByType: Record<MemoryEntry['type'], number> = {
       fact: 0,
       preference: 0,
@@ -278,188 +202,82 @@ export class MemoryStorage {
       conversation: 0,
       feedback: 0,
     };
-
-    let totalImportance = 0;
-    let totalAccessCount = 0;
-    let oldestTimestamp = Infinity;
-    let newestTimestamp = 0;
-
+    let importance = 0;
+    let accesses = 0;
     for (const entry of entries) {
       entriesByType[entry.type]++;
-      totalImportance += entry.importance;
-      totalAccessCount += entry.accessCount;
-      oldestTimestamp = Math.min(oldestTimestamp, entry.timestamp);
-      newestTimestamp = Math.max(newestTimestamp, entry.timestamp);
+      importance += entry.importance;
+      accesses += entry.accessCount;
     }
-
     return {
       totalEntries: entries.length,
       entriesByType,
       totalSize: JSON.stringify(entries).length,
-      oldestEntry: oldestTimestamp,
-      newestEntry: newestTimestamp,
-      avgImportance: totalImportance / entries.length,
-      avgAccessCount: totalAccessCount / entries.length,
+      oldestEntry: Math.min(...entries.map((e) => e.timestamp)),
+      newestEntry: Math.max(...entries.map((e) => e.timestamp)),
+      avgImportance: importance / entries.length,
+      avgAccessCount: accesses / entries.length,
     };
   }
 
-  /**
-   * Apply importance decay to all memories
-   */
-  private applyDecay(): void {
-    if (!this.config.importanceDecay) return;
+  private expired(entry: MemoryEntry): boolean {
+    return (
+      this.config.ttl > 0 && entry.timestamp < this.now() - this.config.ttl
+    );
+  }
 
-    const now = Date.now();
-    const daysSinceLastDecay = (now - this.lastDecay) / (24 * 60 * 60 * 1000);
-    const decayFactor = Math.pow(this.config.decayRate, daysSinceLastDecay);
-
-    for (const personaMemories of Array.from(this.memories.values())) {
-      for (const entry of Array.from(personaMemories.values())) {
-        entry.importance *= decayFactor;
-
-        // Remove entries below minimum importance threshold (0.01)
-        if (entry.importance < 0.01) {
-          personaMemories.delete(entry.id);
-        }
+  /** A persona's entries, loaded from persistence the first time. */
+  private personaMemories(persona: string): Map<string, MemoryEntry> {
+    let memories = this.memories.get(persona);
+    if (memories) return memories;
+    memories = new Map();
+    if (this.persistence && !this.loaded.has(persona)) {
+      for (const entry of this.persistence.load(persona)) {
+        memories.set(entry.id, entry);
       }
     }
+    this.loaded.add(persona);
+    this.memories.set(persona, memories);
+    return memories;
+  }
 
-    this.lastDecay = now;
-
-    // Persist all changes to disk
-    if (this.config.persistToDisk) {
-      for (const personaId of Array.from(this.memories.keys())) {
-        this.saveToDisk(personaId);
-      }
+  /**
+   * Applies one change to a persona's entries and persists it, or neither: a
+   * save that throws restores the entries as they were, so this process never
+   * recalls what the disk does not hold.
+   */
+  private commit(
+    persona: string,
+    change: (memories: Map<string, MemoryEntry>) => void
+  ): void {
+    const memories = this.personaMemories(persona);
+    if (!this.persistence) {
+      change(memories);
+      return;
     }
-  }
-
-  /**
-   * Start decay timer (runs daily)
-   */
-  private startDecayTimer(): void {
-    setInterval(
-      () => {
-        this.applyDecay();
-      },
-      24 * 60 * 60 * 1000
-    ); // Run every 24 hours
-  }
-
-  /**
-   * Evict least important memories to stay under max entries limit
-   */
-  private evictLeastImportant(personaId: string): void {
-    const personaMemories = this.memories.get(personaId);
-    if (!personaMemories) return;
-
-    const entries = Array.from(personaMemories.values());
-    entries.sort((a, b) => a.importance - b.importance);
-
-    // Remove bottom 10% to avoid frequent evictions
-    const toRemove = Math.ceil(entries.length * 0.1);
-    for (let i = 0; i < toRemove; i++) {
-      personaMemories.delete(entries[i].id);
-    }
-  }
-
-  /**
-   * Save persona memories to disk
-   */
-  private saveToDisk(personaId: string): void {
-    if (!this.config.diskPath) return;
-
-    const personaMemories = this.memories.get(personaId);
-    if (!personaMemories) return;
-
+    const before = Array.from(memories.values(), (entry) => ({
+      ...entry,
+      metadata: { ...entry.metadata },
+      tags: [...entry.tags],
+    }));
+    change(memories);
     try {
-      // Ensure directory exists
-      if (!existsSync(this.config.diskPath)) {
-        mkdirSync(this.config.diskPath, { recursive: true });
-      }
-
-      const filePath = join(
-        this.config.diskPath,
-        `${personaId}.json${this.config.compressionEnabled ? '.gz' : ''}`
+      this.persistence.save(
+        persona,
+        Array.from(memories.values()).filter((entry) => !this.expired(entry))
       );
-      const data = JSON.stringify(Array.from(personaMemories.values()));
-
-      if (this.config.compressionEnabled) {
-        const compressed = gzipSync(Buffer.from(data, 'utf-8'));
-        writeFileSync(filePath, compressed);
-      } else {
-        writeFileSync(filePath, data, 'utf-8');
-      }
     } catch (error) {
-      console.error(`Failed to save memories for persona ${personaId}:`, error);
+      memories.clear();
+      for (const entry of before) memories.set(entry.id, entry);
+      throw error;
     }
   }
 
-  /**
-   * Load all memories from disk
-   */
-  private loadFromDisk(): void {
-    if (!this.config.diskPath || !existsSync(this.config.diskPath)) return;
-
-    try {
-      const fs = require('node:fs');
-      const files = fs.readdirSync(this.config.diskPath);
-
-      for (const file of files) {
-        if (!file.endsWith('.json') && !file.endsWith('.json.gz')) continue;
-
-        const personaId = file.replace(/\.json(\.gz)?$/, '');
-        const filePath = join(this.config.diskPath, file);
-
-        try {
-          let data: string;
-
-          if (file.endsWith('.gz')) {
-            const compressed = readFileSync(filePath);
-            data = gunzipSync(compressed).toString('utf-8');
-          } else {
-            data = readFileSync(filePath, 'utf-8');
-          }
-
-          const entries: MemoryEntry[] = JSON.parse(data);
-          const personaMemories = new Map<string, MemoryEntry>();
-
-          for (const entry of entries) {
-            personaMemories.set(entry.id, entry);
-          }
-
-          this.memories.set(personaId, personaMemories);
-        } catch (error) {
-          console.error(`Failed to load memories from ${file}:`, error);
-        }
-      }
-    } catch (error) {
-      console.error('Failed to load memories from disk:', error);
-    }
-  }
-
-  /**
-   * Clean up expired memories based on TTL
-   */
-  cleanupExpired(): void {
-    if (this.config.ttl === 0) return; // No expiration
-
-    const now = Date.now();
-    const expirationTime = now - this.config.ttl;
-
-    for (const [personaId, personaMemories] of Array.from(
-      this.memories.entries()
-    )) {
-      for (const [memoryId, entry] of Array.from(personaMemories.entries())) {
-        if (entry.timestamp < expirationTime) {
-          personaMemories.delete(memoryId);
-        }
-      }
-
-      // Persist changes if any deletions occurred
-      if (this.config.persistToDisk) {
-        this.saveToDisk(personaId);
-      }
-    }
+  private evictLeastImportant(memories: Map<string, MemoryEntry>): void {
+    const entries = Array.from(memories.values()).sort(
+      (a, b) => a.importance - b.importance || a.timestamp - b.timestamp
+    );
+    const toRemove = Math.ceil(entries.length * 0.1);
+    for (let i = 0; i < toRemove; i++) memories.delete(entries[i]!.id);
   }
 }

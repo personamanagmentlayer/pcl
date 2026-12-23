@@ -5,6 +5,7 @@
  * and distributed tracing capabilities.
  */
 
+import { packageVersion } from '../../src/package-version';
 import {
   TracingInstrumentation,
   getTracingInstrumentation,
@@ -137,12 +138,18 @@ describe('TracingInstrumentation', () => {
   describe('Constructor', () => {
     it('should create instrumentation with default tracer name', () => {
       const defaultInstr = new TracingInstrumentation();
-      expect(trace.getTracer).toHaveBeenCalledWith('pcl-runtime', '1.0.0');
+      expect(trace.getTracer).toHaveBeenCalledWith(
+        'pcl-runtime',
+        packageVersion()
+      );
     });
 
     it('should create instrumentation with custom tracer name', () => {
       const customInstr = new TracingInstrumentation('custom-tracer');
-      expect(trace.getTracer).toHaveBeenCalledWith('custom-tracer', '1.0.0');
+      expect(trace.getTracer).toHaveBeenCalledWith(
+        'custom-tracer',
+        packageVersion()
+      );
     });
   });
 
@@ -877,13 +884,19 @@ describe('Global Tracing Functions', () => {
     it('should create new instance with default name', () => {
       const instr = createTracingInstrumentation();
       expect(instr).toBeInstanceOf(TracingInstrumentation);
-      expect(trace.getTracer).toHaveBeenCalledWith('pcl-runtime', '1.0.0');
+      expect(trace.getTracer).toHaveBeenCalledWith(
+        'pcl-runtime',
+        packageVersion()
+      );
     });
 
     it('should create new instance with custom name', () => {
       const instr = createTracingInstrumentation('custom-tracer');
       expect(instr).toBeInstanceOf(TracingInstrumentation);
-      expect(trace.getTracer).toHaveBeenCalledWith('custom-tracer', '1.0.0');
+      expect(trace.getTracer).toHaveBeenCalledWith(
+        'custom-tracer',
+        packageVersion()
+      );
     });
 
     it('should create independent instances', () => {

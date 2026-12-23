@@ -1,682 +1,890 @@
 # Events API Reference
 
-> **Status**: Proposed (Phase 2 Implementation)
-> **Last Updated**: 2026-01-17
+> **Status**: Implemented
+> **Last Updated**: 2026-10-18
 
-Complete reference for PCL Runtime event system.
+Complete reference for the PCL Runtime event system: the `RuntimeEvent` union
+actually emitted by `Runtime`, how handlers are dispatched, the optional
+`EventEmitter` utility, the
+built-in loggers, and the analytics/error-tracking/database adapters.
+
+This document only describes behavior found in
+`src/runtime/index.ts` and `src/runtime/events/**`. For the semantics of
+governed-execution events (gates, retries, escalation, fallback, iteration
+limits) in the context of running a workflow, see
+[Governed Execution](../guides/GOVERNED-EXECUTION.md#running-a-workflow),
+which this reference links to rather than duplicates.
 
 ---
 
 ## Table of Contents
 
 1. [Overview](#overview)
-2. [Event Emitter API](#event-emitter-api)
-3. [Persona Events](#persona-events)
-4. [Workflow Events](#workflow-events)
-5. [LLM Events](#llm-events)
-6. [Event Data Types](#event-data-types)
+2. [The `RuntimeEvent` union](#the-runtimeevent-union)
+3. [Event summaries (`describeRuntimeEvent`)](#event-summaries-describeruntimeevent)
+4. [Core types](#core-types)
+5. [`EventEmitter`](#eventemitter)
+6. [`dispatchRuntimeEvent`](#dispatchruntimeevent)
+7. [Loggers](#loggers)
+8. [Adapters](#adapters)
+9. [Data minimization](#data-minimization)
+10. [Migration from the previous event names](#migration-from-the-previous-event-names)
 
 ---
 
 ## Overview
 
-The PCL Runtime extends Node.js `EventEmitter` to provide lifecycle hooks for observability, logging, analytics, and integration.
+`Runtime` (from `src/runtime/index.ts`) emits a single, closed union of
+events — `RuntimeEvent` — to the handlers registered with `runtime.on()`. There is no
+`EventEmitter`-style string/args API (`runtime.on('name', (...args) => …)`);
+handlers always receive one fully-typed event object.
 
 ```typescript
-import { PCLRuntime } from '@pcl/sdk';
-
-const runtime = new PCLRuntime();
-
-// Subscribe to events
-runtime.on('persona:before', (persona, query) => {
-  console.log(`Executing: ${persona.id}`);
-});
-
-// Execute personas, workflows, etc.
-await runtime.execute('ARCHI', 'Design system');
-```
-
----
-
-## Event Emitter API
-
-### `on(event, listener)`
-
-Subscribes to an event. Listener is called every time the event is emitted.
-
-```typescript
-runtime.on(event: string, listener: (...args: any[]) => void): this
-```
-
-**Example**:
-
-```typescript
-runtime.on('persona:before', (persona, query) => {
-  console.log(`Starting ${persona.id}`);
-});
-```
-
-**Returns**: The runtime instance (for chaining).
-
----
-
-### `once(event, listener)`
-
-Subscribes to an event, but automatically unsubscribes after first emission.
-
-```typescript
-runtime.once(event: string, listener: (...args: any[]) => void): this
-```
-
-**Example**:
-
-```typescript
-runtime.once('workflow:complete', (workflow, result) => {
-  console.log('First workflow completed!');
-});
-```
-
-**Returns**: The runtime instance (for chaining).
-
----
-
-### `off(event, listener)`
-
-Unsubscribes a listener from an event.
-
-```typescript
-runtime.off(event: string, listener: (...args: any[]) => void): this
-```
-
-**Example**:
-
-```typescript
-const listener = (persona) => console.log(persona.id);
-runtime.on('persona:before', listener);
-
-// Later...
-runtime.off('persona:before', listener);
-```
-
-**Returns**: The runtime instance (for chaining).
-
----
-
-### `removeAllListeners(event?)`
-
-Removes all listeners for a specific event, or all listeners if no event specified.
-
-```typescript
-runtime.removeAllListeners(event?: string): this
-```
-
-**Example**:
-
-```typescript
-// Remove all 'persona:before' listeners
-runtime.removeAllListeners('persona:before');
-
-// Remove ALL listeners
-runtime.removeAllListeners();
-```
-
-**Returns**: The runtime instance (for chaining).
-
----
-
-### `emit(event, ...args)`
-
-Emits an event (typically called internally by the runtime).
-
-```typescript
-runtime.emit(event: string, ...args: any[]): boolean
-```
-
-**Returns**: `true` if event had listeners, `false` otherwise.
-
----
-
-### `listenerCount(event)`
-
-Returns the number of listeners for a specific event.
-
-```typescript
-runtime.listenerCount(event: string): number
-```
-
-**Example**:
-
-```typescript
-const count = runtime.listenerCount('persona:before');
-console.log(`${count} listeners registered`);
-```
-
----
-
-### `listeners(event)`
-
-Returns an array of listeners for a specific event.
-
-```typescript
-runtime.listeners(event: string): Function[]
-```
-
-**Example**:
-
-```typescript
-const listeners = runtime.listeners('persona:before');
-console.log(`${listeners.length} listeners`);
-```
-
----
-
-## Persona Events
-
-### `persona:before`
-
-Emitted before a persona begins execution.
-
-```typescript
-runtime.on('persona:before', (persona: Persona, query: string) => void)
-```
-
-**Parameters**:
-
-- `persona: Persona` - The persona being executed
-- `query: string` - The user query/prompt
-
-**Example**:
-
-```typescript
-runtime.on('persona:before', (persona, query) => {
-  console.log(`▶️ ${persona.id}: ${query}`);
-  console.log(`Skills: ${persona.skills.map((s) => s.id).join(', ')}`);
-});
-```
-
-**Use Cases**:
-
-- Logging execution start
-- Metrics collection
-- Request validation
-- Rate limiting
-
----
-
-### `persona:after`
-
-Emitted after a persona completes execution successfully.
-
-```typescript
-runtime.on('persona:after', (persona: Persona, result: PersonaResult) => void)
-```
-
-**Parameters**:
-
-- `persona: Persona` - The executed persona
-- `result: PersonaResult` - Execution results
-
-**Result Type**:
-
-```typescript
-interface PersonaResult {
-  query: string; // Original query
-  response: string; // Persona's response
-  duration: number; // Execution time (ms)
-  tokens: {
-    input: number;
-    output: number;
-    total: number;
-  };
-  provider: string; // LLM provider used
-  model: string; // Model name
-  metadata: {
-    timestamp: Date;
-    cost?: number;
-  };
-}
-```
-
-**Example**:
-
-```typescript
-runtime.on('persona:after', (persona, result) => {
-  console.log(`✅ ${persona.id} completed in ${result.duration}ms`);
-  console.log(`Tokens: ${result.tokens.total}`);
-  console.log(`Response: ${result.response.substring(0, 100)}...`);
-});
-```
-
-**Use Cases**:
-
-- Logging results
-- Cost tracking
-- Database persistence
-- Analytics
-
----
-
-### `persona:error`
-
-Emitted when a persona execution fails.
-
-```typescript
-runtime.on('persona:error', (persona: Persona, error: Error) => void)
-```
-
-**Parameters**:
-
-- `persona: Persona` - The persona that failed
-- `error: Error` - The error that occurred
-
-**Example**:
-
-```typescript
-runtime.on('persona:error', (persona, error) => {
-  console.error(`❌ ${persona.id} failed: ${error.message}`);
-  console.error(error.stack);
-
-  // Send to error tracking
-  Sentry.captureException(error, {
-    tags: { personaId: persona.id },
-  });
-});
-```
-
-**Use Cases**:
-
-- Error logging
-- Error tracking (Sentry, Rollbar)
-- Retry logic
-- Fallback strategies
-
----
-
-## Workflow Events
-
-### `workflow:start`
-
-Emitted when a workflow begins execution.
-
-```typescript
-runtime.on('workflow:start', (workflow: Workflow) => void)
-```
-
-**Parameters**:
-
-- `workflow: Workflow` - The workflow starting
-
-**Workflow Type**:
-
-```typescript
-interface Workflow {
-  id: string;
-  name: string;
-  steps: WorkflowStep[];
-  metadata: {
-    startTime: Date;
-    estimatedDuration?: number;
-  };
-}
-```
-
-**Example**:
-
-```typescript
-runtime.on('workflow:start', (workflow) => {
-  console.log(`🚀 Starting workflow: ${workflow.name}`);
-  console.log(`Steps: ${workflow.steps.length}`);
-  progressBar.start(workflow.steps.length, 0);
-});
-```
-
----
-
-### `workflow:step`
-
-Emitted after each workflow step completes.
-
-```typescript
-runtime.on('workflow:step', (step: WorkflowStep, result: any) => void)
-```
-
-**Parameters**:
-
-- `step: WorkflowStep` - The completed step
-- `result: any` - Step execution result
-
-**Step Type**:
-
-```typescript
-interface WorkflowStep {
-  id: string;
-  personaId: string;
-  query: string;
-  dependencies: string[];
-  metadata: {
-    stepNumber: number;
-    totalSteps: number;
-  };
-}
-```
-
-**Example**:
-
-```typescript
-runtime.on('workflow:step', (step, result) => {
-  const progress = (step.metadata.stepNumber / step.metadata.totalSteps) * 100;
-  console.log(
-    `📍 Step ${step.metadata.stepNumber}/${step.metadata.totalSteps} (${progress.toFixed(0)}%)`
-  );
-  progressBar.increment();
-});
-```
-
----
-
-### `workflow:complete`
-
-Emitted when a workflow completes successfully.
-
-```typescript
-runtime.on('workflow:complete', (workflow: Workflow, result: WorkflowResult) => void)
-```
-
-**Parameters**:
-
-- `workflow: Workflow` - The completed workflow
-- `result: WorkflowResult` - Final results
-
-**Result Type**:
-
-```typescript
-interface WorkflowResult {
-  workflowId: string;
-  steps: StepResult[];
-  totalDuration: number;
-  totalTokens: number;
-  totalCost: number;
-  success: boolean;
-  metadata: {
-    startTime: Date;
-    endTime: Date;
-  };
-}
-```
-
-**Example**:
-
-```typescript
-runtime.on('workflow:complete', (workflow, result) => {
-  console.log(`🎉 Workflow complete: ${workflow.name}`);
-  console.log(`Duration: ${result.totalDuration}ms`);
-  console.log(`Total cost: $${result.totalCost.toFixed(4)}`);
-  progressBar.stop();
-});
-```
-
----
-
-### `workflow:error`
-
-Emitted when a workflow fails.
-
-```typescript
-runtime.on('workflow:error', (workflow: Workflow, error: Error) => void)
-```
-
-**Parameters**:
-
-- `workflow: Workflow` - The failed workflow
-- `error: Error` - The error that occurred
-
-**Example**:
-
-```typescript
-runtime.on('workflow:error', (workflow, error) => {
-  console.error(`❌ Workflow failed: ${workflow.name}`);
-  console.error(`Error: ${error.message}`);
-  progressBar.stop();
-
-  // Notify team
-  slack.send({
-    channel: '#alerts',
-    text: `Workflow ${workflow.name} failed: ${error.message}`,
-  });
-});
-```
-
----
-
-## LLM Events
-
-### `llm:call`
-
-Emitted before making an LLM API call.
-
-```typescript
-runtime.on('llm:call', (provider: string, prompt: string) => void)
-```
-
-**Parameters**:
-
-- `provider: string` - LLM provider name (`'anthropic'`, `'openai'`, etc.)
-- `prompt: string` - The prompt being sent
-
-**Example**:
-
-```typescript
-runtime.on('llm:call', (provider, prompt) => {
-  console.log(`📡 Calling ${provider}`);
-  console.log(`Prompt length: ${prompt.length} chars`);
-});
-```
-
----
-
-### `llm:response`
-
-Emitted after receiving an LLM response.
-
-```typescript
-runtime.on('llm:response', (provider: string, response: LLMResponse) => void)
-```
-
-**Parameters**:
-
-- `provider: string` - LLM provider name
-- `response: LLMResponse` - The response data
-
-**Response Type**:
-
-```typescript
-interface LLMResponse {
-  content: string;
-  model: string;
-  usage: {
-    input_tokens: number;
-    output_tokens: number;
-    total_tokens: number;
-  };
-  metadata: {
-    latency: number;
-    cost?: number;
-  };
-}
-```
-
-**Example**:
-
-```typescript
-runtime.on('llm:response', (provider, response) => {
-  console.log(`✅ ${provider} responded in ${response.metadata.latency}ms`);
-  console.log(`Tokens: ${response.usage.total_tokens}`);
-
-  // Track cost
-  const cost = calculateCost(provider, response.usage);
-  totalCost += cost;
-});
-```
-
----
-
-### `llm:error`
-
-Emitted when an LLM call fails.
-
-```typescript
-runtime.on('llm:error', (provider: string, error: Error) => void)
-```
-
-**Parameters**:
-
-- `provider: string` - LLM provider name
-- `error: Error` - The error that occurred
-
-**Example**:
-
-```typescript
-runtime.on('llm:error', (provider, error) => {
-  console.error(`❌ ${provider} call failed: ${error.message}`);
-
-  if (error.message.includes('rate_limit')) {
-    console.log('⏳ Rate limited, retrying in 60s...');
+import type { RuntimeEvent } from '@pcl/sdk/runtime';
+
+runtime.on((event: RuntimeEvent) => {
+  if (event.type === 'workflow:failed') {
+    console.error(`Workflow "${event.workflow.name}" failed: ${event.error}`);
   }
 });
 ```
 
----
+`runtime.on(handler)` returns an unsubscribe function. Handlers are called
+through [`dispatchRuntimeEvent`](#dispatchruntimeevent): a handler that throws
+or rejects never affects the emitting run. `Runtime` reports the failure as an
+`error` event (`context: { event: <original type> }`); a handler failing on an
+`error` event is only logged, so failures cannot recurse.
 
-## Event Data Types
-
-### Complete Type Definitions
+`Runtime` has no `onType`/`onFiltered`. For typed or filtered subscriptions,
+feed an [`EventEmitter`](#eventemitter):
 
 ```typescript
-// Core types
-interface Persona {
-  id: string;
-  name: string;
-  intent: string;
-  skills: Skill[];
-  extends?: string[];
-  implements?: string[];
-  metadata: Record<string, any>;
-}
+import { createEventEmitter } from '@pcl/sdk/runtime';
 
-interface Skill {
-  id: string;
-  name: string;
-  type: 'foundation' | 'technical' | 'specialized';
-  description: string;
-}
-
-interface PersonaResult {
-  query: string;
-  response: string;
-  duration: number;
-  tokens: {
-    input: number;
-    output: number;
-    total: number;
-  };
-  provider: string;
-  model: string;
-  metadata: {
-    timestamp: Date;
-    cost?: number;
-  };
-}
-
-interface Workflow {
-  id: string;
-  name: string;
-  steps: WorkflowStep[];
-  metadata: {
-    startTime: Date;
-    estimatedDuration?: number;
-  };
-}
-
-interface WorkflowStep {
-  id: string;
-  personaId: string;
-  query: string;
-  dependencies: string[];
-  metadata: {
-    stepNumber: number;
-    totalSteps: number;
-  };
-}
-
-interface WorkflowResult {
-  workflowId: string;
-  steps: StepResult[];
-  totalDuration: number;
-  totalTokens: number;
-  totalCost: number;
-  success: boolean;
-  metadata: {
-    startTime: Date;
-    endTime: Date;
-  };
-}
-
-interface LLMResponse {
-  content: string;
-  model: string;
-  usage: {
-    input_tokens: number;
-    output_tokens: number;
-    total_tokens: number;
-  };
-  metadata: {
-    latency: number;
-    cost?: number;
-  };
-}
-
-// Event listener types
-type PersonaBeforeListener = (persona: Persona, query: string) => void;
-type PersonaAfterListener = (persona: Persona, result: PersonaResult) => void;
-type PersonaErrorListener = (persona: Persona, error: Error) => void;
-
-type WorkflowStartListener = (workflow: Workflow) => void;
-type WorkflowStepListener = (step: WorkflowStep, result: any) => void;
-type WorkflowCompleteListener = (
-  workflow: Workflow,
-  result: WorkflowResult
-) => void;
-type WorkflowErrorListener = (workflow: Workflow, error: Error) => void;
-
-type LLMCallListener = (provider: string, prompt: string) => void;
-type LLMResponseListener = (provider: string, response: LLMResponse) => void;
-type LLMErrorListener = (provider: string, error: Error) => void;
-
-// Complete event map
-interface RuntimeEvents {
-  'persona:before': PersonaBeforeListener;
-  'persona:after': PersonaAfterListener;
-  'persona:error': PersonaErrorListener;
-
-  'workflow:start': WorkflowStartListener;
-  'workflow:step': WorkflowStepListener;
-  'workflow:complete': WorkflowCompleteListener;
-  'workflow:error': WorkflowErrorListener;
-
-  'llm:call': LLMCallListener;
-  'llm:response': LLMResponseListener;
-  'llm:error': LLMErrorListener;
-}
+const emitter = createEventEmitter();
+runtime.on((event) => emitter.emit(event));
+emitter.onType('workflow:gate', (event) =>
+  console.log(event.gate, event.status)
+);
 ```
 
 ---
 
-## See Also
+## The `RuntimeEvent` union
 
-- [Event System Guide](../guides/EVENT-SYSTEM.md)
-- [ADR-001: Event System Architecture](../../.roadmap/decisions/ADR-001-event-system.md)
-- [Runtime API](RUNTIME.md)
+`RuntimeEvent` is declared in `src/runtime/index.ts` as a closed discriminated
+union of 68 members. `RuntimeEventType` (from
+`src/runtime/events/types.ts`) is `RuntimeEvent['type']` — the union of all
+68 discriminant strings, one per member. `tests/docs/events-complete.test.ts` fails if a
+member is missing from the table below, so this page cannot silently fall behind
+the type.
+
+"Emitted by" names the function that calls `emit`, in `src/runtime/index.ts`
+(`index.ts`), `src/runtime/workflow/executor.ts` (`executor.ts`),
+`src/runtime/hooks.ts` (`hooks.ts`) or `src/runtime/approval.ts`
+(`approval.ts`). A field written `name?` may be absent.
+`ApprovalKind` is `'capability' | 'rule' | 'handover'`; `ApprovalFailure` is
+`'refused' | 'timeout' | 'role-mismatch' | 'malformed' | 'failed' |
+'no-approver' | 'audit-unavailable'`; `RiskLevel` is `'low' | 'medium' |
+'high' | 'critical'`; `RiskRequirement` is `'because' | 'audit' | 'approval' |
+'lock' | 'verify' | 'signature'`.
+`PersonaState`, `TeamState`, `WorkflowState`, `WorkflowStepState`, `Message` and
+`Response` are the runtime's state types (see [Core types](#core-types));
+`PauseReason` is `'pause' | 'breakpoint' | 'step'`; `HookEntityKind` is
+`'persona' | 'team' | 'workflow'`; `HookOutcome` is `'served' | 'failed' |
+'invalid-arguments' | 'invalid-result' | 'timeout' | 'suppressed'`;
+`HandoverStats` is `{ messagesProcessed, tokensUsed }`; `RightsDelta` is
+`{ gained, lost, unchanged, undecided }`, each a sorted list of names.
+
+| `type`                         | Payload fields (beyond `type`)                                                                                                                                                                                                                                                                                                                                                                                                                                 | Emitted when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Emitted by                                                                                                                                                                                                                                                                          |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `persona:activated`            | `persona: PersonaState`                                                                                                                                                                                                                                                                                                                                                                                                                                        | A persona is activated.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | index.ts: `PersonaInstance.activate`                                                                                                                                                                                                                                                |
+| `persona:deactivated`          | `persona: PersonaState`                                                                                                                                                                                                                                                                                                                                                                                                                                        | A persona is deactivated.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | index.ts: `PersonaInstance.deactivate`                                                                                                                                                                                                                                              |
+| `persona:spawned`              | `persona: string`, `count: number`, `instances: readonly string[]`                                                                                                                                                                                                                                                                                                                                                                                             | `spawn N x P` created extra instances of `P`; `instances` names them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | index.ts: `Runtime.spawn`                                                                                                                                                                                                                                                           |
+| `persona:despawned`            | `persona: string`, `count: number`                                                                                                                                                                                                                                                                                                                                                                                                                             | The extra instances of a spawned persona were removed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | index.ts: `Runtime.despawn`                                                                                                                                                                                                                                                         |
+| `persona:variant-selected`     | `persona: string`, `declared: string`, `bindings: Readonly<Record<string, string>>`, `promptDigest: string`                                                                                                                                                                                                                                                                                                                                                    | A persona that declares parameters is about to answer (ADR-043 D9): `persona` is the instance key (`Reviewer[language=Python,rigor=Audit]`), `bindings` the member **name** of every open parameter — identity and function — and `promptDigest` a SHA-256 of the system prompt that variant runs. No content.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | index.ts: `PersonaInstance.processMessage`                                                                                                                                                                                                                                          |
+| `persona:args-refused`         | `persona: string`, `parameter: string \| null`, `reason: "not-an-object" \| "unknown" \| "missing" \| "not-a-string" \| "not-a-member"`                                                                                                                                                                                                                                                                                                                        | A call's persona arguments were refused before any model call, memory write or audit intent (ADR-043 D5, D9) — a selection outside the declared set is a security signal. Never the value received, never an unknown key: `parameter` is null for an unknown key or a non-object. `persona` is the declared persona, or the workflow for a run argument no step declares.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | index.ts: `Runtime.send`, `sendVia`, `runWorkflow`, `PersonaInstance.process`                                                                                                                                                                                                       |
+| `persona:instantiated`         | `persona: string`, `template: string`, `slots: readonly { name, digest, length }[]`, `instances: readonly { instance, promptDigest }[]`, `templateDigest: string`, `signed: boolean`                                                                                                                                                                                                                                                                           | The host instantiated a named agent from a template (ADR-044 D5, D9). Each slot value travels as an **HMAC-SHA-256 digest** under the audit log's `subjectSalt` (`AuditLog.slotDigest`) and its length — **never in clear**. Journalled whatever the declared or host audit level. `persona` is the agent's name, written in clear: a host does not name an agent after personal data.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | index.ts: `Runtime.instantiate`                                                                                                                                                                                                                                                     |
+| `persona:slot-refused`         | `template: string \| null`, `slot: string \| null`, `shape: string \| null`, `reason: "template" \| "not-an-object" \| "unknown" \| "missing" \| "not-a-string" \| "forbidden-character" \| "shape" \| "too-long" \| "too-many-words" \| "agent-name" \| "instance-limit"`                                                                                                                                                                                     | An instantiation was refused before anything of the agent existed (ADR-044 D5, D9) — a value out of shape is a security signal. Never the value, the refused character, an unknown key, an unknown template name (`template` is null) or the agent name asked for. Journalled whatever the level.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | index.ts: `Runtime.instantiate`                                                                                                                                                                                                                                                     |
+| `persona:retired`              | `persona: string`, `template: string`, `instances: number`, `abandonedCalls: number`                                                                                                                                                                                                                                                                                                                                                                           | The host retired an agent (ADR-044 D5): its memory erased, its instances removed, its name free. `abandonedCalls` counts the calls still in flight when `retireGraceMs` ran out — a provider that ignored the abort, a stream left open; nothing they do is written. Journalled whatever the level.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | index.ts: `Runtime.retire`                                                                                                                                                                                                                                                          |
+| `persona:swapped`              | `persona: string`, `from: string \| null`, `to: string`, `changed: readonly string[]`, `preserved: readonly string[]`, `overridden: readonly string[]`, `teams: readonly string[]`, `children: readonly string[]`, `messagesKept: number`, `active: boolean`, `instances?: { kept, created, retired }`                                                                                                                                                         | A loaded persona was replaced by a new declaration (hot swap). Carries what the file changed and which session settings survived. For a persona with parameters (ADR-043 D10), `instances` names the variants that kept their state, those created empty and those retired — deactivated, their state kept by `Runtime.getRetiredInstances()`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | index.ts: `Runtime.replacePersonas`                                                                                                                                                                                                                                                 |
+| `persona:message`              | `persona: PersonaState`, `message: Message`                                                                                                                                                                                                                                                                                                                                                                                                                    | A persona receives a message.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | index.ts: `PersonaInstance.processMessage`, `processStream`                                                                                                                                                                                                                         |
+| `persona:response`             | `persona: PersonaState`, `response: Response`                                                                                                                                                                                                                                                                                                                                                                                                                  | A persona produces a response.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | index.ts: `PersonaInstance.processMessage`, `processStream`                                                                                                                                                                                                                         |
+| `persona:provider-failed`      | `persona: string`, `provider: string`, `reason: "exception"                                                                                                                                                                                                                                                                                                                                                                                                    | "finish-error"`, `streaming: boolean`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | A model call failed at the provider: it threw, its stream broke, or it answered with `finishReason: 'error'`. One per failed call, before the `ProviderInvocationError` — so a call that is retried or fallen back from is still visible. Names only, never the provider's message. | index.ts: `PersonaInstance.generateResponse`, `PersonaInstance.processStream` |
+| `persona:contract-failed`      | `persona: PersonaState`, `contract: string`, `verifier: string`, `status: "fail" \| "error"`, `attempt: number`, `maxAttempts: number`, `willRegenerate: boolean`, `evidenceDigest: string \| null`, `durationMs: number`                                                                                                                                                                                                                                      | A generation failed the persona's `verify` contract; one event per attempt, and `willRegenerate` says whether another follows. No `persona:response` is emitted for the rejected output.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | index.ts: `PersonaInstance.generateVerified`, `assertPrefixSatisfiesContract`                                                                                                                                                                                                       |
+| `command:executed`             | `command: string`, `summary: string`, `changed: boolean`                                                                                                                                                                                                                                                                                                                                                                                                       | A `/persona` command was carried out; `changed` is false when it left the runtime as it was.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | index.ts: `Runtime.execute`                                                                                                                                                                                                                                                         |
+| `command:failed`               | `command: string`, `summary: string`                                                                                                                                                                                                                                                                                                                                                                                                                           | A command that could not be carried out. A refusal is an event, not a silence.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | index.ts: `Runtime.execute`                                                                                                                                                                                                                                                         |
+| `persona:stream-mode`          | `persona: PersonaState`, `mode: "incremental" \| "buffered"`, `reason: "streaming" \| "contract" \| "regenerate" \| "declared" \| "capabilities" \| "provider"`, `holdBackChars?: number \| undefined`                                                                                                                                                                                                                                                         | Announces which streaming regime `processStream` ran in: `incremental`, or `buffered` (one chunk), and why. `capabilities`: the persona declares a capability, and its answer exists only once the capability rounds are served. A persona without a provider never streams: the call is refused first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | index.ts: `PersonaInstance.processStream`                                                                                                                                                                                                                                           |
+| `persona:capability`           | `persona: string`, `capability: string`, `implementation: string \| null`, `outcome: string`, `argumentsDigest: string`, `resultDigest: string \| null`, `durationMs: number`, `bound?: Readonly<Record<string, string>>`, `origin?: "retrieval"`, `skill?: { name: string, path: string \| null, sha256: string, bytes: number }`                                                                                                                             | A capability was served, or refused. One record per invocation, with digests of the arguments and the result. `capability` is the tool name the model called; `implementation` is which code ran — `search`, `Searchable::search` for an interface's `fn`, `Archivist::search` for an override (ADR-040) — or null for a tool the persona does not declare. `bound` names the member of each argument a persona parameter binds (ADR-043 D3), withheld from the model. Also emitted with outcome `undeclared` for each tool a model asks of a persona that declares no capability — just before that send fails closed with `WORKFLOW_CONFIGURATION`. `origin: "retrieval"` marks the invocation a persona's `retrieval { }` made before the model (ADR-066 D6), absent for a call the model asked for; a failed retrieval carries its outcome (`failed`, `timeout`, `out-of-bounds`, `invalid-result`, `access-denied`, …) and never the host's error text, nor the HTTP caller. `skill` is present only on a **served** `load_skill` (`path: null`) or `load_skill_file` call (ADR-053 A3): the skill and the path as the closed list read at load names them, the SHA-256 the loader took of the served text (the digest the signed manifest covers) and its size in bytes — never the text. A refused load carries no `skill`, only its outcome (`unknown-skill`, `not-listed`, `already-loaded`, `out-of-bounds`, …) and `argumentsDigest`. The audit journal keeps this event, `skill` included, only when the policy's `recordToolCalls` is on. | index.ts: `PersonaInstance.serveCapability`, `generateWithCapabilities`                                                                                                                                                                                                             |
+| `persona:access`               | `persona: string`, `capability: string`, `argument: string`, `kind: string`, `rule: string \| null`, `outcome: "allowed" \| "denied-rule" \| "denied-default" \| "denied-resolver" \| "denied-budget" \| "denied-invalid" \| "denied-subject"`, `valueDigest: string`, `resolver: string \| null`, `evidenceDigest: string \| null`, `durationMs: number`, `value?: string \| number \| undefined`                                                             | One access decision: a resource argument of a capability call, or a request checked by a `subject:` verifier (`kind: 'subject'`). The value itself is present only under `audit_values: true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | index.ts: `PersonaInstance.serveCapability`, `checkRequestScope`                                                                                                                                                                                                                    |
+| `persona:lock-refused`         | `persona: string`, `reason: string \| null`, `path: string`, `team: string \| null`                                                                                                                                                                                                                                                                                                                                                                            | A mutation of a locked persona, or of a team a locked member seals, was refused. `path` names what was attempted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | index.ts: `PersonaInstance.lockRefusal`, `TeamInstance.refuseIfSealed`, `Runtime.lockRefusal`, `Runtime.sealRefusal`                                                                                                                                                                |
+| `runtime:load-unanalysed`      | `origin: 'generated' \| 'host'`, `digest: string`, `declarations: number`                                                                                                                                                                                                                                                                                                                                                                                      | **Actionable.** `Runtime.load(program, { analysed: 'by-host' })` installed a program `analyze()` did not mark (ADR-080 D3): the host vouched for it. `origin` is `generated` when the TypeScript target's digest was given and matched, `host` otherwise. Alert on an unexpected `host`: a host that should load analysed programs is loading on its own word.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | index.ts: `Runtime.load`                                                                                                                                                                                                                                                            |
+| `workflow:inline`              | `origin: 'inline'`, `action: 'analysed' \| 'saved'`, `workflow: string \| null`, `digest: string \| null`, `replaced: boolean`, `outcome: 'accepted' \| 'refused'`                                                                                                                                                                                                                                                                                             | An inline workflow (`workflow A -> B [as N]`) was analysed in the runtime's context, or saved (ADR-080 D6, B4). `workflow` is null past 64 characters; `digest` is the declaration's when accepted. Never the steps. **Alert on `replaced: true`**: a command — perhaps a model's — changed what a later `workflow run N` executes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | index.ts: `Runtime.analyseInContext`, `Runtime.saveInlineWorkflow`                                                                                                                                                                                                                  |
+| `persona:handover`             | `handoverId: string`, `locked: false`, `fromStats: HandoverStats`, `toStats: HandoverStats`, `teams: readonly string[]`, `durationMs: number`, `from: string`, `to: string`, `memoryMessages: 0`, `droppedMessages: 0`, `contextKeys: number`, `factKeys: number`, `rights: RightsDelta`, `approval: { decider: ApprovalDecider \| null, withinMs: number \| null } \| null`                                                                                   | A persona handed over to another, keeping its judgements (`context`, `facts`). The conversation itself is never moved (decided 2026-12-07, ADR-020 D4/D12) — `memoryMessages`/`droppedMessages` are always 0, kept on the type for compatibility. Counters, names and the rights delta; never a message. `approval` is the decision the handover needed (ADR-031) and who decides it (ADR-038: `{ kind: "role", role }`, `{ kind: "requester" }` or `{ kind: "agent", persona }`), or `null`. Also emitted once per moved member of a team handover.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | index.ts: `Runtime.handover`, `Runtime.handoverTeam`                                                                                                                                                                                                                                |
+| `team:handover`                | `handoverId: string`, `moved: readonly Handover[]`, `durationMs: number`, `from: string`, `to: string`, `kept: readonly string[]`, `dropped: readonly string[]`, `started: readonly string[]`                                                                                                                                                                                                                                                                  | A team handed over to another.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | index.ts: `Runtime.handoverTeam`                                                                                                                                                                                                                                                    |
+| `persona:context-trimmed`      | `persona: string`, `dropped: number`, `kept: number`, `estimatedTokens: number`, `window: number`                                                                                                                                                                                                                                                                                                                                                              | History was trimmed to fit the provider's context window: how many turns went and against which window, never their content.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | index.ts: `PersonaInstance.buildRequest`                                                                                                                                                                                                                                            |
+| `persona:images`               | `persona: string`, `provider: string`, `count: number`, `bytes: number`, `estimatedTokens: number`, `digests: readonly string[]`                                                                                                                                                                                                                                                                                                                               | Images accompany this invocation to `provider` (ADR-063): counters, the token estimate and each image's `sha256:` digest — never an image. Once per invocation, before the first model call; journalled under `standard`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | index.ts: `PersonaInstance.announceImages`                                                                                                                                                                                                                                          |
+| `team:formed`                  | `team: TeamState`                                                                                                                                                                                                                                                                                                                                                                                                                                              | A team is created (`Runtime.load()` creates the declared ones; register handlers before loading to receive them).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | index.ts: `Runtime.loadTeam`, `registerTeam`                                                                                                                                                                                                                                        |
+| `team:disbanded`               | `team: TeamState`                                                                                                                                                                                                                                                                                                                                                                                                                                              | A team is removed: `Runtime.reset()` clears each team, or the team is unloaded.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | index.ts: `Runtime.reset`, `Runtime.unloadTeam`                                                                                                                                                                                                                                     |
+| `team:delegated`               | `team: TeamState`, `topic: string`, `member: string`                                                                                                                                                                                                                                                                                                                                                                                                           | A declared `delegate` routed one subject to a single member, so no merge happened. Emitted instead of `team:merge`, never beside it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | index.ts: `TeamInstance.answer`                                                                                                                                                                                                                                                     |
+| `team:merge`                   | `team: TeamState`, `responses: Response[]`, `merged: Response`, `durationMs: number`                                                                                                                                                                                                                                                                                                                                                                           | A team merges member responses into one; `durationMs` runs from the message reaching the team to the merged answer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | index.ts: `TeamInstance.answer`                                                                                                                                                                                                                                                     |
+| `team:debate-round`            | `team: string`, `round: number`, `rounds: number`, `responses: number`, `agreement: number`, `consensusReached: boolean`                                                                                                                                                                                                                                                                                                                                       | One round of a declared `merge: debate(rounds: N)`: counters only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | index.ts: `TeamInstance.runDebate`                                                                                                                                                                                                                                                  |
+| `team:custom-merge`            | `team: string`, `strategy: string`, `outcome: string`, `responses: number`, `absent: number`, `inputDigest: string`, `resultDigest: string \| null`, `attribution: readonly string[]`, `durationMs: number`                                                                                                                                                                                                                                                    | A team's `merge: custom(Name)` strategy was called. One record per call, success or failure; `outcome` is `merged`, a failure code, or `cancelled`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | index.ts: `TeamInstance.mergeCustom`                                                                                                                                                                                                                                                |
+| `router:selected`              | `router: string`, `target: string`, `targetKind: "persona" \| "team" \| "experiment"`, `rule: number \| null`, `runId?: string \| undefined`, `stepId?: string \| undefined`                                                                                                                                                                                                                                                                                   | A router chose a target. `rule` is the index of the deciding rule, or `null` for the fallback. `runId` and `stepId` are set when a workflow's `route(R)` step decided. `targetKind: "experiment"`: the router chose an experiment, whose `experiment:assigned` follows (ADR-067 D6).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | index.ts: `Runtime.sendVia`; executor.ts: `WorkflowExecutor.runStep`                                                                                                                                                                                                                |
+| `experiment:assigned`          | `experiment: string`, `arm: string`, `target: string`, `runId?: string`, `stepId?: string`                                                                                                                                                                                                                                                                                                                                                                     | An experiment assigned the call to an arm by hashing the authenticated caller (ADR-067 D6), before the arm's target is reached. Never the caller, never the point it hashed to: with a public seed that point narrows a caller to one in 10 000 of a known population. `runId`/`stepId` are set for a workflow's `route(E)` step.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | index.ts: `Runtime.sendViaExperiment`; executor.ts: `WorkflowExecutor.runStep`                                                                                                                                                                                                      |
+| `experiment:outcome`           | `experiment: string`, `arm: string`, `outcome: "pass" \| "fail"`, `tokens?: number`, `runId?: string`, `stepId?: string`                                                                                                                                                                                                                                                                                                                                       | What became of a call an experiment assigned: `pass` — an answer arrived and passed its contract; `fail` — the provider failed, the contract refused the answer, or the step failed. Not a quality. `tokens` when the providers reported them. What `pcl experiment report` reads as an `arm` observation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | index.ts: `Runtime.sendViaExperiment`; executor.ts: `WorkflowExecutor.executeExperiment`                                                                                                                                                                                            |
+| `team:member-failed`           | `team: TeamState`, `member: string`, `attempt: number`, `maxRetries: number`, `willRetry: boolean`, `delayMs: number`, `errorCode: string`                                                                                                                                                                                                                                                                                                                     | One team member did not answer. Emitted for every failed attempt; `willRetry` says whether the member is tried again after `delayMs`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | index.ts: `TeamInstance.collectFromMember`                                                                                                                                                                                                                                          |
+| `workflow:started`             | `workflow: WorkflowState`                                                                                                                                                                                                                                                                                                                                                                                                                                      | A workflow run starts.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | executor.ts: `WorkflowExecutor.execute`                                                                                                                                                                                                                                             |
+| `workflow:step`                | `workflow: WorkflowState`, `step: WorkflowStepState`                                                                                                                                                                                                                                                                                                                                                                                                           | A workflow step changes state (started, succeeded, failed, skipped).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | executor.ts: `WorkflowExecutor.recordStep`                                                                                                                                                                                                                                          |
+| `workflow:resumed`             | `workflow: WorkflowState`, `recorded: number`, `rerun: readonly string[]`                                                                                                                                                                                                                                                                                                                                                                                      | A run resumed from its checkpoint (`Runtime.resumeWorkflow`, `snapshot load`): how many step occurrences its run recorded completed, and the names of those it started and never completed, which run again. Names and counters, never a value.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | executor.ts: `WorkflowExecutor.execute`                                                                                                                                                                                                                                             |
+| `workflow:step-replayed`       | `workflow: WorkflowState`, `step: WorkflowStepState` (`replayed: true`), `key: string`                                                                                                                                                                                                                                                                                                                                                                         | A step occurrence of a resumed run answered from its checkpoint — no model call, no capability, no hook. Never announced as `workflow:step`, so an `@onStep` hook does not fire a second time.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | executor.ts: `WorkflowExecutor.replayStep`                                                                                                                                                                                                                                          |
+| `workflow:completed`           | `workflow: WorkflowState`                                                                                                                                                                                                                                                                                                                                                                                                                                      | A workflow run completes successfully.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | executor.ts: `WorkflowExecutor.execute`                                                                                                                                                                                                                                             |
+| `workflow:failed`              | `workflow: WorkflowState`, `error: string`, `errorCode?: string \| undefined`                                                                                                                                                                                                                                                                                                                                                                                  | A workflow run fails without a usable fallback.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | executor.ts: `WorkflowExecutor.execute`                                                                                                                                                                                                                                             |
+| `workflow:skipped`             | `workflow: WorkflowState`                                                                                                                                                                                                                                                                                                                                                                                                                                      | A workflow run is skipped because its `when` condition is false.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | executor.ts: `WorkflowExecutor.execute`                                                                                                                                                                                                                                             |
+| `workflow:gate`                | `workflow: WorkflowState`, `stepId: string`, `gate: string`, `verifier: string`, `status: "fail" \| "error" \| "pass"`, `durationMs: number`, `evidenceDigest: string \| null`                                                                                                                                                                                                                                                                                 | A verifier gate is evaluated. See [Governed Execution](../guides/GOVERNED-EXECUTION.md#running-a-workflow).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | executor.ts: `WorkflowExecutor.executeGate`                                                                                                                                                                                                                                         |
+| `workflow:retry`               | `workflow: WorkflowState`, `stepId: string`, `attempt: number`, `maxRetries: number`, `delayMs: number`, `errorCode: string`                                                                                                                                                                                                                                                                                                                                   | A failed persona or team step is retried after `delayMs`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | executor.ts: `WorkflowExecutor.withRetry`                                                                                                                                                                                                                                           |
+| `workflow:escalation`          | `workflow: WorkflowState`, `stepId: string`, `persona: string`, `round: number`, `maxRounds: number`, `errorCode: string`                                                                                                                                                                                                                                                                                                                                      | A failed step is handed to the `on_failure` diagnosis persona.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | executor.ts: `WorkflowExecutor.runStep`                                                                                                                                                                                                                                             |
+| `workflow:fallback`            | `workflow: WorkflowState`, `persona: string`, `errorCode: string`                                                                                                                                                                                                                                                                                                                                                                                              | The run failed and the declared `fallback` persona takes over.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | executor.ts: `WorkflowExecutor.execute`, `executeNestedWorkflow`                                                                                                                                                                                                                    |
+| `workflow:paused`              | `workflow: WorkflowState`, `step: string`, `reason: PauseReason`                                                                                                                                                                                                                                                                                                                                                                                               | A run is held at a step boundary (`pause`, an armed `breakpoint`, or a single `step`). Emitted **before** the step runs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | executor.ts: `WorkflowExecutor.runStep`                                                                                                                                                                                                                                             |
+| `workflow:iteration-limit`     | `workflow: WorkflowState`, `operator: "<->" \| "loop"`, `limit: number`                                                                                                                                                                                                                                                                                                                                                                                        | A bounded feedback loop (`<->`) or `loop` stopped because it reached its bound.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | executor.ts: `WorkflowExecutor.emitIterationLimit`                                                                                                                                                                                                                                  |
+| `session:marker`               | `name: string`                                                                                                                                                                                                                                                                                                                                                                                                                                                 | A marker an operator placed in the stream (`/persona event emit x`). Nothing but a session produces it: the command language may not forge a runtime event.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | index.ts: `Runtime.emitMarker`                                                                                                                                                                                                                                                      |
+| `approval:requested`           | `id: string`, `persona: string \| null`, `workflow: string \| null`, `kind: ApprovalKind \| "step"`, `target: string`, `decider: "human" \| "requester" \| "agent"`, `role: string \| null`, `agent: string \| null`, `withinMs: number`, `subjectDigest: string`                                                                                                                                                                                              | A decision was asked for (ADR-031, ADR-038): a capability call, a rule, a handover or a workflow `approval` step. `decider` says of whom: a human holding `role`, the `requester`, or the persona `agent` — a filter, not a human. The subject travels as a digest only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | approval.ts: `obtainApproval`, called from index.ts: `PersonaInstance.obtain`, `Runtime.approveHandovers`; executor.ts: `WorkflowExecutor.executeApproval`                                                                                                                          |
+| `approval:decided`             | `id: string`, `persona: string \| null`, `workflow: string \| null`, `kind: ApprovalKind \| "step"`, `target: string`, `decider: "human" \| "requester" \| "agent" \| "autonomous" \| "scripted"`, `role: string \| null`, `agent: string \| null`, `outcome: "approved" \| "bypassed" \| ApprovalFailure`, `approver: string \| null`, `attestation: "host" \| "self" \| "scripted-fixture" \| null`, `rationaleDigest: string \| null`, `durationMs: number` | The request was decided, bypassed under autonomous mode, or not obtained. One per `approval:requested`. `decider` is who decided — `autonomous` when both autonomous keys bypassed it, `scripted` (with `attestation: "scripted-fixture"`) for a decision a `pcl eval` suite scripted, which no human made and no other runtime accepts. `approver` is a 64-hex pseudonym, never an identity, and null unless a human decided — for `scripted`, the digest of the eval fixture; `rationaleDigest` is the SHA-256 of an agent's rationale, never its text.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | approval.ts: `obtainApproval` (same callers as `approval:requested`)                                                                                                                                                                                                                |
+| `persona:autonomous`           | `persona: string`, `level: RiskLevel`, `written: string`, `waived: readonly RiskRequirement[]`                                                                                                                                                                                                                                                                                                                                                                 | A persona loaded under autonomous mode (ADR-030 D24): both keys turned. `waived` lists the requirements of its risk level it runs without.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | index.ts: `Runtime.recordRisk`                                                                                                                                                                                                                                                      |
+| `persona:requirement-bypassed` | `persona: string`, `level: RiskLevel`, `requirement: RiskRequirement`, `capability: string \| null`                                                                                                                                                                                                                                                                                                                                                            | One requirement an autonomous persona runs without, at load (`capability: null`) or for one capability call its level puts under approval. Written to the audit log before the effect.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | index.ts: `Runtime.recordRisk`                                                                                                                                                                                                                                                      |
+| `persona:memory-view`          | `persona: string`, `layer: "exclude" \| "threads" \| "dedupe" \| "compress" \| "prioritize" \| "window" \| "shared" \| "lineage"`, `dropped: number`, `added: number`, `origin?: "managed"`                                                                                                                                                                                                                                                                    | A declared memory layer changed what the model sees (ADR-020 D6): entries left out, deduplicated, compressed into a fabricated summary, or shared entries — or the entries of the persona's handover lineage in an own view (ADR-020 D4, `layer: "lineage"`) — brought in. Counters only. `origin: "managed"` when the persona's own `memory { manage }` calque decided the change (ADR-020 A1.8).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | index.ts: `PersonaInstance.emitView`                                                                                                                                                                                                                                                |
+| `persona:memory-managed`       | `persona: string`, `operation: "merge" \| "split" \| "rule" \| "clear" \| "pin"` (`pin`: the floor could not keep an entry within its bound), `outcome: "applied" \| "refused" \| "cap-reached" \| "replayed" \| "cleared"`, `reason: null \| "unknown" \| "invalid" \| "cap" \| "locked" \| "window" \| "floor" \| "settings-removed"`, `threadOps: number`, `rules: number`, `touchesFloor: boolean`, `refusalsThisSend?: number`                            | One operation of a persona's own `memory { manage }` (ADR-020 A1.8): applied when its send succeeded, refused when called, replayed by a resume, cleared when a restore or a hot swap drops what the declaration no longer permits. Never a topic, keyword or identifier.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | index.ts: `PersonaInstance.manageMemory`, `commitMemoryOps`, `replayMemoryOps`, `installOverlay`                                                                                                                                                                                    |
+| `persona:cache-hit`            | `persona: string`, `entry: number`, `match: "exact" \| "equivalent"`, `rules: readonly string[]`, `ageMs: number`                                                                                                                                                                                                                                                                                                                                              | `cache: exact(…)` or `cache: equivalent(…)` answered without a model call (ADR-020 D9, ADR-067 D8). `entry` is the ordinal of the cached entry, never a digest of the request (ADR-067 C2); `match` says whether it was stored for this very request or for another of the same canonical form; `rules` names the `fold`/`ignore`/`synonyms` rules that made the prompts one (empty on `exact`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | index.ts: `PersonaInstance.generateResponse`                                                                                                                                                                                                                                        |
+| `persona:outcome`              | `persona: string`, `declared: string`, `outcome: "pass" \| "fail"`, `provider: string \| null`, `route: { table, subject, key, topic } \| null`, `confidenceBp: number \| null`                                                                                                                                                                                                                                                                                | What one call to a persona came to, as the runtime verified it (ADR-067 D2): `pass` — an answer arrived and passed the contract; `fail` — the provider failed or the contract refused every sample. A refusal before any provider call, a cancellation or a cached answer emits nothing. `provider` is the **declared** name of the provider that answered (the host's registry key the `.pcl` writes, never a client's own label), null when the persona declares none; for a declared route, the source its rule chose, failed or not. `route` is the pinned table's decision (the row `key`, `*` for an unknown topic, and the request's `topic`). `confidenceBp` is the provider's raw measurement — kept under a deployed calibration too — and null for an estimate, an override or an aggregate. What `ObservationRecorder` learns from.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | index.ts: `PersonaInstance.process` / `processStream`                                                                                                                                                                                                                               |
+| `persona:escalation`           | `persona: string`, `target: string`, `outcome: "escalated" \| "not-measured"`, `source: string \| null`, `valueBp: number \| null`, `thresholdBp: number`                                                                                                                                                                                                                                                                                                      | `on_low_confidence: escalate(…)` looked at an answer (ADR-067 D10): `escalated` — its measured or calibrated confidence was below the threshold, and the target answers the original request instead (the draft is neither returned, shown to the target nor recorded); `not-measured` — the answer carried no measurement, so nothing could be decided. Numbers and names only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | index.ts: `PersonaInstance.escalateIfLow`                                                                                                                                                                                                                                           |
+| `team:member-outcome`          | `team: string`, `member: string`, `outcome: "pass" \| "fail"`                                                                                                                                                                                                                                                                                                                                                                                                  | One member's own answer in one team call, after the team's retries (ADR-067 D5): judged on its contract and provider, never on whether the merge picked it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | index.ts: `TeamInstance.collectFromMember`                                                                                                                                                                                                                                          |
+| `knowledge:shared`             | `persona: string`, `topic: string`, `source: "model" \| "host"`, `id: string`                                                                                                                                                                                                                                                                                                                                                                                  | An entry was published to `share { }` (ADR-020 D7), by the model through `share_knowledge` or by the host through `runtime.share`. Identifiers only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | index.ts: `Runtime.publishKnowledge`                                                                                                                                                                                                                                                |
+| `persona:memory-written`       | `persona: string`, `operation: "set" \| "replace" \| "restore" \| "expire"`, `slot: "facts" \| "context" \| "judgements" \| "shared"`, `entries: number`, `conversation: number`, `durable: boolean`                                                                                                                                                                                                                                                           | A write to a persona's memory (ADR-083): a judgement set or replaced by `remember` / `setContext`, the memory a snapshot put back (`restore`), or entries retention removed from `store: disk(…)` or `share { }` (`expire`). Never a key, never a value. A handover's move is `persona:handover`, a hot swap's carry `persona:swapped`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | index.ts: `PersonaInstance.writeJudgement`, `PersonaInstance.restore`, `PersonaInstance.historyFor`, `Runtime.purgeExpiredJudgements`                                                                                                                                               |
+| `session:forgotten`            | `scope: "persona" \| "session"`, `persona: string \| null`, `conversation: number`, `judgements: number`, `sessionEntries: number`, `sharedEntries: number`, `cachedResponses: number`                                                                                                                                                                                                                                                                         | An erasure ran (ADR-020 D8, GDPR art. 17): what went, counted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | index.ts: `Runtime.forget`                                                                                                                                                                                                                                                          |
+| `hook:invoked`                 | `entityKind: HookEntityKind`, `entity: string`, `hook: "onActivate" \| "onDeactivate" \| "onError" \| "onMessage" \| "onStep" \| "onComplete" \| "beforeMerge" \| "afterMerge" \| "onSpawn" \| "onDespawn" \| "onTimeout" \| "onRetry"`, `capability: string`, `timing: "pre" \| "post"`, `outcome: HookOutcome`, `errorCode: string \| null`, `durationMs: number`, `argumentsDigest: string`, `resultDigest: string \| null`                                 | A lifecycle hook ran its capability, or was refused. Digests only. See [Lifecycle Hooks](../reference/LANGUAGE.md#lifecycle-hooks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | hooks.ts: `HookRunner.invoke`                                                                                                                                                                                                                                                       |
+| `state_machine:transition`     | `machine: string`, `runId: string`, `from: string`, `to: string`, `outcome: string \| null`, `action: StateMachineActionRecord \| null`, `transitions: number`                                                                                                                                                                                                                                                                                                 | A declared state machine took a transition (ADR-054 D8). `outcome` is the outcome that chose it, `null` for an unconditional one. `action` is what its `on_transition` capability came to — `capability`, `outcome`, `errorCode`, `durationMs`, `argumentsDigest`, `resultDigest`: digests, never values. `transitions` counts this run's transitions, this one included. See [State machines](../reference/LANGUAGE.md#state-machines).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | state-machine-run.ts: `runStateMachineDeclaration`, called by index.ts: `Runtime.runStateMachine`                                                                                                                                                                                   |
+| `state_machine:completed`      | `machine: string`, `runId: string`, `finalState: string`, `transitions: number`                                                                                                                                                                                                                                                                                                                                                                                | A state machine run reached a final state.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | state-machine-run.ts: `runStateMachineDeclaration`                                                                                                                                                                                                                                  |
+| `state_machine:failed`         | `machine: string`, `runId: string`, `state: string`, `errorCode: string`, `transitions: number`                                                                                                                                                                                                                                                                                                                                                                | A state machine run stopped, closed, in `state`: `STATE_MACHINE_OUTCOME` (no declared outcome in the answer), `STATE_MACHINE_BOUND` (`max_transitions` reached), `STATE_MACHINE_ACTION` (an action did not serve), or the runner's own code. Never the message.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | state-machine-run.ts: `runStateMachineDeclaration`                                                                                                                                                                                                                                  |
+| `error`                        | `error: Error`, `context?: Record<string, unknown> \| undefined`                                                                                                                                                                                                                                                                                                                                                                                               | An unhandled runtime error: a handler that threw or rejected (reported with `context: { event: <original type> }`), or the right-hand side of an async pipe (`~>`) that rejected — a cancellation or a timeout included — with `context: { source: 'workflow:async-pipe', runId, workflow, errorCode }`, forwarded by `Runtime.runWorkflow` until the branch settles.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | index.ts: `Runtime.emit`; executor.ts: `WorkflowExecutor.executeAsyncPipe`                                                                                                                                                                                                          |
+
+### `RuntimeEventHandler`
+
+```typescript
+export type RuntimeEventHandler = (event: RuntimeEvent) => void | Promise<void>;
+```
+
+A handler may be synchronous or return a `Promise`. A handler that throws, or
+whose returned promise rejects, is isolated by the dispatcher — see
+[`dispatchRuntimeEvent`](#dispatchruntimeevent) — and never interrupts the
+runtime or other handlers.
 
 ---
 
-**Questions?** Open an issue on [GitHub](https://github.com/pcl-lang/pcl/issues)
+## Event summaries (`describeRuntimeEvent`)
+
+`describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary`
+(`src/runtime/events/summary.ts`) converts any `RuntimeEvent` into a
+content-free summary used by every built-in logger and adapter.
+
+```typescript
+export type EventLevel = 'debug' | 'info' | 'warn' | 'error';
+
+export interface RuntimeEventSummary {
+  readonly level: EventLevel;
+  readonly message: string;
+  readonly data: Readonly<Record<string, unknown>>;
+}
+
+export const MAX_SUMMARY_ERROR_CHARS = 500;
+```
+
+Error text embedded in `message`/`data` (from `error.message`, `workflow:failed`'s
+`error`, etc.) is truncated to `MAX_SUMMARY_ERROR_CHARS` characters.
+
+| `type`                         | `level`                                                                                    | `message`                                                                                                                                                                                                                                       |
+| ------------------------------ | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `persona:activated`            | `info`                                                                                     | `Persona "<name>" activated`                                                                                                                                                                                                                    |
+| `persona:deactivated`          | `info`                                                                                     | `Persona "<name>" deactivated`                                                                                                                                                                                                                  |
+| `persona:message`              | `debug`                                                                                    | `Persona "<name>" received a message`                                                                                                                                                                                                           |
+| `persona:response`             | `info`                                                                                     | `Persona "<name>" responded` (or `... in <ms>ms` when `response.metadata.duration` is set)                                                                                                                                                      |
+| `team:formed`                  | `info`                                                                                     | `Team "<name>" formed`                                                                                                                                                                                                                          |
+| `team:disbanded`               | `info`                                                                                     | `Team "<name>" disbanded`                                                                                                                                                                                                                       |
+| `team:merge`                   | `info`                                                                                     | `Team "<name>" merged <n> responses`                                                                                                                                                                                                            |
+| `workflow:started`             | `info`                                                                                     | `Workflow "<name>" started`                                                                                                                                                                                                                     |
+| `workflow:step`                | `warn` if `step.status === 'failed'`, else `debug`                                         | `Workflow "<name>" <step.type> step "<step.name>" <step.status>`                                                                                                                                                                                |
+| `workflow:resumed`             | `info`                                                                                     | `Workflow "<name>" resumed from its checkpoint: <recorded> step(s) recorded, <n> run again`                                                                                                                                                     |
+| `workflow:step-replayed`       | `debug`                                                                                    | `Workflow "<name>" <step.type> step "<step.name>" replayed from its checkpoint`                                                                                                                                                                 |
+| `workflow:completed`           | `info`                                                                                     | `Workflow "<name>" completed` (with a duration suffix when known)                                                                                                                                                                               |
+| `workflow:failed`              | `error`                                                                                    | `Workflow "<name>" failed (<errorCode ?? 'UNCLASSIFIED'>)`                                                                                                                                                                                      |
+| `workflow:skipped`             | `info`                                                                                     | `Workflow "<name>" skipped: its when condition is false`                                                                                                                                                                                        |
+| `workflow:gate`                | `info` if `status === 'pass'`, else `warn`                                                 | `Gate "<gate>" (<verifier>) <status>`                                                                                                                                                                                                           |
+| `workflow:retry`               | `warn`                                                                                     | `Retrying step after <errorCode> (attempt <attempt>/<maxRetries>, in <delayMs>ms)`                                                                                                                                                              |
+| `workflow:escalation`          | `warn`                                                                                     | `Escalating failed step to "<persona>" (round <round>/<maxRounds>)`                                                                                                                                                                             |
+| `workflow:fallback`            | `warn`                                                                                     | `Workflow "<name>" failed (<errorCode>); fallback "<persona>" runs`                                                                                                                                                                             |
+| `workflow:iteration-limit`     | `warn`                                                                                     | `Workflow "<name>": <operator> stopped at its bound of <limit>`                                                                                                                                                                                 |
+| `hook:invoked`                 | `info` if `outcome === 'served'`, else `warn`                                              | `@<hook>(<capability>) on <entityKind> "<entity>": <outcome>` (with ` (<errorCode>)` when set)                                                                                                                                                  |
+| `state_machine:transition`     | `info`                                                                                     | `State machine "<machine>" went from <from> to <to>` (with ` on <outcome>` and ` (<capability>: <outcome>)` when set)                                                                                                                           |
+| `state_machine:completed`      | `info`                                                                                     | `State machine "<machine>" ended in <finalState> after <n> transition(s)`                                                                                                                                                                       |
+| `state_machine:failed`         | `error`                                                                                    | `State machine "<machine>" failed in <state> (<errorCode>) after <n> transition(s)`                                                                                                                                                             |
+| `error`                        | `error`                                                                                    | `Runtime error: <message, truncated>`                                                                                                                                                                                                           |
+| `persona:spawned`              | `info`                                                                                     | Spawned <count> extra instance(s) of "<persona>"                                                                                                                                                                                                |
+| `persona:despawned`            | `info`                                                                                     | Removed <count> extra instance(s) of "<persona>"                                                                                                                                                                                                |
+| `persona:variant-selected`     | `info`                                                                                     | Persona "<instance key>" answers as its variant                                                                                                                                                                                                 |
+| `persona:args-refused`         | `warn`                                                                                     | Persona "<persona>" refused its arguments (<reason>: parameter "<parameter>")                                                                                                                                                                   |
+| `persona:instantiated`         | `info`                                                                                     | Agent "<agent>" instantiated from template "<template>"                                                                                                                                                                                         |
+| `persona:slot-refused`         | `warn`                                                                                     | An instantiation was refused (<reason>: slot "<slot>")                                                                                                                                                                                          |
+| `persona:retired`              | `info`, `warn` when `abandonedCalls > 0`                                                   | Agent "<agent>" of template "<template>" retired[, forced past <n> call(s) still in flight]                                                                                                                                                     |
+| `persona:swapped`              | `info`                                                                                     | Persona "<persona>" swapped: <changed> changed; session <overridden> overridden by the file; session <preserved> kept; rebuilt <children> (each clause only when non-empty)                                                                     |
+| `persona:provider-failed`      | `warn`                                                                                     | Persona "<persona>": provider "<provider>" failed (<reason>, streaming when set)                                                                                                                                                                |
+| `persona:contract-failed`      | `warn` if `willRegenerate`, else `error`                                                   | Persona "<name>" violated contract "<contract>" (<verifier>) on attempt <attempt>/<maxAttempts>                                                                                                                                                 |
+| `command:executed`             | `info`                                                                                     | Command <command>: <summary, truncated>                                                                                                                                                                                                         |
+| `command:failed`               | `warn`                                                                                     | Command <command> refused: <summary, truncated>                                                                                                                                                                                                 |
+| `persona:stream-mode`          | `info`                                                                                     | Persona "<name>" streamed in <mode> mode (<reason>)                                                                                                                                                                                             |
+| `persona:capability`           | `info` if `served`, else `warn`                                                            | Persona "<persona>" capability "<capability>": <outcome> (<ms>ms)                                                                                                                                                                               |
+| `persona:access`               | `info` if `allowed`, else `warn`                                                           | Persona "<persona>" <capability>.<argument> (<kind>) or `request scope`: <outcome>, plus ` by "<rule>"` when a rule decided (<ms>ms)                                                                                                            |
+| `persona:lock-refused`         | `warn`                                                                                     | Persona "<persona>" is locked: <path> refused, with ` on team "<team>"` and ` (<reason>)` when set                                                                                                                                              |
+| `runtime:load-unanalysed`      | `warn`                                                                                     | A program of <declarations> declaration(s) was loaded without analyze(): the host vouched for it (<origin>)                                                                                                                                     |
+| `workflow:inline`              | `warn` if refused or `replaced`, else `info`                                               | Inline workflow "<workflow>" analysed in context / saved / saved, replacing the previous one: <outcome>                                                                                                                                         |
+| `persona:handover`             | `warn` if `rights.gained` or `rights.undecided` is non-empty, else `info`                  | Persona "<from>" handed over to "<to>": <n> message(s) moved; rights gained <n>, lost <n>                                                                                                                                                       |
+| `team:handover`                | `warn` if any moved member gained or has undecided rights, else `info`                     | Team "<from>" handed over to "<to>": <n> kept, <n> moved, <n> dropped, <n> started empty                                                                                                                                                        |
+| `persona:context-trimmed`      | `warn`                                                                                     | Persona "<persona>" dropped <dropped> older turn(s) to fit a <window>-token window                                                                                                                                                              |
+| `persona:images`               | `info`                                                                                     | Persona "<persona>" sends <count> image(s), <bytes> bytes (~<estimatedTokens> tokens), to provider "<provider>"                                                                                                                                 |
+| `team:delegated`               | `info`                                                                                     | Team "<name>" delegated "<topic>" to <member>                                                                                                                                                                                                   |
+| `team:debate-round`            | `info`                                                                                     | Team "<team>" debate round <round>/<rounds>: <responses> answered, agreement <agreement>                                                                                                                                                        |
+| `team:custom-merge`            | `info` if `merged`, `warn` if `cancelled`, else `error`                                    | Team "<team>" merge strategy "<strategy>": <outcome> (<responses> responses, <ms>ms)                                                                                                                                                            |
+| `router:selected`              | `info`                                                                                     | Router "<router>" selected <target> (rule <n+1>, or `fallback: no rule matched`)                                                                                                                                                                |
+| `experiment:assigned`          | `info`                                                                                     | Experiment "<experiment>" assigned the call to the arm "<arm>" (<target>)                                                                                                                                                                       |
+| `experiment:outcome`           | `info` if `pass`, else `warn`                                                              | Experiment "<experiment>", arm "<arm>": <outcome>                                                                                                                                                                                               |
+| `team:member-failed`           | `warn` if `willRetry`, else `error`                                                        | Team "<name>" member "<member>" failed, retrying in <delayMs>ms (or `failed and will not be retried`)                                                                                                                                           |
+| `workflow:paused`              | `info`                                                                                     | Workflow "<name>" held before "<step>" (<reason>)                                                                                                                                                                                               |
+| `session:marker`               | `info`                                                                                     | Marker "<name>"                                                                                                                                                                                                                                 |
+| `approval:requested`           | `info`                                                                                     | Approval of <kind> <target> (for "<persona>", in workflow "<workflow>" when set) requested from role "<role>", the person driving the session, or agent "<agent>" (a persona — not a human) (<withinMs/1000>s)                                  |
+| `approval:decided`             | `info` if `approved`, else `warn` (a refusal, a failure and an autonomous bypass all warn) | Approval of <kind> <target> (for "<persona>" when set): <outcome> (by agent "<agent>" when an agent decided) (<ms>ms)                                                                                                                           |
+| `persona:autonomous`           | `warn`                                                                                     | Persona "<persona>" is autonomous at risk <level>: waives <waived, or `approval at run time`>                                                                                                                                                   |
+| `persona:requirement-bypassed` | `warn`                                                                                     | Persona "<persona>" runs without <requirement> (for "<capability>" when set) (risk <level>, autonomous)                                                                                                                                         |
+| `persona:memory-view`          | `info` if `layer` is `'shared'` or `'lineage'`, else `warn`                                | Persona "<persona>" received <added> shared entr(y/ies), Persona "<persona>" sees <added> entr(y/ies) of its handover lineage, or Persona "<persona>" memory <layer>: <dropped> message(s) left out (plus `, <added> fabricated summary added`) |
+| `persona:memory-managed`       | `warn` if refused, cap reached or `touchesFloor`, else `info`                              | Persona "<persona>" memory <operation> <outcome> (<reason>) — <threadOps> thread operation(s), <rules> rule(s)                                                                                                                                  |
+| `persona:cache-hit`            | `info`                                                                                     | Persona "<persona>" answered from its cache (<match>[: <rules>], <ageMs>ms old), no model call                                                                                                                                                  |
+| `persona:outcome`              | `info` (pass), `warn` (fail)                                                               | Persona "<persona>" call passed\|failed [on "<provider>"] [(table <table>, row <key>)]                                                                                                                                                          |
+| `persona:escalation`           | `info` (escalated), `warn` (not-measured)                                                  | Persona "<persona>" escalated to "<target>": <source> confidence <valueBp> bp below <thresholdBp> bp                                                                                                                                            |
+| `team:member-outcome`          | `info` (pass), `warn` (fail)                                                               | Team "<team>" member "<member>" answered within its contract\|failed                                                                                                                                                                            |
+| `knowledge:shared`             | `info`                                                                                     | Persona "<persona>" shared to "<topic>" (<source>)                                                                                                                                                                                              |
+| `persona:memory-written`       | `info`                                                                                     | Persona "<persona>" wrote / replaced a fact or context value[, kept on disk]; memory restored from a snapshot: <n> judgement(s), <m> message(s); <n> expired entries removed                                                                    |
+| `session:forgotten`            | `warn`                                                                                     | Session memory erased, or Persona "<persona>" memory erased                                                                                                                                                                                     |
+
+`data` carries only identifiers, counts, statuses, timings and (for
+`persona:response`) token usage — never message/response content, workflow
+`input`/`output`, or persona configuration/memory. Per type:
+
+| `type`                                      | `data` fields                                                                                                                                                                                                                                                                                                                              |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `persona:activated` / `persona:deactivated` | `personaId`, `persona` (name)                                                                                                                                                                                                                                                                                                              |
+| `persona:message`                           | `personaId`, `persona`, `messageId`, `from`                                                                                                                                                                                                                                                                                                |
+| `persona:response`                          | `personaId`, `persona`, `responseId`, `runId?`, `stepId?`, `provider?`, `model`, `durationMs`, `tokens?` (`{ prompt, completion, cacheRead, cacheWrite, total }` or just `{ total }` when only `tokensUsed` is known)                                                                                                                      |
+| `team:formed` / `team:disbanded`            | `teamId`, `team` (name), `members` (count)                                                                                                                                                                                                                                                                                                 |
+| `team:merge`                                | `teamId`, `team`, `mergeMode`, `responses` (count), `durationMs`; for `majority` and `weighted` also `winner` (the winning member's persona id) and `confidenceSources` — counts of `measured`, `estimate`, `override`, `aggregate`, `none`, and `forcedOverMeasurement` (host `force` declarations that overruled a measurement, ADR-052) |
+| `workflow:started` / `workflow:skipped`     | `runId`, `workflow` (name)                                                                                                                                                                                                                                                                                                                 |
+| `workflow:step`                             | `runId`, `workflow`, `stepId`, `stepType`, `step` (name), `status`, `errorCode?`, `durationMs?`                                                                                                                                                                                                                                            |
+| `workflow:resumed`                          | `runId`, `workflow`, `recorded`, `rerun`                                                                                                                                                                                                                                                                                                   |
+| `workflow:step-replayed`                    | `runId`, `workflow`, `stepId`, `stepType`, `step` (name), `key`                                                                                                                                                                                                                                                                            |
+| `workflow:completed`                        | `runId`, `workflow`, `durationMs?`, `fallbackUsed?`                                                                                                                                                                                                                                                                                        |
+| `workflow:failed`                           | `runId`, `workflow`, `status`, `errorCode`, `error` (truncated), `durationMs?`                                                                                                                                                                                                                                                             |
+| `workflow:gate`                             | `runId`, `workflow`, `stepId`, `gate`, `verifier`, `status`, `durationMs`, `evidenceDigest`                                                                                                                                                                                                                                                |
+| `workflow:retry`                            | `runId`, `workflow`, `stepId`, `attempt`, `maxRetries`, `delayMs`, `errorCode`                                                                                                                                                                                                                                                             |
+| `workflow:escalation`                       | `runId`, `workflow`, `stepId`, `persona`, `round`, `maxRounds`, `errorCode`                                                                                                                                                                                                                                                                |
+| `workflow:fallback`                         | `runId`, `workflow`, `persona`, `errorCode`                                                                                                                                                                                                                                                                                                |
+| `workflow:iteration-limit`                  | `runId`, `workflow`, `operator`, `limit`                                                                                                                                                                                                                                                                                                   |
+| `hook:invoked`                              | `entityKind`, `entity`, `hook`, `capability`, `timing`, `outcome`, `errorCode`, `durationMs` (the digests stay on the event)                                                                                                                                                                                                               |
+| `state_machine:transition`                  | `machine`, `runId`, `fromState`, `toState` (never `from`/`to`: those keys name the personas an audit policy is read for), `outcome`, `transitions`, `capability?`, `actionOutcome?`, `argumentsDigest?`, `resultDigest?`                                                                                                                   |
+| `state_machine:completed`                   | `machine`, `runId`, `finalState`, `transitions`                                                                                                                                                                                                                                                                                            |
+| `state_machine:failed`                      | `machine`, `runId`, `state`, `errorCode`, `transitions`                                                                                                                                                                                                                                                                                    |
+| `error`                                     | `errorName`, `error` (truncated), `context?`                                                                                                                                                                                                                                                                                               |
+| `persona:spawned`                           | `persona`, `count`, `instances`                                                                                                                                                                                                                                                                                                            |
+| `persona:despawned`                         | `persona`, `count`                                                                                                                                                                                                                                                                                                                         |
+| `persona:variant-selected`                  | `persona` (the instance key), `declared`, `bindings` (member names), `promptDigest`                                                                                                                                                                                                                                                        |
+| `persona:args-refused`                      | `persona`, `parameter?`, `reason` — never the value                                                                                                                                                                                                                                                                                        |
+| `persona:instantiated`                      | `persona`, `template`, `slots` (name, HMAC digest, length — never the value), `instances` (key, prompt digest), `templateDigest`, `signed`                                                                                                                                                                                                 |
+| `persona:slot-refused`                      | `template?`, `slot?`, `shape?`, `reason` — never the value                                                                                                                                                                                                                                                                                 |
+| `persona:retired`                           | `persona`, `template`, `instances`, `abandonedCalls`                                                                                                                                                                                                                                                                                       |
+| `persona:swapped`                           | `persona`, `from?`, `to`, `changed`, `preserved`, `overridden`, `teams`, `children`, `messagesKept`, `active`, `instances?`                                                                                                                                                                                                                |
+| `persona:provider-failed`                   | `persona`, `provider`, `reason`, `streaming`                                                                                                                                                                                                                                                                                               |
+| `persona:contract-failed`                   | `personaId`, `persona`, `contract`, `verifier`, `status`, `attempt`, `maxAttempts`, `willRegenerate`, `evidenceDigest?`, `durationMs`                                                                                                                                                                                                      |
+| `command:executed`                          | `command`, `changed`                                                                                                                                                                                                                                                                                                                       |
+| `command:failed`                            | `command`                                                                                                                                                                                                                                                                                                                                  |
+| `persona:stream-mode`                       | `personaId`, `persona`, `mode`, `reason`                                                                                                                                                                                                                                                                                                   |
+| `persona:capability`                        | `persona`, `capability`, `implementation?`, `outcome`, `argumentsDigest`, `resultDigest?`, `durationMs`, `bound?` (member names), `origin?` (`retrieval`), and on a served skill load `skill`, `skillPath?`, `skillSha256`, `skillBytes`                                                                                                   |
+| `persona:access`                            | `persona`, `capability?`, `argument`, `kind`, `rule?`, `outcome`, `valueDigest`, `resolver?`, `evidenceDigest?`, `durationMs` (never the value)                                                                                                                                                                                            |
+| `persona:lock-refused`                      | `persona`, `path`, `team?`, `reason?` (truncated)                                                                                                                                                                                                                                                                                          |
+| `runtime:load-unanalysed`                   | `origin`, `digest`, `declarations`                                                                                                                                                                                                                                                                                                         |
+| `workflow:inline`                           | `action`, `workflow?`, `digest?`, `replaced`, `outcome` — never the steps                                                                                                                                                                                                                                                                  |
+| `persona:handover`                          | `handoverId`, `from`, `to`, `memoryMessages`, `droppedMessages`, `contextKeys`, `factKeys`, `gained`, `undecided`, `lost` (count), `unchanged` (count), `durationMs`                                                                                                                                                                       |
+| `team:handover`                             | `handoverId`, `from`, `to`, `kept`, `moved` (`"from→to"` strings), `dropped`, `started`, `durationMs`                                                                                                                                                                                                                                      |
+| `persona:context-trimmed`                   | `persona`, `dropped`, `kept`, `estimatedTokens`, `window`                                                                                                                                                                                                                                                                                  |
+| `persona:images`                            | `persona`, `provider`, `count`, `bytes`, `estimatedTokens`, `digests` (never an image)                                                                                                                                                                                                                                                     |
+| `team:delegated`                            | `teamId`, `team`, `topic`, `member`                                                                                                                                                                                                                                                                                                        |
+| `team:debate-round`                         | `team`, `round`, `rounds`, `responses`, `agreement`, `consensusReached`                                                                                                                                                                                                                                                                    |
+| `team:custom-merge`                         | `team`, `strategy`, `outcome`, `responses`, `absent`, `inputDigest`, `resultDigest?`, `attribution`, `durationMs`                                                                                                                                                                                                                          |
+| `router:selected`                           | `router`, `target`, `targetKind`, `persona` or `team` (the target, so its audit policy applies — ADR-043 D9), or `experiment` when the router chose one, `rule`, `runId?`, `stepId?`                                                                                                                                                       |
+| `experiment:assigned`                       | `experiment`, `arm`, `target`, `runId?`, `stepId?` — never the caller                                                                                                                                                                                                                                                                      |
+| `experiment:outcome`                        | `experiment`, `arm`, `outcome`, `tokens?`, `runId?`, `stepId?`                                                                                                                                                                                                                                                                             |
+| `team:member-failed`                        | `teamId`, `team`, `member`, `attempt`, `maxRetries`, `delayMs`, `errorCode`                                                                                                                                                                                                                                                                |
+| `workflow:paused`                           | `runId`, `workflow`, `step`, `reason`                                                                                                                                                                                                                                                                                                      |
+| `session:marker`                            | `marker`                                                                                                                                                                                                                                                                                                                                   |
+| `approval:requested`                        | `id`, `persona?`, `workflow?`, `kind`, `target`, `decider`, `role?`, `agent?`, `withinMs`, `subjectDigest`                                                                                                                                                                                                                                 |
+| `approval:decided`                          | `id`, `persona?`, `workflow?`, `kind`, `target`, `decider`, `role?`, `agent?`, `outcome`, `approver?` (pseudonym), `attestation?`, `rationaleDigest?`, `durationMs`                                                                                                                                                                        |
+| `persona:autonomous`                        | `persona`, `level`, `written`, `waived`                                                                                                                                                                                                                                                                                                    |
+| `persona:requirement-bypassed`              | `persona`, `level`, `requirement`, `capability?`                                                                                                                                                                                                                                                                                           |
+| `persona:memory-view`                       | `persona`, `layer`, `dropped`, `added`, `origin?`                                                                                                                                                                                                                                                                                          |
+| `persona:memory-managed`                    | `persona`, `operation`, `outcome`, `reason`, `threadOps`, `rules`, `touchesFloor`, `refusalsThisSend?`                                                                                                                                                                                                                                     |
+| `persona:cache-hit`                         | `persona`, `entry` (ordinal), `match`, `rules`, `ageMs`                                                                                                                                                                                                                                                                                    |
+| `persona:outcome`                           | `persona`, `declared`, `outcome`, `provider`, `route`, `confidenceBp`                                                                                                                                                                                                                                                                      |
+| `persona:escalation`                        | `persona`, `target`, `outcome`, `source`, `valueBp`, `thresholdBp`                                                                                                                                                                                                                                                                         |
+| `team:member-outcome`                       | `team`, `member`, `outcome`                                                                                                                                                                                                                                                                                                                |
+| `knowledge:shared`                          | `persona`, `topic`, `source`, `id`                                                                                                                                                                                                                                                                                                         |
+| `persona:memory-written`                    | `persona`, `operation`, `slot`, `entries`, `conversation`, `durable`                                                                                                                                                                                                                                                                       |
+| `session:forgotten`                         | `scope`, `persona?`, `conversation`, `judgements`, `sessionEntries`, `sharedEntries`, `cachedResponses`                                                                                                                                                                                                                                    |
+
+`undefined` fields are omitted from `data` rather than serialized as `null`.
+
+---
+
+## Core types
+
+From `src/runtime/events/types.ts`:
+
+```typescript
+export type { RuntimeEvent, RuntimeEventHandler } from '../index.js';
+
+/** The discriminant of RuntimeEvent, e.g. 'workflow:failed'. */
+export type RuntimeEventType = RuntimeEvent['type'];
+
+/** Predicate used by EventEmitter#onFiltered. */
+export type EventFilter = (event: RuntimeEvent) => boolean;
+
+/** A handler narrowed to a single event type, used by EventEmitter#onType. */
+export type TypedEventHandler<T extends RuntimeEventType> = (
+  event: Extract<RuntimeEvent, { type: T }>
+) => void | Promise<void>;
+```
+
+`TypedEventHandler<T>` is how you get a fully-typed payload for one event
+without a manual type guard:
+
+```typescript
+import type { TypedEventHandler } from '@pcl/sdk/runtime';
+
+const onGate: TypedEventHandler<'workflow:gate'> = (event) => {
+  // event.status, event.gate, event.verifier, event.durationMs are all typed
+  if (event.status !== 'pass') {
+    console.warn(`gate ${event.gate} ${event.status}`);
+  }
+};
+
+emitter.onType('workflow:gate', onGate);
+```
+
+---
+
+## `EventEmitter`
+
+`src/runtime/events/emitter.ts`. Construct with the factory:
+
+```typescript
+export function createEventEmitter(): EventEmitter;
+```
+
+### Methods
+
+| Method       | Signature                                                                                                                 | Behavior                                                                                        |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `on`         | `on(handler: RuntimeEventHandler): () => void`                                                                            | Subscribes to every event. Returns an unsubscribe function.                                     |
+| `onFiltered` | `onFiltered(filter: EventFilter, handler: RuntimeEventHandler): () => void`                                               | Subscribes only to events for which `filter(event)` is `true`. Returns an unsubscribe function. |
+| `onType`     | `onType<T extends RuntimeEventType>(type: T, handler: TypedEventHandler<T>): () => void`                                  | Subscribes to one event type with a narrowed payload. Returns an unsubscribe function.          |
+| `off`        | `off(handler: RuntimeEventHandler): void`                                                                                 | Removes a handler previously added with `on`.                                                   |
+| `clear`      | `clear(): void`                                                                                                           | Removes every handler (all subscription kinds).                                                 |
+| `emit`       | `emit(event: RuntimeEvent): void`                                                                                         | Synchronous fan-out to all matching handlers; each call is isolated (see below).                |
+| `emitAsync`  | `emitAsync(event: RuntimeEvent): Promise<void>`                                                                           | Same fan-out, but awaits every handler's returned promise (via `Promise.all`) before resolving. |
+| `getStats`   | `getStats(): { handlerCount: number; emitCount: number; errorCount: number; typedHandlerCounts: Record<string, number> }` | Snapshot of emitter usage.                                                                      |
+| `resetStats` | `resetStats(): void`                                                                                                      | Resets `emitCount` and `errorCount` to `0`. Does not remove handlers.                           |
+
+### Error isolation
+
+Every handler invocation — sync or async — is wrapped individually. A
+throwing handler, or a handler whose promise rejects, does not stop the
+other handlers or the emit call. `errorCount` is incremented, the error is
+logged (`console.error('[PCL EventEmitter] Handler error:', error)`), and a
+synthetic event is re-emitted:
+
+```typescript
+{
+  type: 'error',
+  error, // the thrown/rejected value
+  context: { event: event.type, handler: handler.name },
+}
+```
+
+This re-emission is guarded so that a failure inside an `error`-type
+handler cannot recurse.
+
+### Example
+
+```typescript
+import { createEventEmitter } from '@pcl/sdk/runtime';
+
+const emitter = createEventEmitter();
+
+const unsubscribe = emitter.on((event) => {
+  console.log(event.type);
+});
+
+emitter.onType('workflow:failed', (event) => {
+  console.error(event.workflow.name, event.errorCode);
+});
+
+emitter.onFiltered(
+  (event) => event.type.startsWith('workflow:'),
+  (event) => recordWorkflowEvent(event)
+);
+
+emitter.emit({ type: 'workflow:started', workflow });
+
+unsubscribe();
+console.log(emitter.getStats());
+```
+
+---
+
+## `dispatchRuntimeEvent`
+
+`src/runtime/events/dispatch.ts`:
+
+```typescript
+export function dispatchRuntimeEvent(
+  handlers: Iterable<RuntimeEventHandler>,
+  event: RuntimeEvent,
+  onError: (error: unknown, event: RuntimeEvent) => void
+): void;
+```
+
+Iterates `handlers`, invoking each with `event`. A handler that throws
+synchronously is caught immediately; a handler that returns a thenable has
+`.then(undefined, (err) => onError(err, event))` attached so a later
+rejection is also routed to `onError`. `Runtime`, `PersonaInstance`,
+`TeamInstance` and the workflow executor emit through it; `EventEmitter` has
+its own equivalent loop. Use it directly only when writing a custom emitter.
+
+---
+
+## Loggers
+
+All loggers consume `describeRuntimeEvent` output — they never see raw
+`persona:message`/`persona:response` content, workflow `input`/`output`, or
+persona memory/configuration.
+
+### `createConsoleLogger`
+
+```typescript
+export function createConsoleLogger(
+  config?: ConsoleLoggerConfig
+): RuntimeEventHandler;
+
+export interface ConsoleLoggerConfig {
+  readonly level?: LogLevel; // default: 'info'
+  readonly timestamps?: boolean; // default: true
+  readonly colors?: boolean; // default: true
+  readonly pretty?: boolean; // default: false
+}
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+```
+
+Events below the configured `level` (using the `debug < info < warn < error`
+ordering) are dropped. Each line is `[timestamp?] [LEVEL] [type] message[context]`,
+written with `console.error` for `level: 'error'` and `console.log`
+otherwise.
+
+```typescript
+import { createConsoleLogger } from '@pcl/sdk/runtime';
+
+runtime.on(createConsoleLogger({ level: 'warn', colors: false }));
+```
+
+### `createStructuredLogger`
+
+```typescript
+export function createStructuredLogger(
+  config?: StructuredLoggerConfig
+): RuntimeEventHandler;
+
+export interface StructuredLoggerConfig {
+  readonly metadata?: Record<string, unknown>; // default: {}
+  readonly includeStack?: boolean; // default: true
+  readonly output?: (entry: StructuredLogEntry) => void; // default: console.log(JSON.stringify(entry))
+  readonly now?: () => Date; // default: () => new Date()
+}
+
+export interface StructuredLogEntry {
+  readonly timestamp: string; // ISO 8601, from config.now()
+  readonly level: EventLevel;
+  readonly event: string; // RuntimeEventType
+  readonly message: string;
+  readonly data: Record<string, unknown>;
+  readonly metadata?: Record<string, unknown>;
+  readonly error?: {
+    readonly message: string;
+    readonly stack?: string; // present only when includeStack is true
+    readonly name: string;
+  };
+}
+```
+
+`error` is populated for `type: 'error'` events (from the `Error` object)
+and for `workflow:failed` (`name` is the `errorCode`, `message` is the
+summary's `error` text). A throwing `output` function is not caught inside
+the logger itself; it propagates to whatever dispatches the handler, which
+isolates it (`Runtime` reports it as an `error` event, see
+[Overview](#overview)).
+
+```typescript
+import { createStructuredLogger } from '@pcl/sdk/runtime';
+
+runtime.on(
+  createStructuredLogger({
+    metadata: { service: 'pcl-runtime', env: process.env.NODE_ENV },
+    output: (entry) => logStream.write(JSON.stringify(entry) + '\n'),
+  })
+);
+```
+
+### `createFileLogger`
+
+```typescript
+export function createFileLogger(config?: FileLoggerConfig): {
+  handler: RuntimeEventHandler;
+  close: () => Promise<void>;
+};
+
+export interface FileLoggerConfig {
+  readonly directory?: string; // default: './logs'
+  readonly filename?: string; // default: 'pcl-runtime'
+  readonly maxSize?: number; // default: 10 * 1024 * 1024 (10 MiB)
+  readonly maxFiles?: number; // default: 5
+  readonly timestamps?: boolean; // default: true
+  readonly pretty?: boolean; // default: false
+}
+```
+
+Appends one JSON line per event to `<directory>/<filename>.log`:
+`{ timestamp?, level, event, message, data }` (the same content-free summary
+shape). Writes are batched with a 100 ms debounce (`flush()`); when the
+buffered-plus-incoming size would exceed `maxSize`, the file is rotated
+(`file` → `file.1` → `file.2` …, deleting the oldest file beyond `maxFiles`).
+Call `close()` on shutdown to flush pending writes and close the stream —
+failing to do so can lose the last (debounced) batch.
+
+```typescript
+import { createFileLogger } from '@pcl/sdk/runtime';
+
+const fileLogger = createFileLogger({ directory: './logs', maxFiles: 10 });
+runtime.on(fileLogger.handler);
+
+process.on('beforeExit', () => void fileLogger.close());
+```
+
+---
+
+## Adapters
+
+### Analytics — `createAnalyticsAdapter`
+
+```typescript
+export function createAnalyticsAdapter(
+  config: AnalyticsAdapterConfig
+): RuntimeEventHandler;
+
+export interface AnalyticsAdapterConfig {
+  readonly provider: AnalyticsProvider; // required
+  readonly userId?: string; // default: 'anonymous'
+  readonly globalProperties?: Record<string, unknown>; // default: {}
+  readonly filter?: (event: RuntimeEvent) => boolean;
+}
+
+export interface AnalyticsProvider {
+  track(
+    event: string,
+    properties: Record<string, unknown>
+  ): void | Promise<void>;
+  identify?(
+    userId: string,
+    traits: Record<string, unknown>
+  ): void | Promise<void>;
+}
+```
+
+`ANALYTICS_EVENT_NAMES: Readonly<Record<RuntimeEventType, string>>` maps
+every event type to a human-readable analytics event name (this mapping is
+typed against `Record<RuntimeEventType, string>`, so it cannot silently omit
+a member of the union):
+
+| `RuntimeEventType`         | Analytics event name       |
+| -------------------------- | -------------------------- |
+| `persona:activated`        | `Persona Activated`        |
+| `persona:deactivated`      | `Persona Deactivated`      |
+| `persona:provider-failed`  | `Persona Provider Failed`  |
+| `persona:message`          | `Persona Message Received` |
+| `persona:response`         | `Persona Responded`        |
+| `team:formed`              | `Team Formed`              |
+| `team:disbanded`           | `Team Disbanded`           |
+| `team:merge`               | `Team Responses Merged`    |
+| `workflow:started`         | `Workflow Started`         |
+| `workflow:step`            | `Workflow Step`            |
+| `workflow:resumed`         | `Workflow Resumed`         |
+| `workflow:step-replayed`   | `Workflow Step Replayed`   |
+| `workflow:completed`       | `Workflow Completed`       |
+| `workflow:failed`          | `Workflow Failed`          |
+| `workflow:skipped`         | `Workflow Skipped`         |
+| `workflow:gate`            | `Gate Evaluated`           |
+| `workflow:retry`           | `Step Retry Scheduled`     |
+| `workflow:escalation`      | `Step Escalated`           |
+| `workflow:fallback`        | `Workflow Fallback Used`   |
+| `workflow:iteration-limit` | `Iteration Limit Reached`  |
+| `hook:invoked`             | `Lifecycle Hook Invoked`   |
+| `state_machine:transition` | `State Machine Transition` |
+| `state_machine:completed`  | `State Machine Completed`  |
+| `state_machine:failed`     | `State Machine Failed`     |
+| `error`                    | `Runtime Error`            |
+
+The handler calls
+`provider.track(ANALYTICS_EVENT_NAMES[event.type], { ...globalProperties, ...summary.data, eventType: event.type, userId, timestamp })`.
+`provider.track` failures are caught and logged
+(`console.error('[AnalyticsAdapter] Failed to track event:', error)`), never
+thrown back into the runtime.
+
+```typescript
+import { createAnalyticsAdapter } from '@pcl/sdk/runtime';
+
+runtime.on(
+  createAnalyticsAdapter({
+    provider: segmentProvider,
+    userId: currentUser.id,
+    filter: (event) => event.type !== 'persona:message',
+  })
+);
+```
+
+### Error tracking — `createErrorTrackingAdapter`
+
+```typescript
+export function createErrorTrackingAdapter(
+  config: ErrorTrackingAdapterConfig
+): ErrorTrackingHandler;
+
+// The handler itself (pass it to `runtime.on`), carrying its breadcrumb buffer.
+export type ErrorTrackingHandler = RuntimeEventHandler & {
+  readonly getBreadcrumbs: () => readonly Breadcrumb[]; // oldest first
+  readonly clearBreadcrumbs: () => void;
+};
+
+export interface ErrorTrackingAdapterConfig {
+  readonly provider: ErrorTrackingProvider; // required
+  readonly environment?: string; // default: 'development'
+  readonly release?: string; // default: 'unknown'
+  readonly globalTags?: Record<string, string>; // default: {}
+  readonly captureBreadcrumbs?: boolean; // default: true
+}
+
+export interface ErrorTrackingProvider {
+  captureException(
+    error: Error,
+    context?: Record<string, unknown>
+  ): string | Promise<string>;
+  captureMessage?(message: string, level: EventLevel): string | Promise<string>;
+  setUser?(user: Record<string, unknown>): void;
+  setContext?(key: string, context: Record<string, unknown>): void;
+}
+
+export interface Breadcrumb {
+  readonly type: string;
+  readonly timestamp: Date;
+  readonly message: string;
+  readonly data: Readonly<Record<string, unknown>>;
+}
+```
+
+`type: 'error'` events are captured with `event.error` directly.
+`workflow:failed` events are captured by synthesizing an `Error` (`name`:
+`errorCode ?? 'WorkflowError'`, `message`: the summary's `error` text) —
+there is no separate `workflow:error` event; see
+[Migration](#migration-from-the-previous-event-names).
+
+Every other event, when `captureBreadcrumbs` is `true`, is appended as a
+breadcrumb (ring buffer of `MAX_BREADCRUMBS = 50`, oldest dropped first);
+the most recent `BREADCRUMBS_PER_ERROR = 10` breadcrumbs are attached to the
+`context` passed to `captureException`. Capture failures are caught and
+logged (`console.error('[ErrorTrackingAdapter] Failed to capture error:', captureError)`).
+
+```typescript
+import { createErrorTrackingAdapter } from '@pcl/sdk/runtime';
+
+const tracker = createErrorTrackingAdapter({
+  provider: sentryProvider,
+  environment: process.env.NODE_ENV ?? 'development',
+  release: process.env.GIT_SHA,
+});
+runtime.on(tracker);
+
+const timeline = tracker.getBreadcrumbs();
+```
+
+### Database — `createDatabaseAdapter`
+
+```typescript
+export function createDatabaseAdapter(config: DatabaseAdapterConfig): {
+  readonly handler: RuntimeEventHandler;
+  readonly close: () => Promise<void>; // stops the timer, flushes, closes
+  readonly flush: () => Promise<void>; // writes the buffered batch now
+  readonly getDroppedEventCount: () => number;
+};
+
+export interface DatabaseAdapterConfig {
+  readonly provider: DatabaseProvider; // required
+  readonly eventsTable?: string; // default: 'pcl_events'
+  readonly personaExecutionsTable?: string; // default: 'pcl_persona_executions'
+  readonly workflowExecutionsTable?: string; // default: 'pcl_workflow_executions'
+  readonly costsTable?: string; // default: 'pcl_costs'
+  readonly batchSize?: number; // default: 10
+  readonly flushInterval?: number; // default: 1000 (ms)
+  readonly maxBufferedEvents?: number; // default: 1000
+  readonly filter?: (event: RuntimeEvent) => boolean;
+  readonly costCalculator?: CostCalculator;
+}
+
+export interface DatabaseProvider {
+  insert(table: string, data: Record<string, unknown>): Promise<void>;
+  insertMany?(
+    table: string,
+    data: readonly Record<string, unknown>[]
+  ): Promise<void>;
+  close?(): Promise<void>;
+}
+```
+
+`db.getDroppedEventCount()` returns how many events were discarded
+because the in-memory retry buffer exceeded `maxBufferedEvents` while
+inserts kept failing.
+
+**Buffering:** every matching event is added to a batch; the batch flushes
+either when it reaches `batchSize` or every `flushInterval` ms (a `setInterval`
+that is `.unref()`'d, so it never keeps the process alive). A failed flush
+re-queues the batch at the front for the next attempt; once the buffer would
+exceed `maxBufferedEvents`, the oldest buffered events are dropped instead
+(counted by `getDroppedEventCount()`). `provider.insertMany` is used when
+available, otherwise `provider.insert` is called once per row. All flush and
+per-table write failures are caught and logged
+(`console.error('[DatabaseAdapter] Failed to flush events:', ...)` /
+`'Failed to store specialized record:'`), never thrown. `close()` stops the
+flush timer, flushes once more, and calls `provider.close?.()`.
+
+**Tables written** (column lists, not full schemas — types are whatever the
+`DatabaseProvider` implementation persists them as):
+
+| Table (config key, default)                           | Written on                                                                                                            | Columns                                                                                                                                                                                                                                  |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `eventsTable` (`pcl_events`)                          | every event that passes `filter`                                                                                      | `type`, `level`, `message`, `timestamp`, `data` (JSON string)                                                                                                                                                                            |
+| `personaExecutionsTable` (`pcl_persona_executions`)   | `persona:response`                                                                                                    | `personaId`, `personaName`, `responseId`, `runId`, `stepId`, `model`, `durationMs`, `promptTokens`, `completionTokens`, `cacheReadTokens`, `cacheWriteTokens`, `totalTokens`, `timestamp` (missing numeric fields are written as `null`) |
+| `costsTable` (`pcl_costs`)                            | `persona:response`, only when `usage`, `model`, and `costCalculator` are all present and the calculated cost is known | `provider`, `model`, `personaId`, `runId`, `stepId`, `promptTokens`, `completionTokens`, `cacheReadTokens`, `cacheWriteTokens`, `cost`, `timestamp`                                                                                      |
+| `workflowExecutionsTable` (`pcl_workflow_executions`) | `workflow:completed`, `workflow:failed`, `workflow:skipped`                                                           | `runId`, `workflow`, `status`, `durationMs`, `errorCode`, `fallbackUsed`, `timestamp`                                                                                                                                                    |
+
+```typescript
+import { createDatabaseAdapter } from '@pcl/sdk/runtime';
+import { CostCalculator } from '@pcl/sdk/runtime';
+
+const db = createDatabaseAdapter({
+  provider: postgresProvider,
+  costCalculator: new CostCalculator(),
+  batchSize: 25,
+});
+runtime.on(db.handler);
+
+process.on('beforeExit', () => void db.close());
+```
+
+`CostCalculator` and its default price list, `KNOWN_MODEL_PRICING`, are
+exported from both `@pcl/sdk` and `@pcl/sdk/runtime` — verified 2026-12-19
+against `src/index.ts` and `src/runtime/index.ts`. Pass your own instance
+(seeded with `setPricing`/`getPricing` for a model not in
+`KNOWN_MODEL_PRICING`, or a custom price list) to have the `pcl_costs` table
+written with your pricing instead of the adapter's own default.
+
+---
+
+## Data minimization
+
+Every built-in logger and adapter in this document is built on
+`describeRuntimeEvent`, which never includes prompt or response content,
+workflow `input`/`output`, persona memory, or persona configuration —
+only identifiers (`personaId`, `runId`, `stepId`, …), names, statuses,
+durations, and token/cost counts. This is a deliberate choice, not an
+omission: shipping content-free summaries to loggers/analytics/error
+tracking/databases by default avoids leaking sensitive data into systems
+that were not necessarily provisioned to hold it (GDPR art. 5(1)(c), data
+minimization).
+
+A host application that genuinely needs message or response content —
+for debugging, audit, or product features — should subscribe to
+`runtime.on(handler)` directly and read the full, typed `RuntimeEvent`
+payload (e.g. `event.message.content`, `event.response.content`,
+`event.workflow.input`/`output`) itself; the built-in handlers documented
+above intentionally do not expose it. That host is then responsible for its
+own redaction and retention policy.
+
+**Agents of a template** (ADR-044). The raw, in-process event carries the
+`PersonaState` of an agent, whose configuration holds the prompt **with the
+slot's value in it**. `describeRuntimeEvent` and every built-in handler leave it
+out; a host handler that serializes the raw event writes the value wherever it
+writes, and owns that choice.
+
+Two building blocks in `@pcl/sdk/observability` help with this:
+
+- `redact(text, options?)` (`src/observability/redaction.ts`) — best-effort
+  masking of secrets (private keys, JWTs, bearer tokens, API keys, AWS/GitHub
+  tokens) and personal data (emails, IBANs, payment card numbers) in a
+  string. It is pattern matching, not anonymization — treat redacted output
+  as reduced risk, not as safe to retain indefinitely (GDPR recital 26).
+- `traceWorkflows(runtime, options?)` (`src/observability/workflow-tracing.ts`)
+  — subscribes to `RuntimeEvent`s and emits OpenTelemetry spans (one per
+  workflow run, one child span per step) with no prompt/response/input/output
+  captured unless `{ captureContent: true }` is set, in which case content is
+  redacted via `redact()` and truncated to `maxContentLength`. See
+  [Governed Execution → Tracing](../guides/GOVERNED-EXECUTION.md#tracing) for
+  the full span/attribute layout.
+
+---
+
+## Migration from the previous event names
+
+An earlier draft of this document (and of `docs/guides/EVENT-SYSTEM.md`)
+described a second, incompatible event union — `persona:before`,
+`persona:after`, `persona:error`, `workflow:start`, `workflow:step` (with
+`stepName`/`stepIndex`/`totalSteps`), `workflow:complete`, `workflow:error`,
+`llm:call`, `llm:response`, `llm:error`, a `timestamp` field on every event,
+and exported types like `PersonaBeforeEvent`/`LLMResponseEvent`/`WorkflowCompleteEvent`
+— that the runtime never actually emitted. That union has been removed. The
+table below maps each removed name to what to use instead.
+
+| Removed                                                                                                                                                                                                              | Replacement                                                                                                                                                                                                                                  |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `persona:before`                                                                                                                                                                                                     | `persona:message` (fired when the persona receives the message that will drive its response; there is no separate "about to execute" event)                                                                                                  |
+| `persona:after`                                                                                                                                                                                                      | `persona:response` — duration is `response.metadata.duration` (ms), not a `timestamp` diff                                                                                                                                                   |
+| `persona:error`                                                                                                                                                                                                      | No equivalent event. A persona/provider failure surfaces as `workflow:step` with `status: 'failed'`, then `workflow:retry` (if retries remain) or `workflow:failed` with `errorCode: 'PROVIDER_INVOCATION'` (or another provider error code) |
+| `workflow:start`                                                                                                                                                                                                     | `workflow:started`                                                                                                                                                                                                                           |
+| `workflow:step` (old shape: `stepName`, `stepIndex`, `totalSteps`)                                                                                                                                                   | `workflow:step` (new shape: `step: WorkflowStepState` with `id`, `name`, `type`, `status`, `error`; use `workflow.steps.length` for a total and `workflow.currentStep` for the index)                                                        |
+| `workflow:complete`                                                                                                                                                                                                  | `workflow:completed`                                                                                                                                                                                                                         |
+| `workflow:error`                                                                                                                                                                                                     | `workflow:failed` (`error: string`, `errorCode?: string`)                                                                                                                                                                                    |
+| `llm:call`                                                                                                                                                                                                           | No equivalent event. There is no pre-call hook; instrument the `Provider` implementation directly if you need this, or use `traceWorkflows` for span-level visibility                                                                        |
+| `llm:response`                                                                                                                                                                                                       | `persona:response` — model is `response.metadata.model`, token usage is `response.metadata.usage` (`TokenUsage`)                                                                                                                             |
+| `llm:error`                                                                                                                                                                                                          | No equivalent event; see `persona:error` row above — provider failures surface through the workflow step lifecycle, not a dedicated LLM event                                                                                                |
+| `timestamp` field on every event                                                                                                                                                                                     | Removed. `RuntimeEvent` members carry no `timestamp` field; handlers that need one should read their own clock (`Date.now()`) when the event is received, or use `StructuredLoggerConfig.now` for logger output                              |
+| `PersonaBeforeEvent`, `PersonaAfterEvent`, `PersonaErrorEvent`, `WorkflowStartEvent`, `WorkflowCompleteEvent`, `WorkflowErrorEvent`, `LLMCallEvent`, `LLMResponseEvent`, `LLMErrorEvent` (exported types)            | Removed. Use `Extract<RuntimeEvent, { type: '...' }>`, or the `TypedEventHandler<T>` helper documented above                                                                                                                                 |
+| `PersonaBeforeListener`, `WorkflowCompleteListener`, `LLMResponseListener`, etc. (listener aliases)                                                                                                                  | Removed. Use `RuntimeEventHandler` or `TypedEventHandler<T>`                                                                                                                                                                                 |
+| `runtime.once(event, listener)` / `runtime.off(event, listener)` / `runtime.listeners(event)` / `runtime.listenerCount(event)` / `runtime.removeAllListeners(event)` (Node `EventEmitter`-style, per-event-name API) | Removed. `runtime.on(handler)` returns an unsubscribe function in place of `off`; for per-type or filtered subscriptions and `clear()`, feed an `EventEmitter` (`runtime.on((event) => emitter.emit(event))`)                                |

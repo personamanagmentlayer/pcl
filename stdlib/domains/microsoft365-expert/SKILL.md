@@ -8,6 +8,7 @@ description: >-
   the task involves Microsoft 365 Services, Power Platform, Graph API, or Power Automate
   Flow.
 category: domains
+license: Apache-2.0
 tags:
   [
     microsoft,

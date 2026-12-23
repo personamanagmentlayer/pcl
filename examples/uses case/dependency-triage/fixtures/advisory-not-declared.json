@@ -1,0 +1,8 @@
+{
+  "id": "PCL-DEMO-0003",
+  "package": "left-pad",
+  "vulnerable_range": ">=0.0.0",
+  "patched": null,
+  "severity": "low",
+  "summary": "The package is unmaintained and has no patched version; any project declaring it carries the risk indefinitely."
+}

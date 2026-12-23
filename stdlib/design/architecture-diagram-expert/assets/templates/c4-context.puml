@@ -1,0 +1,21 @@
+@startuml
+' C4 system context — offline stdlib include (pinned to the PlantUML release you run).
+' For the latest C4-PlantUML, pin a tag: !include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/v2.14.0/C4_Context.puml
+!include <C4/C4_Context>
+LAYOUT_LEFT_RIGHT()
+
+title System context — Shop: who uses it and what does it depend on?
+
+Person(customer, "Customer", "Buys products online")
+Person(support, "Support agent", "Handles disputes and refunds")
+System(shop, "Shop", "Catalogue, checkout and order tracking")
+System_Ext(psp, "Payment provider", "Card payments")
+System_Ext(carrier, "Carrier", "Parcel delivery")
+
+Rel(customer, shop, "Browses and orders using", "HTTPS")
+Rel(support, shop, "Manages orders using", "HTTPS")
+Rel(shop, psp, "Authorises payments using", "HTTPS/REST")
+Rel(shop, carrier, "Books shipments using", "HTTPS/REST")
+
+SHOW_LEGEND()
+@enduml

@@ -271,7 +271,7 @@ user-invocable: true`;
   frontmatter += '\n---\n\n';
 
   // Template-specific content
-  let content = '';
+  let content: string;
 
   switch (template) {
     case 'language':
