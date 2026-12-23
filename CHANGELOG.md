@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [27.1.0] - 2026-12-23
+
 ### Fixed
 
 - **`--strict` no longer fails on `E_SEMANTIC_168`.** Any persona composing a
@@ -39,6 +43,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keyword — compare `on_demand`) everywhere: the grammar reference, the AST,
   the runtime and `FallbackChain`'s own strategy literal. Not a breaking
   change: no file could ever have compiled with the old spelling.
+- The README and every doc leading with `npm install @pcl/sdk` now lead
+  with the clone-and-build steps, and say plainly that npm publishing is
+  pending (the registry has no version of this package yet).
+
+### Changed
+
+- The README's logo is restored (`assets/pcl.png`, tracked for the first
+  time — it existed on disk but was never committed), with the project's
+  original ASCII banner around it, one line reworded: the previous
+  banner's "The World's First Programming Language for AI Persona
+  Management" is an unverifiable superlative this project does not make
+  elsewhere, replaced with the framing the rest of the README already
+  uses.
+- Two French-language source comments and the `piccia-expert` standard
+  library skill's description, the only entirely French one in an
+  otherwise English catalog, are now in English.
+
+### Fixed (repository hygiene)
+
+- Two `.roadmap/` files were committed before `.roadmap/` was added to
+  `.gitignore` and kept being pushed since; untracked, kept locally.
+- `.gitignore` itself excluded `.npmignore`; fixed, and `.npmignore` added.
 
 ## [27.0.0] - 2026-12-23
 
@@ -4802,6 +4828,7 @@ PCL follows [Semantic Versioning](https://semver.org/):
 
 ---
 
-[Unreleased]: https://github.com/personamanagmentlayer/pcl/compare/v27.0.0...HEAD
+[Unreleased]: https://github.com/personamanagmentlayer/pcl/compare/v27.1.0...HEAD
+[27.1.0]: https://github.com/personamanagmentlayer/pcl/compare/v27.0.0...v27.1.0
 [27.0.0]: https://github.com/personamanagmentlayer/pcl/compare/v26.2.2...v27.0.0
 [1.0.0]: https://github.com/personamanagmentlayer/pcl/releases/tag/v1.0.0

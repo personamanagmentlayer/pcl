@@ -1,12 +1,28 @@
+```
+╔═══════════════════════════════════════════════════════════════════════════════╗
+║                                                                               ║
+║   ██████╗  ██████╗██╗                                                         ║
+║   ██╔══██╗██╔════╝██║               A declarative language for                ║
+║   ██████╔╝██║     ██║            governed AI persona orchestration            ║
+║   ██╔═══╝ ██║     ██║                                                         ║
+║   ██║     ╚██████╗███████╗    Make AI behavior programmable, portable,        ║
+║   ╚═╝      ╚═════╝╚══════╝           and predictable.                         ║
+║                                                                               ║
+╚═══════════════════════════════════════════════════════════════════════════════╝
+```
+
 <p align="center">
   <img src="assets/pcl.png" alt="PCL logo" width="320" />
 </p>
 
 # PCL — Persona Control Language
 
+[![CI](https://github.com/personamanagmentlayer/pcl/actions/workflows/ci.yml/badge.svg)](https://github.com/personamanagmentlayer/pcl/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-27.0.0-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-27.1.0-orange.svg)](CHANGELOG.md)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.3+-blue.svg)](https://www.typescriptlang.org/)
 [![Security](https://img.shields.io/badge/Security-Policy-green.svg)](SECURITY.md)
+[![Dependabot](https://img.shields.io/badge/Dependabot-Enabled-blue.svg)](.github/dependabot.yml)
 
 **PCL is a declarative language for governed AI persona orchestration.** A
 `.pcl` file declares AI personas — what each one is for, what it may do, the
@@ -189,7 +205,7 @@ assessor can inspect, each specified with what it does and does not do: see
 
 ## Status
 
-The current release is `27.0.0`. PCL is under active development and changes
+The current release is `27.1.0`. PCL is under active development and changes
 its language in breaking ways between releases: every breaking change is
 listed, with its migration, in the [CHANGELOG](CHANGELOG.md). Test results and coverage are not quoted here,
 because a number goes stale the next commit — `npm test` and
