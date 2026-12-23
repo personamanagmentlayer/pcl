@@ -10,7 +10,7 @@ name = "pcl-sdk"
 # In lockstep with the engine it embeds (ADR-073 D7): `pcl-sdk==X.Y.Z` carries
 # `@pcl/sdk@X.Y.Z`. `tests/test_packaging.py` pins this to `_version.py` and to
 # the root package.json.
-version = "26.2.2"
+version = "27.1.0"
 description = "PCL for Python: a native SDK around the single PCL engine (import pcl_sdk)."
 readme = "README.md"
 requires-python = ">=3.13"

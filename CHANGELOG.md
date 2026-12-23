@@ -65,6 +65,10 @@ Nothing yet.
 - Two `.roadmap/` files were committed before `.roadmap/` was added to
   `.gitignore` and kept being pushed since; untracked, kept locally.
 - `.gitignore` itself excluded `.npmignore`; fixed, and `.npmignore` added.
+- The Python SDK's own version files (`sdk/python/pyproject.toml`,
+  `sdk/python/src/pcl_sdk/_version.py`) still said `26.2.2` after the engine
+  was bumped to `27.1.0`, breaking the lockstep the SDK's own packaging test
+  enforces; both now read `27.1.0`.
 
 ## [27.0.0] - 2026-12-23
 
