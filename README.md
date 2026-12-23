@@ -11,10 +11,6 @@
 ╚═══════════════════════════════════════════════════════════════════════════════╝
 ```
 
-<p align="center">
-  <img src="assets/pcl.png" alt="PCL logo" width="320" />
-</p>
-
 # PCL — Persona Control Language
 
 [![CI](https://github.com/personamanagmentlayer/pcl/actions/workflows/ci.yml/badge.svg)](https://github.com/personamanagmentlayer/pcl/actions/workflows/ci.yml)
